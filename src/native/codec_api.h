@@ -11,7 +11,7 @@ int decode_jxr_memory(const uint8_t*,size_t,std::vector<uint16_t>&,unsigned&,uns
 int encode_still_export(const uint8_t*,size_t,unsigned,unsigned,bool,int,int,bool,const char*,size_t,StillEncodeQuality,bool);
 bool raw_jpeg_thumbnail(const uint8_t*,size_t,std::vector<uint8_t>&);
 int decode_raw(const uint8_t*,size_t,const jxrc::RawControls&,bool,unsigned,std::vector<uint8_t>&,unsigned&,unsigned&,int&);
-int transcode_jpeg(const uint8_t*,size_t,const char*,bool);
+int transcode_jpeg(const uint8_t*,size_t,const char*,bool,int jxl_effort);
 std::vector<uint8_t> source_jpeg_icc(const uint8_t*,size_t);
 unsigned jxl_exif_orientation(const uint8_t*,size_t,std::vector<uint8_t>* = nullptr);
 int source_orientation(const uint8_t*,size_t,int,std::vector<uint8_t>*);

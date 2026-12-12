@@ -115,6 +115,10 @@ if(JXRC_BUILD_TESTS)
         "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-output.avif"
         --target avif --preset lossless --overwrite)
     set_tests_properties(cli_convert PROPERTIES FIXTURES_REQUIRED cli_input)
+    add_test(NAME cli_jxl_effort COMMAND jxrconvert
+        "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-output.jxl"
+        --target jxl --preset lossless --jxl-effort 10 --overwrite)
+    set_tests_properties(cli_jxl_effort PROPERTIES FIXTURES_REQUIRED cli_input)
 endif()
 if(JXRC_BUILD_GUI)
     add_subdirectory(src/gui)

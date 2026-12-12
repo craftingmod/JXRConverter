@@ -50,14 +50,16 @@ struct StillEncodeQuality {
     int custom_quality;
     int custom_avif_depth;
     bool custom_downsize_gain_map;
+    int jxl_effort_override;
 
     StillEncodeQuality(int p = 1, float distance = .5f, int quality = 90, int avif_depth = 10,
-                       bool downsize_gain_map = false)
+                       bool downsize_gain_map = false, int effort = 0)
         : preset(p < 0 ? 0 : p > 4 ? 4 : p),
           custom_distance(std::isfinite(distance) ? std::fmin(3.f, std::fmax(0.f, distance)) : .5f),
           custom_quality(quality < 1 ? 1 : quality > 100 ? 100 : quality),
           custom_avif_depth(avif_depth == 8 || avif_depth == 12 ? avif_depth : 10),
-          custom_downsize_gain_map(downsize_gain_map) {}
+          custom_downsize_gain_map(downsize_gain_map),
+          jxl_effort_override(effort) {}
 
     int jpeg() const {
         constexpr int values[] = {95, 95, 90, 85};
@@ -71,6 +73,12 @@ struct StillEncodeQuality {
     float jxl_distance() const {
         constexpr float values[] = {0.f, .5f, 1.f, 1.5f};
         return preset == 4 ? custom_distance : values[preset];
+    }
+    int jxl_effort(bool lossless, bool lossless_float32) const {
+        // Faster tiers can force fixed predictors that overflow float32 residuals.
+        if (lossless_float32) return std::max(4, jxl_effort_override);
+        if (jxl_effort_override) return jxl_effort_override;
+        return lossless ? 3 : 5;
     }
     bool avif_lossless() const { return avif() == 100; }
     unsigned avif_depth() const { return std::min(source_bits<=8?8u:source_bits<=10?10u:12u, unsigned(preset == 4 ? custom_avif_depth : (preset == 0 || preset == 1) ? 12 : 10)); }

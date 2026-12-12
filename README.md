@@ -122,6 +122,8 @@ MPCVR is available via `--mode process --sdr-tone-map --sdr-tone-mapper mpcvr`. 
 
 `--threads N` sets the per-conversion codec CPU budget (`0` keeps automatic defaults). Presets are `lossless`, `high`, `medium`, `low`, and `custom`. `--quality`, `--jxl-distance`, `--avif-depth`, and `--downsize-gainmap` select the custom preset and conflict with an explicitly selected non-custom preset. Existing output files require `--overwrite`. Failed conversions do not publish partial destination files, and input and output must refer to different files.
 
+`--jxl-effort N` accepts integers from 1 to 10 for any JXL target and works with every preset. For example, use `jxrconvert input.png output.jxl --target jxl --preset lossless --jxl-effort 7`. It also applies to the embedded JXL gain map and JPEG coefficient transcoding. By default, JXL pixel encoding uses 5 for lossy output, 3 for integer and float16 lossless output (including the embedded gain map), and 4 for float32 lossless output. Float32 lossless output uses at least 4 to avoid predictor overflow.
+
 For supported formats and conversion paths, see the [conversion matrix](docs/conversion-matrix.md). For GUI build and usage, see [Desktop GUI](docs/desktop-gui.md).
 
 **Transparency background color**, below Gain map reconstruction, offers White, Black, White (remove alpha), and Black (remove alpha). White / Black fill JPEG exports while other formats retain alpha. The remove-alpha choices flatten every format in linear light; transparent gain-map sources require Full reconstruction. CLI: `--transparency-background white|black|white-remove-alpha|black-remove-alpha` (default: black).

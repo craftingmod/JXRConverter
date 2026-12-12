@@ -231,11 +231,13 @@ static void signed_float_jxl(const fs::path& dir) {
         fails([&]{jxrc::convert(path,dir/("scrgb-preserve-"+std::to_string(int(target))),preserve);});
     }
     jxrc::Options options;options.mode=jxrc::Mode::process;options.target=jxrc::Target::jxl_scrgb;options.quality.preset=jxrc::Preset::lossless;
+    options.quality.jxl_effort=3;
     const auto copied=dir/"scrgb-copy.jxl";jxrc::convert(path,copied,options);
     auto copy=bytes(copied);check(is_scrgb_jxl(copy.data(),copy.size()),"Direct scRGB JXL metadata lost");
     std::vector<float> working;unsigned width=0,height=0;uhdr_color_gamut_t gamut;bool hdr=false;int transfer=0;
     check(decode_jxl_to_linear_f32(copy.data(),copy.size(),working,width,height,&gamut,&hdr,&transfer,false,nullptr)==0 && hdr,"scRGB working decode");
     for(size_t i=0;i<input.size();++i)check(std::abs(working[i]-input[i]*(i%4==3?1.f:80.f/203.f))<1e-6f,"scRGB luminance scale");
+    options.quality.jxl_effort.reset();
     for(auto preset:{jxrc::Preset::lossless,jxrc::Preset::high,jxrc::Preset::medium,jxrc::Preset::low,jxrc::Preset::custom}) {
         options.quality.preset=preset;options.quality.jxl_distance=.73f;
         const auto output=dir/("scrgb-preset-"+std::to_string(int(preset))+".jxl");

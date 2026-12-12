@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <memory>
 #include <vector>
@@ -26,6 +27,7 @@ struct Quality {
     int png_depth = 16; // PNG controls are independent of preset.
     bool auto_bit_depth = true; // PNG: 8-bit sources use 8; deeper/reconstructed sources use 16.
     bool downsize_gainmap = false;
+    std::optional<int> jxl_effort; // Encoder effort override, independent of preset.
 };
 enum class RawHdrMode { source, boost, custom };
 struct RawControls {

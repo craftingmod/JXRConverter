@@ -136,6 +136,12 @@ void validate(const Options& o) {
     range(static_cast<int>(o.mode),0,1,"mode");range(static_cast<int>(o.target),0,static_cast<int>(Target::jxl_gainmap),"target");
     range(static_cast<int>(o.quality.preset),0,4,"preset");
     range(o.quality.jxl_distance,0,3,"JXL distance");range(o.quality.codec_quality,1,100,"codec quality");
+    if(o.quality.jxl_effort) {
+        range(*o.quality.jxl_effort,1,10,"JXL effort");
+        if(o.target!=Target::jxl&&!linear_jxl(o.target)&&o.target!=Target::jxl_pq&&
+           o.target!=Target::jxl_hlg&&o.target!=Target::jxl_gainmap)
+            throw std::invalid_argument("JXL effort requires a JXL target");
+    }
     if(o.quality.avif_depth!=8&&o.quality.avif_depth!=10&&o.quality.avif_depth!=12)throw std::invalid_argument("AVIF depth must be 8, 10 or 12");
     if(o.quality.png_depth!=8&&o.quality.png_depth!=16)throw std::invalid_argument("PNG depth must be 8 or 16");
     range(o.threads,0,65535,"threads");
@@ -383,7 +389,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     std::optional<Staging> stage;
     if(!frame)stage.emplace(output);
     const auto path=stage?stage->file.u8string():std::string{};
-    StillEncodeQuality q(static_cast<int>(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,o.quality.downsize_gainmap);
+    StillEncodeQuality q(static_cast<int>(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,
+                         o.quality.avif_depth,o.quality.downsize_gainmap,o.quality.jxl_effort.value_or(0));
     q.transparency_background_white=white_background(o);q.remove_alpha=remove_alpha(o);
     q.png_bits=o.quality.png_depth;q.png_auto_bits=o.quality.auto_bit_depth;
     q.gain_map_reconstruction=static_cast<int>(o.gain_map_reconstruction);
@@ -460,7 +467,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             require(!parser.cmyk,"CMYK JPEG coefficient transcoding is unsupported; disable Lossless JPEG transcoding to preserve CMYK samples in JXL");
             info[0]=parser.width;info[1]=parser.height;info[3]=13;
             if(parser.orientation>=5)std::swap(info[0],info[1]);
-            rc=transcode_jpeg(bytes.data(),bytes.size(),path.c_str(),o.keep_exif);
+            rc=transcode_jpeg(bytes.data(),bytes.size(),path.c_str(),o.keep_exif,o.quality.jxl_effort.value_or(0));
             require(rc==0,"JPEG coefficient transcoding failed (codec "+std::to_string(rc)+")");
             rc=1;
         } else {
