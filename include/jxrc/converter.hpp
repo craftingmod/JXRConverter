@@ -26,6 +26,7 @@ struct Quality {
     int png_depth = 16; // PNG controls are independent of preset.
     bool auto_bit_depth = true; // PNG: 8-bit sources use 8; deeper/reconstructed sources use 16.
     bool downsize_gainmap = false;
+    uint8_t jxl_effort = 0; // Custom effort 1–10. Zero uses the default for the encoding mode.
 };
 enum class RawHdrMode { source, boost, custom };
 struct RawControls {

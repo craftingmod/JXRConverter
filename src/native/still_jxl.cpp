@@ -124,6 +124,7 @@ static int encode_jxl_pixels(unsigned w, unsigned h, const void* rgba, uhdr_colo
         if(JxlEncoderSetExtraChannelInfo(encoder.get(),0,&black)!=JXL_ENC_SUCCESS)return -62;
     }
     auto* frame = JxlEncoderFrameSettingsCreate(encoder.get(), nullptr);
+    const bool lossless_float32 = !compression && info.bits_per_sample == 32 && info.exponent_bits_per_sample == 8;
     // Lossless and ICC-preserving lossy use original-profile / modular coding.
     // High/mid/low without an ICC use perceptual XYB at distances 0.5/1.0/1.5,
     // preserving primaries, transfer and HDR intensity target. Alpha remains
@@ -132,15 +133,13 @@ static int encode_jxl_pixels(unsigned w, unsigned h, const void* rgba, uhdr_colo
         JxlEncoderSetFrameDistance(frame, distance) != JXL_ENC_SUCCESS ||
         (compression && keep_icc && JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_MODULAR, 1) != JXL_ENC_SUCCESS) ||
         (alpha && JxlEncoderSetExtraChannelDistance(frame, 0, 0.f) != JXL_ENC_SUCCESS) ||
-        JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_EFFORT, compression ? 5 : 3) != JXL_ENC_SUCCESS ||
+        JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_EFFORT, quality.jxl_effort(lossless_float32)) != JXL_ENC_SUCCESS ||
         JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_DECODING_SPEED, compression ? 0 : 2) != JXL_ENC_SUCCESS) return -63;
     // libjxl 0.12's weighted predictor can overflow its signed residual when
     // lossless float32 bit patterns cross zero. A zero predictor with no MA
     // learning stores those patterns exactly without reducing pixel precision.
-    if (!compression && info.bits_per_sample == 32 && info.exponent_bits_per_sample == 8) {
-        // Effort 3 forces a weighted DC tree even with an explicit predictor.
-        if (JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_EFFORT, 4) != JXL_ENC_SUCCESS ||
-            JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR, 0) != JXL_ENC_SUCCESS ||
+    if (lossless_float32) {
+        if (JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR, 0) != JXL_ENC_SUCCESS ||
             JxlEncoderFrameSettingsSetFloatOption(frame, JXL_ENC_FRAME_SETTING_MODULAR_MA_TREE_LEARNING_PERCENT, 0.f) != JXL_ENC_SUCCESS) return -63;
     }
     const unsigned output_channels = (gray ? 1u : 3u) + (alpha ? 1u : 0u);
@@ -348,13 +347,14 @@ int encode_jxl_source(unsigned w, unsigned h, const void* rgba, bool sixteen,
         color.intensity_target > 0.f ? color.intensity_target : color.transfer == 16 ? 10000.f : color.transfer == 18 ? 1000.f : kSdrWhiteNits, &color);
 }
 
-int transcode_jpeg(const uint8_t* data, size_t size, const char* path, bool keep_exif) {
+int transcode_jpeg(const uint8_t* data, size_t size, const char* path, bool keep_exif, int effort) {
     auto encoder = JxlEncoderMake(nullptr);
     auto runner = JxlThreadParallelRunnerMake(nullptr, jxrc_limit_threads(std::min(4u,std::max(1u,std::thread::hardware_concurrency()))));
     if (!encoder || !runner || JxlEncoderSetParallelRunner(encoder.get(),JxlThreadParallelRunner,runner.get())!=JXL_ENC_SUCCESS ||
         JxlEncoderStoreJPEGMetadata(encoder.get(),keep_exif?JXL_TRUE:JXL_FALSE)!=JXL_ENC_SUCCESS) return -61;
     auto* frame=JxlEncoderFrameSettingsCreate(encoder.get(),nullptr);
     if (!frame || JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_JPEG_KEEP_EXIF,keep_exif?1:0)!=JXL_ENC_SUCCESS ||
+        (effort && JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_EFFORT,effort)!=JXL_ENC_SUCCESS) ||
         JxlEncoderAddJPEGFrame(frame,data,size)!=JXL_ENC_SUCCESS) return -68;
     JxlEncoderCloseInput(encoder.get());
     return write_jxl_output(encoder.get(),path);

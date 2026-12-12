@@ -513,7 +513,8 @@ struct AnimationEncoder::Impl {
     uint64_t elapsed_us=0;
 
     Impl(const std::filesystem::path& path, const AnimationEncoding& encoding, const Options& o)
-        : format(encoding),quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth),
+        : format(encoding),quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,
+                                   o.quality.downsize_gainmap,o.quality.jxl_effort),
           file(path,std::ios::binary) {
         require(bool(file),"Cannot open animation output.");
         require(fits_working_image(format.width,format.height),"Invalid animation dimensions.");
@@ -628,7 +629,7 @@ struct AnimationEncoder::Impl {
             jxlCheck(JxlEncoderSetFrameLossless(frame,distance==0));
             jxlCheck(JxlEncoderSetFrameDistance(frame,distance));
             const bool losslessFloat=distance==0&&floating(format.transfer);
-            jxlCheck(JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_EFFORT,losslessFloat?4:distance==0?3:5));
+            jxlCheck(JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_EFFORT,quality.jxl_effort(losslessFloat)));
             if(losslessFloat) {
                 // As with still JXL, avoid signed residual overflow across zero.
                 jxlCheck(JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_MODULAR_PREDICTOR,0));

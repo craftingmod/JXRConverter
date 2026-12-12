@@ -120,7 +120,9 @@ Process mode decodes and processes linear-light pixels. SDR targets clip above 2
 
 MPCVR is available via `--mode process --sdr-tone-map --sdr-tone-mapper mpcvr`. It uses the measured image peak, a fixed 203-nit SDR target, and its own spline and color mapping. The destination encoder applies its regular SDR transfer function and color profile.
 
-`--threads N` sets the per-conversion codec CPU budget (`0` keeps automatic defaults). Presets are `lossless`, `high`, `medium`, `low`, and `custom`. `--quality`, `--jxl-distance`, `--avif-depth`, and `--downsize-gainmap` select the custom preset and conflict with an explicitly selected non-custom preset. Existing output files require `--overwrite`. Failed conversions do not publish partial destination files, and input and output must refer to different files.
+`--threads N` sets the per-conversion codec CPU budget (`0` keeps automatic defaults). Presets are `lossless`, `high`, `medium`, `low`, and `custom`. `--quality`, `--jxl-distance`, `--jxl-effort`, `--avif-depth`, and `--downsize-gainmap` select the custom preset and conflict with an explicitly selected non-custom preset. Existing output files require `--overwrite`. Failed conversions do not publish partial destination files, and input and output must refer to different files.
+
+`--jxl-effort 1..10` sets the JPEG XL encoding effort. Lower values favor encoding speed. The desktop Custom quality panel also offers **JXL effort**, with **Auto** using the default for the encoding mode. Lossless Float32 uses effort 4 or higher to preserve pixel values.
 
 For supported formats and conversion paths, see the [conversion matrix](docs/conversion-matrix.md). For GUI build and usage, see [Desktop GUI](docs/desktop-gui.md).
 
