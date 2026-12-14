@@ -827,6 +827,18 @@ static void jpeg_avif_paths(const fs::path& dir) {
     check(copied->yuvFormat==image->yuvFormat && copied->yuvRange==image->yuvRange && copied->matrixCoefficients==image->matrixCoefficients && copied->colorPrimaries==image->colorPrimaries,"Untouched AVIF YUV layout or color tags changed");
     for(unsigned c=0;c<3;++c)for(unsigned y=0;y<(c?4u:8u);++y)
         check(!std::memcmp(copied->yuvPlanes[c]+y*copied->yuvRowBytes[c],image->yuvPlanes[c]+y*image->yuvRowBytes[c],c?4:8),"Untouched AVIF YUV samples changed");
+
+    jxrc::Options subsampled;
+    subsampled.quality.avif_chroma=jxrc::AvifChroma::yuv422;
+    const auto resampled=dir/"native-yuv-422.avif";
+    jxrc::convert(input,resampled,subsampled);
+    const auto resampled_bytes=bytes(resampled);
+    check(avifDecoderSetIOMemory(decoder.get(),resampled_bytes.data(),resampled_bytes.size())==AVIF_RESULT_OK&&
+          avifDecoderParse(decoder.get())==AVIF_RESULT_OK&&avifDecoderNextImage(decoder.get())==AVIF_RESULT_OK,
+          "Resampled AVIF decode");
+    check(decoder->image->yuvFormat==AVIF_PIXEL_FORMAT_YUV422&&decoder->image->yuvRange==image->yuvRange&&
+          decoder->image->matrixCoefficients==image->matrixCoefficients&&decoder->image->colorPrimaries==image->colorPrimaries,
+          "Explicit AVIF subsampling or preserved color tags");
     // Both adapter precisions must present tightly packed bytes to libavif
     // when the source-depth cap requests an 8-bit output.
     const float values[]={0.f,.25f,1.f,1.f,.5f,.75f,.125f,.5f,1.f,.5f,.25f,1.f,.125f,0.f,.75f,0.f};
@@ -2194,7 +2206,8 @@ static std::vector<uint8_t> animated_gif(int repeats=2,uint8_t first_delay=1) {
     return gif;
 }
 
-static void check_animated_avif(const fs::path& path,int repeats=2,unsigned first_us=10000) {
+static void check_animated_avif(const fs::path& path,int repeats=2,unsigned first_us=10000,
+                                avifPixelFormat format=AVIF_PIXEL_FORMAT_YUV444) {
     const auto data=bytes(path);
     std::unique_ptr<avifDecoder,decltype(&avifDecoderDestroy)> dec(avifDecoderCreate(),avifDecoderDestroy);
     check(dec&&avifDecoderSetIOMemory(dec.get(),data.data(),data.size())==AVIF_RESULT_OK&&
@@ -2206,7 +2219,7 @@ static void check_animated_avif(const fs::path& path,int repeats=2,unsigned firs
         check(dec->imageTiming.timescale==1000000&&dec->imageTiming.durationInTimescales==delays[i],
               "Animated AVIF variable timing");
         const auto* image=dec->image;
-        check(image->width==3&&image->height==3&&image->depth==8&&image->yuvFormat==AVIF_PIXEL_FORMAT_YUV444&&
+        check(image->width==3&&image->height==3&&image->depth==8&&image->yuvFormat==format&&
               image->alphaPlane,"Animated AVIF canvas or alpha");
         for(unsigned y=0;y<3;++y)for(unsigned x=0;x<3;++x)
             check(image->alphaPlane[y*image->alphaRowBytes+x]==(!y&&(x==0||x==i)?255:0),"Animated AVIF disposal or alpha");
@@ -2218,6 +2231,17 @@ static void animation_tests(const fs::path& dir,const fs::path& cli_output) {
     const auto input=dir/"input.gif",out=dir/"output.avif";
     write(input,animated_gif());
     jxrc::ConversionSession session(input);
+    jxrc::Options subsampled;
+    subsampled.overwrite=true;
+    subsampled.quality.avif_chroma=jxrc::AvifChroma::yuv420;
+    const auto chroma_output=dir/"subsampled.avif";
+    session.convert_animation(chroma_output,subsampled);
+    check_animated_avif(chroma_output,2,10000,AVIF_PIXEL_FORMAT_YUV420);
+    subsampled.quality.avif_chroma=jxrc::AvifChroma::yuv422;
+    session.convert_animation(chroma_output,subsampled);
+    check_animated_avif(chroma_output,2,10000,AVIF_PIXEL_FORMAT_YUV422);
+    subsampled.quality.preset=jxrc::Preset::lossless;
+    fails([&]{session.convert_animation(chroma_output,subsampled);});
     jxrc::Options o;
     o.overwrite=true;
     o.quality.preset=jxrc::Preset::lossless;

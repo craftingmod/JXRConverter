@@ -1,4 +1,5 @@
 #include "image_orientation.h"
+#include "avif_chroma.h"
 #include "output_file.h"
 #include "image_size.h"
 // Derived from LocalViewer; see NOTICE and COPYING. Android entry points removed.
@@ -76,7 +77,9 @@ unsigned avif_source_depth(unsigned bits, const StillEncodeQuality& quality) {
 
 Image from_rgb(unsigned w, unsigned h, const void* pixels, bool sixteen, unsigned depth,
                int primaries, int transfer, StillEncodeQuality quality, bool map = false, bool gray = false) {
-    Image image(avifImageCreate(w,h,depth,gray?AVIF_PIXEL_FORMAT_YUV400:AVIF_PIXEL_FORMAT_YUV444),avifImageDestroy);
+    const auto format=gray?AVIF_PIXEL_FORMAT_YUV400:
+        avif_pixel_format(map?jxrc::AvifChroma::automatic:quality.avif_chroma);
+    Image image(avifImageCreate(w,h,depth,format),avifImageDestroy);
     if (!image || !fits_working_image(w,h)) return Image(nullptr,avifImageDestroy);
     image->colorPrimaries = static_cast<avifColorPrimaries>(primaries);
     image->transferCharacteristics = static_cast<avifTransferCharacteristics>(transfer);
@@ -763,16 +766,24 @@ int convert_source(const uint8_t* data, size_t size, int kind, int target,
         // deliberately export the stored base; Full uses the F32 render path.
         avifGainMapDestroy(source_image->gainMap);source_image->gainMap=nullptr;
     }
-    if(target==2&&(kind==7||(!quality.avif_lossless()&&source_image->matrixCoefficients==AVIF_MATRIX_COEFFICIENTS_IDENTITY))) {
-        // HEIF decoding uses lossless identity RGB packing internally. Apply
-        // the requested AVIF packing here, not lossy AV1 to those RGB planes.
+    const auto source_format=source_image->yuvFormat;
+    const auto format=source_format==AVIF_PIXEL_FORMAT_YUV400?source_format:
+        avif_pixel_format(quality.avif_chroma,source_format);
+    const bool change_format=source_format!=format;
+    const bool repack_identity=kind==7||(!quality.avif_lossless()&&source_image->matrixCoefficients==AVIF_MATRIX_COEFFICIENTS_IDENTITY);
+    if(target==2&&(repack_identity||change_format)) {
+        // HEIF uses identity RGB packing internally. Change that matrix before
+        // lossy encoding, and resample decoded AVIF when explicitly requested.
         gain_map_cicp(source_image);
-        if(!quality.avif_lossless()) {
+        if(!quality.avif_lossless()||change_format) {
             std::vector<uint8_t> rgb;const bool sixteen=source_image->depth>8;
             if(!rgb_pixels(source_image,sixteen?16:8,rgb))return -91;
             avifImageFreePlanes(source_image,AVIF_PLANES_ALL);
             if(kind==7)source_image->depth=avif_source_depth(source_image->depth,quality);
-            source_image->matrixCoefficients=source_image->colorPrimaries==9?AVIF_MATRIX_COEFFICIENTS_BT2020_NCL:AVIF_MATRIX_COEFFICIENTS_BT709;
+            if(repack_identity&&!quality.avif_lossless())
+                source_image->matrixCoefficients=source_image->colorPrimaries==9?AVIF_MATRIX_COEFFICIENTS_BT2020_NCL:AVIF_MATRIX_COEFFICIENTS_BT709;
+            source_image->yuvFormat=format;
+            if(change_format)source_image->yuvChromaSamplePosition=AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN;
             avifRGBImage packed;avifRGBImageSetDefaults(&packed,source_image);packed.format=AVIF_RGB_FORMAT_RGBA;
             packed.depth=sixteen?16:8;packed.pixels=rgb.data();packed.rowBytes=source_image->width*4*(sixteen?2:1);
             if(avifImageRGBToYUV(source_image,&packed)!=AVIF_RESULT_OK)return -91;

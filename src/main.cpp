@@ -21,6 +21,7 @@ Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, av
   --jxl-effort 1..10            Custom JXL encoder effort (selects custom preset)
   --avif-depth 8|10|12          Custom AVIF maximum depth (selects custom preset)
   --avif-speed 0..10            AVIF encoder speed, slowest to fastest (default: 6)
+  --avif-chroma 444|420|422     AVIF color subsampling (animated default: 444)
   --png-depth 8|16              PNG depth (independent of codec quality presets)
   --no-auto-bit-depth           Use the selected PNG depth rather than source depth
   --downsize-gainmap            Halve gain-map size (selects custom preset)
@@ -103,6 +104,10 @@ int run(const std::vector<std::string>& argv) {
         }
         else if(arg=="--avif-depth"){o.quality.avif_depth=integer(value());custom=true;}
         else if(arg=="--avif-speed")o.quality.avif_speed=integer(value());
+        else if(arg=="--avif-chroma") {
+            using C=jxrc::AvifChroma;
+            o.quality.avif_chroma=choice<C>(value(),{{"444",C::yuv444},{"420",C::yuv420},{"422",C::yuv422}});
+        }
         else if(arg=="--png-depth")o.quality.png_depth=integer(value());
         else if(arg=="--no-auto-bit-depth")o.quality.auto_bit_depth=false;
         else if(arg=="--downsize-gainmap"){o.quality.downsize_gainmap=true;custom=true;}

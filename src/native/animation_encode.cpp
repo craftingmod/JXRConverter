@@ -1,4 +1,5 @@
 #include "animation.h"
+#include "avif_chroma.h"
 #include "codec_api.h"
 #include "image_size.h"
 #include "render_analysis.h"
@@ -518,7 +519,7 @@ struct AnimationEncoder::Impl {
 
     Impl(const std::filesystem::path& path, const AnimationEncoding& encoding, const Options& o)
         : format(encoding),quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,
-                                   o.quality.downsize_gainmap,o.quality.jxl_effort,o.quality.avif_speed),
+                                   o.quality.downsize_gainmap,o.quality.jxl_effort,o.quality.avif_speed,o.quality.avif_chroma),
           file(path,std::ios::binary) {
         require(bool(file),"Cannot open animation output.");
         require(fits_working_image(format.width,format.height),"Invalid animation dimensions.");
@@ -539,7 +540,7 @@ struct AnimationEncoder::Impl {
         }
         case AnimationFormat::avif:
             avif.reset(avifEncoderCreate());
-            image.reset(avifImageCreate(format.width,format.height,format.bits,AVIF_PIXEL_FORMAT_YUV444));
+            image.reset(avifImageCreate(format.width,format.height,format.bits,avif_pixel_format(quality.avif_chroma)));
             require(bool(avif)&&bool(image),"Cannot create AVIF animation.");
             avif->codecChoice=AVIF_CODEC_CHOICE_AOM;
             avif->timescale=1000000;

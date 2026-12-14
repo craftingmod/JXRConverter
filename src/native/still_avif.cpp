@@ -1,4 +1,5 @@
 #include "output_file.h"
+#include "avif_chroma.h"
 #include "image_size.h"
 // Derived from LocalViewer; see NOTICE and COPYING. Android entry points removed.
 #include "codec_api.h"
@@ -43,7 +44,7 @@ bool set_sdr_profile(avifImage* image, uhdr_color_gamut_t gamut,uhdr_color_trans
 }
 
 Image make_image(unsigned w, unsigned h, unsigned depth, uhdr_color_gamut_t gamut, bool pq, StillEncodeQuality quality) {
-    Image image(avifImageCreate(w, h, depth, AVIF_PIXEL_FORMAT_YUV444), avifImageDestroy);
+    Image image(avifImageCreate(w, h, depth, avif_pixel_format(quality.avif_chroma)), avifImageDestroy);
     if (image) {
         image->colorPrimaries = primaries(gamut);
         image->transferCharacteristics = pq ? AVIF_TRANSFER_CHARACTERISTICS_PQ : AVIF_TRANSFER_CHARACTERISTICS_SRGB;

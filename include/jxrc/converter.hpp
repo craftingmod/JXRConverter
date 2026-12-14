@@ -20,6 +20,7 @@ enum class Target { jpeg, jpeg_gainmap, jxl, jxl_linear, avif, avif_pq, avif_gai
 enum class SdrColorMapping { max_rgb, luminance, per_channel, ictcp };
 enum class SdrToneMapper { reinhard, extended_reinhard, logarithmic, skiv, skiv_custom, skiv_manual, mpcvr };
 enum class Preset { lossless, high, medium, low, custom };
+enum class AvifChroma : uint8_t { automatic, yuv444, yuv420, yuv422 };
 struct Quality {
     Preset preset = Preset::high;
     float jxl_distance = 0.5f;
@@ -30,6 +31,7 @@ struct Quality {
     bool downsize_gainmap = false;
     uint8_t jxl_effort = 0; // Custom effort 1–10. Zero uses the default for the encoding mode.
     int avif_speed = 6; // AVIF encoder speed, independent of preset.
+    AvifChroma avif_chroma = AvifChroma::automatic;
 };
 enum class RawHdrMode { source, boost, custom };
 struct RawControls {

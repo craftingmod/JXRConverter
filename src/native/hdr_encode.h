@@ -1,5 +1,6 @@
 #pragma once
 
+#include "jxrc/converter.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -52,14 +53,17 @@ struct StillEncodeQuality {
     bool custom_downsize_gain_map;
     int custom_jxl_effort;
     int avif_speed;
+    jxrc::AvifChroma avif_chroma;
 
     StillEncodeQuality(int p = 1, float distance = .5f, int quality = 90, int avif_depth = 10,
-                       bool downsize_gain_map = false, int effort = 0, int speed = 6)
+                       bool downsize_gain_map = false, int effort = 0, int speed = 6,
+                       jxrc::AvifChroma chroma = jxrc::AvifChroma::automatic)
         : preset(p < 0 ? 0 : p > 4 ? 4 : p),
           custom_distance(std::isfinite(distance) ? std::fmin(3.f, std::fmax(0.f, distance)) : .5f),
           custom_quality(quality < 1 ? 1 : quality > 100 ? 100 : quality),
           custom_avif_depth(avif_depth == 8 || avif_depth == 12 ? avif_depth : 10),
-          custom_downsize_gain_map(downsize_gain_map), custom_jxl_effort(effort), avif_speed(speed) {}
+          custom_downsize_gain_map(downsize_gain_map), custom_jxl_effort(effort), avif_speed(speed),
+          avif_chroma(chroma) {}
 
     int jpeg() const {
         constexpr int values[] = {95, 95, 90, 85};
