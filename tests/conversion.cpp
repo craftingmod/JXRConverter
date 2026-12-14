@@ -2181,10 +2181,90 @@ static void unicode_paths(const fs::path& dir) {
     }
 }
 
+// Three one-pixel patches on a transparent 3x3 canvas. The second patch
+// restores the previous canvas, so frame three shows only pixels 0 and 2.
+static std::vector<uint8_t> animated_gif(int repeats=2,uint8_t first_delay=1) {
+    std::vector<uint8_t> gif={'G','I','F','8','9','a',3,0,3,0,128,0,0,0,0,0,255,0,0};
+    if(repeats>=0)gif.insert(gif.end(),{33,255,11,'N','E','T','S','C','A','P','E','2','.','0',
+                                        3,1,uint8_t(repeats),uint8_t(repeats>>8),0});
+    const uint8_t delays[]={first_delay,7,23},controls[]={5,13,9};
+    for(uint8_t x=0;x<3;++x)
+        gif.insert(gif.end(),{33,249,4,controls[x],delays[x],0,0,0,44,x,0,0,0,1,0,1,0,0,2,2,76,1,0});
+    gif.push_back(59);
+    return gif;
+}
+
+static void check_animated_avif(const fs::path& path,int repeats=2,unsigned first_us=10000) {
+    const auto data=bytes(path);
+    std::unique_ptr<avifDecoder,decltype(&avifDecoderDestroy)> dec(avifDecoderCreate(),avifDecoderDestroy);
+    check(dec&&avifDecoderSetIOMemory(dec.get(),data.data(),data.size())==AVIF_RESULT_OK&&
+          avifDecoderParse(dec.get())==AVIF_RESULT_OK,"Animated AVIF parse");
+    check(dec->imageCount==3&&dec->repetitionCount==repeats,"Animated AVIF frame or repeat count");
+    const unsigned delays[]={first_us,70000,230000};
+    for(unsigned i=0;i<3;++i) {
+        check(avifDecoderNextImage(dec.get())==AVIF_RESULT_OK,"Animated AVIF frame decode");
+        check(dec->imageTiming.timescale==1000000&&dec->imageTiming.durationInTimescales==delays[i],
+              "Animated AVIF variable timing");
+        const auto* image=dec->image;
+        check(image->width==3&&image->height==3&&image->depth==8&&image->yuvFormat==AVIF_PIXEL_FORMAT_YUV444&&
+              image->alphaPlane,"Animated AVIF canvas or alpha");
+        for(unsigned y=0;y<3;++y)for(unsigned x=0;x<3;++x)
+            check(image->alphaPlane[y*image->alphaRowBytes+x]==(!y&&(x==0||x==i)?255:0),"Animated AVIF disposal or alpha");
+    }
+}
+
+static void animation_tests(const fs::path& dir,const fs::path& cli_output) {
+    check_animated_avif(cli_output);
+    const auto input=dir/"input.gif",out=dir/"output.avif";
+    write(input,animated_gif());
+    jxrc::ConversionSession session(input);
+    jxrc::Options o;
+    o.overwrite=true;
+    o.quality.preset=jxrc::Preset::lossless;
+    for(auto target:{jxrc::Target::avif,jxrc::Target::png,jxrc::Target::webp,jxrc::Target::jxl}) {
+        o.target=target;
+        const auto intermediate=dir/"animation";
+        session.convert_animation(intermediate,o);
+        check(jxrc::inspect(intermediate).animated,"Missing encoded animation");
+        o.target=jxrc::Target::avif;
+        jxrc::ConversionSession(intermediate).convert_animation(out,o);
+        check_animated_avif(out);
+        check(session.convert_animation(out).skipped,"Existing animation must be skipped");
+    }
+    o.target=jxrc::Target::png;
+    session.convert(dir/"split.png",o);
+    check(!fs::exists(dir/"split.png")&&fs::exists(dir/"split_frame_000003.png"),"Default animation frame extraction");
+    o.target=jxrc::Target::jpeg;
+    fails([&]{session.convert_animation(out,o);});
+    o.target=jxrc::Target::avif;
+    fails([&]{session.convert_animation(input,o);});
+    fails([&]{jxrc::ConversionSession(dir/"split_frame_000001.png").convert_animation(out,o);});
+    auto broken=animated_gif();broken.pop_back();
+    write(dir/"broken.gif",broken);
+    const auto before=bytes(out);
+    fails([&]{jxrc::ConversionSession(dir/"broken.gif").convert_animation(out,o);});
+    check(bytes(out)==before,"Failed animation replaced destination");
+    for(int repeats:{-1,0}) {
+        write(input,animated_gif(repeats,0));
+        jxrc::ConversionSession(input).convert_animation(out,o);
+        check_animated_avif(out,repeats<0?0:AVIF_REPETITION_COUNT_INFINITE,100000);
+    }
+    o.mode=jxrc::Mode::process;o.max_edge=2;
+    session.convert_animation(out,o);
+    const auto info=jxrc::inspect(out);
+    check(info.animated&&info.width==2&&info.height==2,"Animated process resize");
+    o.max_edge=0;o.transparency_background=jxrc::TransparencyBackground::white_remove_alpha;
+    session.convert_animation(out,o);
+    const auto preview=jxrc::preview(out);
+    check(preview.rgba.size()==36&&preview.rgba[7]==255&&preview.rgba[4]==255,"Animated white background");
+}
+
 int main(int argc,char** argv) try {
+    if(argc==3&&std::string(argv[1])=="--animation-fixture") {write(fs::u8path(argv[2]),animated_gif());return 0;}
     if(argc==3&&std::string(argv[1])=="--fixture") { encode(fs::u8path(argv[2]),0,false);return 0; }
     const auto dir=fs::temp_directory_path()/("jxrc-tests-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directory(dir);
     struct Clean {fs::path p;~Clean(){std::error_code e;fs::remove_all(p,e);}} clean{dir};
+    if(argc==3&&std::string(argv[1])=="--animation") {animation_tests(dir,fs::u8path(argv[2]));return 0;}
     if(argc==2 && std::string(argv[1])=="--unicode-paths") {unicode_paths(dir);return 0;}
     if(argc==2 && std::string(argv[1])=="--heif") {const auto gain=dir/"gain.jpg";encode(gain,1,true);heif_gainmaps(dir,gain);std::cout<<"HEIC tests passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="--jpeg-inputs") {jpeg_inputs(dir);return 0;}

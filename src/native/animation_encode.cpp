@@ -35,6 +35,9 @@ unsigned cicpTransfer(AnimationTransfer transfer) {
 const skiv::Matrix& matrix(unsigned primaries) {
     return primaries==9?skiv::rgb2020_xyz:primaries==12?skiv::rgbp3_xyz:skiv::rgb709_xyz;
 }
+uhdr_color_gamut_t animation_gamut(unsigned primaries) {
+    return primaries==9?UHDR_CG_BT_2100:primaries==12?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_709;
+}
 float unit(float value) {
     return std::isfinite(value)?std::clamp(value,0.f,1.f):0.f;
 }
@@ -90,11 +93,11 @@ public:
         if(format.transfer==AnimationTransfer::sdr) {
             if(format.primaries==1)chunk(file_,"sRGB",{1});
             else {
-                auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,UHDR_CG_BT_2100);
+                auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,animation_gamut(format.primaries));
                 require(profile&&profile->getLength()>ultrahdr::kICCIdentifierSize,"Cannot create PNG animation color profile.");
                 const auto length=uLong(profile->getLength()-ultrahdr::kICCIdentifierSize);
                 const auto* data=static_cast<const Bytef*>(profile->getData())+ultrahdr::kICCIdentifierSize;
-                std::vector<uint8_t> payload={'B','T','.','2','0','2','0',0,0};
+                std::vector<uint8_t> payload={'R','G','B',0,0};
                 const auto headerSize=payload.size();
                 uLongf compressed=compressBound(length);
                 payload.resize(headerSize+compressed);
@@ -126,8 +129,9 @@ public:
         numerator/=divisor;
         denominator/=divisor;
         if(numerator>65535||denominator>65535) {
-            denominator=std::clamp(unsigned(65535.*1000000./delay_us),1u,10000u);
-            numerator=unsigned(std::lround(delay_us/1000000.*denominator));
+            // Keep common video rates exact and very short delays nonzero.
+            denominator=unsigned(std::min<uint64_t>(60000,65535ULL*1000000/delay_us));
+            numerator=std::max(1u,unsigned(std::lround(delay_us/1000000.*denominator)));
         }
         append16(control,numerator);
         append16(control,denominator);
@@ -198,7 +202,7 @@ public:
         file_.seekp(countOffset_);
         std::vector<uint8_t> count;
         append32(count,frames_);
-        append32(count,0);
+        append32(count,format_.plays);
         chunk(file_,"acTL",count);
     }
 private:
@@ -339,7 +343,7 @@ std::vector<float> compose_animation_frame(AnimationFrame&& frame, const Animati
 
     const bool flatten=animation_flattens_alpha(format,o);
     const bool white=animation_white_background(format,o);
-    const auto gamut=format.primaries==9?UHDR_CG_BT_2100:UHDR_CG_BT_709;
+    const auto gamut=animation_gamut(format.primaries);
     const auto fromXyz=skiv::inverse(matrix(format.primaries));
     const auto& toXyz=matrix(frame.primaries);
     const auto channel=[&](float v) {
@@ -527,6 +531,8 @@ struct AnimationEncoder::Impl {
             require(format.width<=WEBP_MAX_DIMENSION&&format.height<=WEBP_MAX_DIMENSION,"WebP animation exceeds the codec dimensions.");
             WebPAnimEncoderOptions settings{};
             require(WebPAnimEncoderOptionsInit(&settings)!=0,"Cannot initialize WebP animation.");
+            require(format.plays<=65535,"WebP animation play count exceeds 65535.");
+            settings.anim_params.loop_count=int(format.plays);
             webp.reset(WebPAnimEncoderNew(int(format.width),int(format.height),&settings));
             require(bool(webp),"Cannot create WebP animation.");
             break;
@@ -537,6 +543,8 @@ struct AnimationEncoder::Impl {
             require(bool(avif)&&bool(image),"Cannot create AVIF animation.");
             avif->codecChoice=AVIF_CODEC_CHOICE_AOM;
             avif->timescale=1000000;
+            require(format.plays<=uint32_t(std::numeric_limits<int>::max()),"AVIF animation play count is too large.");
+            avif->repetitionCount=format.plays?int(format.plays-1):AVIF_REPETITION_COUNT_INFINITE;
             avif->quality=quality.avif();
             avif->qualityAlpha=AVIF_QUALITY_LOSSLESS;
             avif->maxThreads=int(threads);
@@ -584,7 +592,7 @@ struct AnimationEncoder::Impl {
             info.have_animation=JXL_TRUE;
             info.animation.tps_numerator=1000000;
             info.animation.tps_denominator=1;
-            info.animation.num_loops=0;
+            info.animation.num_loops=format.plays;
             if(isFloat||format.width>262144||format.height>262144||uint64_t(format.width)*format.height>268435456u)
                 jxlCheck(JxlEncoderSetCodestreamLevel(jxl.get(),10));
             jxlCheck(JxlEncoderSetBasicInfo(jxl.get(),&info));
@@ -674,15 +682,15 @@ struct AnimationEncoder::Impl {
 
     void finish(const std::function<bool()>& cancelled) {
         require(frames>0,"No animation frames were decoded.");
-        require(!cancelled(),"Animation conversion cancelled.");
+        require(!cancelled||!cancelled(),"Animation conversion cancelled.");
         if(png)png->finish();
         else if(webp) {
             WebPBytes result;
             require(WebPAnimEncoderAdd(webp.get(),nullptr,webpTime(),nullptr)!=0&&
                     WebPAnimEncoderAssemble(webp.get(),&result.data)!=0,"Cannot finalize WebP animation.");
-            if(format.primaries==9) {
+            if(format.primaries!=1) {
                 // WebP carries wide-gamut SDR in its container ICC chunk.
-                auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,UHDR_CG_BT_2100);
+                auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,animation_gamut(format.primaries));
                 const size_t prefix=ultrahdr::kICCIdentifierSize;
                 require(profile&&profile->getLength()>prefix,"Cannot create WebP animation color profile.");
                 const WebPData icc{static_cast<const uint8_t*>(profile->getData())+prefix,profile->getLength()-prefix};

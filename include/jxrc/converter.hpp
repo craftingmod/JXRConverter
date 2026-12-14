@@ -96,6 +96,9 @@ public:
     ConversionSession(const ConversionSession&) = delete;
     ConversionSession& operator=(const ConversionSession&) = delete;
     Result convert(const std::filesystem::path& output, const Options& options = {});
+    // Require an animated input and publish a single file with its timing and play count.
+    Result convert_animation(const std::filesystem::path& output, const Options& options = {},
+                             const std::function<bool()>& cancelled = {});
     // Still inputs retain the requested path. Animations publish numbered stills.
     Result convert_frames(const std::filesystem::path& output, const Options& options,
                           bool rename_conflicts, const std::function<bool()>& cancelled,

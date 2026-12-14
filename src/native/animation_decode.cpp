@@ -55,7 +55,7 @@ public:
     }
     unsigned width=0,height=0;
     unsigned walk(const std::function<void(const FrameRect&,unsigned,size_t,size_t,size_t)>& frame,
-                  bool first_only,const std::function<bool()>& cancelled={}) const {
+                  bool first_only,const std::function<bool()>& cancelled={},uint32_t* plays=nullptr) const {
         size_t at=start_,control=0;
         unsigned count=0,disposal=0;
         const auto subblocks=[&] {
@@ -81,6 +81,12 @@ public:
                 if(label==0xf9) {
                     require(size_-at>=6&&data_[at]==4&&data_[at+5]==0,"Invalid GIF frame control");
                     control=begin;disposal=(data_[at+1]>>2)&7;
+                } else if(label==0xff&&plays&&!count&&size_-at>=17&&data_[at]==11&&
+                          (!std::memcmp(data_+at+1,"NETSCAPE2.0",11)||!std::memcmp(data_+at+1,"ANIMEXTS1.0",11))&&
+                          data_[at+12]==3&&data_[at+13]==1) {
+                    // GIF stores repeats after the first play. No extension means play once.
+                    const unsigned repeats=le16(data_+at+14);
+                    *plays=repeats?repeats+1:0;
                 } else if(label==0x01) {
                     control=0;disposal=0; // A plain-text graphic consumes the GCE.
                 }
@@ -122,6 +128,7 @@ public:
             }
         };
         bool first=true;
+        uint32_t plays=1;
         walk([&](const FrameRect& rect,unsigned disposal,size_t control,size_t begin,size_t end) {
             const bool transparent=control&&(data_[control+3]&1);
             if(first&&!transparent)fill({0,0,width,height},false);
@@ -148,11 +155,12 @@ public:
             RegularImage result;
             result.format="GIF";result.width=width;result.height=height;
             result.pixels=first_only?std::move(canvas):canvas;
-            frame({std::move(result),{}});
+            const unsigned ticks=control?le16(data_+control+4):0;
+            frame({std::move(result),{},ticks/100.,plays});
             if(first_only)return;
             if(disposal==2)fill(rect,transparent);
             else if(disposal==3)canvas.swap(previous);
-        },first_only,cancelled);
+        },first_only,cancelled,&plays);
     }
 private:
     static size_t table_size(unsigned packed) {return packed&128?size_t(3)<<(1+(packed&7)):0;}
@@ -174,6 +182,8 @@ bool decode_webp_animation(const uint8_t* data,size_t size,const AnimationFrameR
     std::unique_ptr<WebPAnimDecoder,decltype(&WebPAnimDecoderDelete)> decoder(
         WebPAnimDecoderNew(&input,&options),WebPAnimDecoderDelete);
     require(bool(decoder),"Cannot open animated WebP");
+    const auto plays=WebPDemuxGetI(demux.get(),WEBP_FF_LOOP_COUNT);
+    uint32_t previous=0;
     unsigned frames=0;
     while(WebPAnimDecoderHasMoreFrames(decoder.get())) {
         check_cancelled(cancelled);
@@ -182,7 +192,9 @@ bool decode_webp_animation(const uint8_t* data,size_t size,const AnimationFrameR
         require(WebPAnimDecoderGetNext(decoder.get(),&rgba,&timestamp)!=0,"Invalid animated WebP frame");
         auto image=metadata;
         image.pixels.assign(rgba,rgba+count);
-        frame({std::move(image),{}});
+        // WebP reports the cumulative end timestamp in milliseconds.
+        frame({std::move(image),{},(uint32_t(timestamp)-previous)/1000.,plays});
+        previous=uint32_t(timestamp);
         ++frames;
         if(first_only)break;
     }
@@ -221,6 +233,7 @@ void append_chunk(std::vector<uint8_t>& out,const char* type,const uint8_t* data
 struct PngFrame {
     FrameRect rect;
     uint8_t disposal=0,blend=0;
+    double duration_seconds=0;
 };
 void compose_png_linear(std::vector<float>& canvas,const std::vector<float>& frame,unsigned stride,
                         const PngFrame& control) {
@@ -241,13 +254,14 @@ void compose_png_linear(std::vector<float>& canvas,const std::vector<float>& fra
 
 bool decode_apng(const uint8_t* data,size_t size,const AnimationFrameReader& frame,bool first_only,
                  const std::function<bool()>& cancelled) {
-    unsigned expected=0;
+    unsigned expected=0,plays=0;
     bool animated=false;
     // acTL must precede the default image. Avoid traversing still PNG payloads.
     png_chunks(data,size,[&](const PngChunk& chunk) {
         if(chunk.is("acTL")) {
             require(!animated&&chunk.size==8,"Invalid PNG animation control");
             check_crc(chunk);animated=true;expected=be32(chunk.data());
+            plays=be32(chunk.data()+4);
             require(expected!=0,"PNG animation contains no image frames");
         }
         return !chunk.is("IDAT");
@@ -304,7 +318,7 @@ bool decode_apng(const uint8_t* data,size_t size,const AnimationFrameReader& fra
         }
         image.width=w;image.height=h;
         image.exif=exif;image.orientation=regular_orientation(exif);
-        frame({std::move(image),gamut});
+        frame({std::move(image),gamut,control->duration_seconds,plays});
         if(first_only)return;
         if(control->disposal==1) {
             if(blend)clear_rect(linear,w,rect);
@@ -324,6 +338,8 @@ bool decode_apng(const uint8_t* data,size_t size,const AnimationFrameReader& fra
             require(chunk.size==26&&be32(bytes)==sequence++,"Invalid PNG frame control sequence");
             check_crc(chunk);
             control=PngFrame{{be32(bytes+12),be32(bytes+16),be32(bytes+4),be32(bytes+8)},bytes[24],bytes[25]};
+            const unsigned numerator=bytes[20]*256u+bytes[21],denominator=bytes[22]*256u+bytes[23];
+            control->duration_seconds=double(numerator)/(denominator?denominator:100);
             control->rect.validate(w,h);
             require(control->disposal<=2&&control->blend<=1,"Invalid PNG frame disposal or blend mode");
             local.assign(data,data+8);

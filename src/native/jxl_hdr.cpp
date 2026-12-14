@@ -225,6 +225,7 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
     (void)JxlDecoderSetUnpremultiplyAlpha(dec.get(), JXL_TRUE);
 
     const int events = JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE |
+        (frames ? JXL_DEC_FRAME : 0) |
         (thumbnail_edge > 0 ? JXL_DEC_FRAME_PROGRESSION : 0);
     if (JxlDecoderSubscribeEvents(dec.get(), events) !=
         JXL_DEC_SUCCESS) {
@@ -238,6 +239,7 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
     JxlDecoderCloseInput(dec.get());
 
     JxlBasicInfo info{};
+    JxlFrameHeader frame_header{};
     JxlColorEncoding src_encoding{};
     bool have_src = false;
     bool is_pq = false;
@@ -267,6 +269,8 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
                 if (w == 0 || h == 0 || !fits_working_image(w,h)) return -8;
                 JxlResizableParallelRunnerSetThreads(
                     runner.get(), std::min<size_t>(JxlResizableParallelRunnerSuggestThreads(w, h), hdr_pixel_jobs(static_cast<size_t>(w) * h)));
+            } else if (status == JXL_DEC_FRAME) {
+                if (JxlDecoderGetFrameHeader(dec.get(), &frame_header) != JXL_DEC_SUCCESS) return -7;
             } else if (status == JXL_DEC_COLOR_ENCODING) {
                 have_src = JxlDecoderGetColorAsEncodedProfile(
                                dec.get(), JXL_COLOR_PROFILE_TARGET_ORIGINAL, &src_encoding) ==
@@ -488,7 +492,10 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
             image.format="JXL";image.width=w;image.height=h;image.bits=info.bits_per_sample;
             image.floating_pixels=std::move(out_rgba);
             if(out_exif)image.exif=*out_exif;
-            (*frames)({std::move(image),out_cg?*out_cg:UHDR_CG_BT_709});
+            const auto& timing=info.animation;
+            const double duration=timing.tps_numerator?
+                double(frame_header.duration)*timing.tps_denominator/timing.tps_numerator:0.;
+            (*frames)({std::move(image),out_cg?*out_cg:UHDR_CG_BT_709,duration,timing.num_loops});
         }
         status=decode_next();
     } while(status==JXL_DEC_FULL_IMAGE);

@@ -302,12 +302,16 @@ bool decode_heif_animation(const uint8_t* data,size_t size,const AnimationFrameR
     const auto track=visual_track(context.get());
     if(!track)return false;
     Sequence sequence(track.get());
+    const auto timescale=heif_track_get_timescale(track.get());
+    const auto repeats=heif_track_get_number_of_repetitions(track.get());
+    const uint32_t plays=repeats==heif_sequence_track_number_of_repetitions_infinite?0u:std::max(1u,repeats);
     bool decoded=false;
     for(;;) {
         if(cancelled&&cancelled())throw std::runtime_error("HEIF sequence decode cancelled");
         const auto image=sequence.next();
         if(!image)break;
-        frame({sequence_frame(image.get(),true),{}});
+        const double duration=timescale?double(heif_image_get_duration(image.get()))/timescale:0.;
+        frame({sequence_frame(image.get(),true),{},duration,plays});
         decoded=true;
         if(first_only)break;
     }

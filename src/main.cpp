@@ -12,6 +12,9 @@ Usage: jxrconvert INPUT OUTPUT --target TARGET [OPTIONS]
 Inputs: JPEG, HEIC/HEIF, AVIF, JXL, PNG, WebP, TIFF, BMP, GIF, JPEG XR and LibRaw formats
 Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, avif, avif-pq, avif-gainmap, png, png-hdr, png-hlg, jxl-hlg, avif-hlg, webp
   --mode preserve|process       Default: preserve; no automatic processing fallback
+  --animated                    Write one AVIF, JXL, PNG (APNG) or WebP animation
+                                with source timing and loops (default: numbered stills)
+                                Missing or zero delay uses 100 ms. Requires animated input.
   --preset lossless|high|medium|low|custom    Default: high
   --quality 1..100              Custom JPEG/AVIF/WebP quality (selects custom preset)
   --jxl-distance 0..3           Custom JXL distance (selects custom preset)
@@ -81,7 +84,7 @@ int run(const std::vector<std::string>& argv) {
     if(argc==2&&argv[1]=="--help"){help();return 0;}
     if(argc==2&&argv[1]=="--version"){std::cout<<jxrc::version()<<'\n';return 0;}
     if(argc<3){help();return 2;}
-    jxrc::Options o;bool target=false,custom=false,preset=false,raw_custom=false,raw_mode=false;
+    jxrc::Options o;bool target=false,custom=false,preset=false,raw_custom=false,raw_mode=false,animated=false;
     for(size_t i=3;i<argc;++i) {
         const auto& arg=argv[i];
         if(arg.rfind("--raw-",0)==0&&arg!="--raw-mode")raw_custom=true;
@@ -107,6 +110,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--keep-exif")o.keep_exif=true;
         else if(arg=="--gain-map-reconstruction")o.gain_map_reconstruction=choice<jxrc::GainMapReconstruction>(value(),{{"off",jxrc::GainMapReconstruction::off},{"auto",jxrc::GainMapReconstruction::automatic},{"full",jxrc::GainMapReconstruction::full_image}});
         else if(arg=="--overwrite")o.overwrite=true;
+        else if(arg=="--animated")animated=true;
         else if(arg=="--export-color-space")o.export_color_space=choice<jxrc::ExportColorSpace>(value(),{
             {"auto",jxrc::ExportColorSpace::automatic},{"preserve",jxrc::ExportColorSpace::preserve},
             {"srgb",jxrc::ExportColorSpace::srgb},{"display-p3",jxrc::ExportColorSpace::display_p3},
@@ -149,9 +153,11 @@ int run(const std::vector<std::string>& argv) {
     if(custom) {if(preset&&o.quality.preset!=jxrc::Preset::custom)throw std::invalid_argument("Custom quality flags conflict with the selected preset");o.quality.preset=jxrc::Preset::custom;}
     jxrc::ConversionSession session(std::filesystem::u8path(argv[1]));
     std::vector<std::filesystem::path> written;
-    const auto result=session.convert_frames(std::filesystem::u8path(argv[2]),o,false,{},
+    const auto output=std::filesystem::u8path(argv[2]);
+    const auto result=animated?session.convert_animation(output,o):session.convert_frames(output,o,false,{},
         [&](const std::filesystem::path& path){written.push_back(path);});
     if(result.skipped){std::cout<<"Skipped existing output: "<<argv[2]<<'\n';return 0;}
+    if(animated)written.push_back(output);
     if(result.color_fallback)std::cerr<<"Warning: rendered custom source colors in a supported output gamut. Use --export-color-space preserve to require the original gamut.\n";
     for(const auto& path:written)
         std::cout<<result.width<<'x'<<result.height<<" "<<result.encoding<<" -> "<<path.u8string()<<'\n';

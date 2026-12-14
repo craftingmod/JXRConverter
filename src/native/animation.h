@@ -31,6 +31,7 @@ struct AnimationImageRenderer {
                                        const AnimationPlacement&, const std::function<void(AnimationFrame&&)>&,
                                        const std::function<bool()>& cancelled);
 private:
+    friend class ConversionSession;
     static AnimationFrame render_frame(ConversionSession&, const Options&, const AnimationEncoding&,
                                        const AnimationPlacement&, const std::function<bool()>&, ::DecodedAnimationFrame*);
 };
@@ -42,6 +43,7 @@ struct AnimationEncoding {
     unsigned delay_us;
     bool video = false;
     SdrVideoGamma video_gamma = SdrVideoGamma::rec709;
+    uint32_t plays = 0; // Zero loops forever, including GUI-created animations.
 };
 
 // The optional stack stores premultiplied linear pixels in the output gamut.

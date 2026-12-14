@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -269,6 +270,119 @@ void ConversionSession::read_frames(const Options& o,const AnimationFrameReader&
     require(rc==0,"Animation decode failed (codec "+std::to_string(rc)+")");
 }
 
+namespace {
+Options animation_options(const Options& o,const ImageInfo& source) {
+    auto frame_options=o;
+    if(o.mode==Mode::preserve) {
+        // Coalesced JXL/AVIF frames and blended APNG frames may need encoding
+        // from linear working pixels. Retain the source transfer when possible.
+        const bool pq=source.transfer=="PQ",hlg=source.transfer=="HLG";
+        if(source.hdr) {
+            require(o.target==Target::png||o.target==Target::jxl||o.target==Target::avif||linear_jxl(o.target),
+                "This target cannot preserve the animated HDR source; use Process pixels mode");
+            if(o.target==Target::jxl)
+                frame_options.target=pq?Target::jxl_pq:hlg?Target::jxl_hlg:Target::jxl_linear;
+            if(o.target==Target::png)frame_options.target=hlg?Target::png_hlg:Target::png_hdr;
+            if(o.target==Target::avif)frame_options.target=hlg?Target::avif_hlg:Target::avif_pq;
+        }
+        frame_options.mode=Mode::process;
+        frame_options.export_color_space=ExportColorSpace::preserve;
+        frame_options.jpeg_transcoding=false;
+    }
+    return frame_options;
+}
+
+AnimationEncoding animation_encoding(const Options& o,const ImageInfo& source,Result& result) {
+    using T=Target;
+    using A=AnimationTransfer;
+    AnimationEncoding encoding{};
+    switch(o.target) {
+    case T::avif:case T::avif_pq:case T::avif_hlg:
+        encoding.format=AnimationFormat::avif;result.encoding="Animated AVIF";break;
+    case T::jxl:case T::jxl_pq:case T::jxl_hlg:case T::jxl_linear:case T::jxl_scrgb:
+        encoding.format=AnimationFormat::jxl;result.encoding="Animated JXL";break;
+    case T::png:case T::png_hdr:case T::png_hlg:
+        encoding.format=AnimationFormat::png;result.encoding="APNG";break;
+    case T::webp:
+        encoding.format=AnimationFormat::webp;result.encoding="Animated WebP";break;
+    default:throw std::invalid_argument("--animated requires an AVIF, JXL, PNG or WebP target without a gain map");
+    }
+    encoding.transfer=hlg_target(o.target)?A::hlg:output_color::display_hdr(o.target)?A::pq:
+        scrgb_output(o)?A::scrgb:linear_jxl(o.target)?A::linear:A::sdr;
+    const bool sdr=encoding.transfer==A::sdr;
+    result.transfer=sdr?13:encoding.transfer==A::pq?16:encoding.transfer==A::hlg?18:8;
+    const auto policy=output_color::resolve(o,source.source_primaries,source.scrgb,source.extended_rgb);
+    if(source.source_primaries==ColorPrimaries::custom) {
+        require(!policy.strict,"Cannot preserve a custom profile in an animation. Use --mode process");
+        result.color_fallback=!policy.force_render;
+    }
+    const auto gamut=policy.destination.value_or(source.wide_gamut?UHDR_CG_BT_2100:UHDR_CG_BT_709);
+    encoding.primaries=scrgb_output(o)?1:gamut==UHDR_CG_BT_2100?9:gamut==UHDR_CG_DISPLAY_P3?12:1;
+    encoding.bits=sdr&&source.bits<=8?8:16;
+    if(encoding.format==AnimationFormat::webp)encoding.bits=8;
+    if(encoding.format==AnimationFormat::png&&sdr&&!o.quality.auto_bit_depth)encoding.bits=o.quality.png_depth;
+    if(encoding.format==AnimationFormat::avif) {
+        StillEncodeQuality quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth);
+        quality.source_bits=sdr?source.bits:std::max(10u,source.bits);
+        encoding.bits=quality.avif_depth();
+        if(!sdr&&encoding.bits<10)throw std::invalid_argument("HDR AVIF animation requires at least 10 bits");
+    }
+    encoding.width=source.width;
+    encoding.height=source.height;
+    encoding.delay_us=100000; // No positive delay in the input.
+    return encoding;
+}
+}
+
+Result ConversionSession::convert_animation(const std::filesystem::path& output,const Options& o,
+                                             const std::function<bool()>& cancelled) {
+    validate(o);
+    if(o.jpeg_transcoding||o.keep_exif)
+        throw std::invalid_argument("--animated does not support JPEG transcoding or EXIF retention");
+    require(!output.empty(),"Empty output path");
+    std::error_code ec;
+    require(!std::filesystem::equivalent(impl_->input,output,ec),"Input and output refer to the same file");
+    load(cancelled);
+    const auto& source=impl_->source;
+    require(source.animated,"--animated requires an animated input");
+    const auto options=animation_options(o,source);
+    Result result;
+    auto encoding=animation_encoding(options,source,result);
+    if(!o.overwrite&&std::filesystem::exists(std::filesystem::symlink_status(output))) {
+        result.skipped=true;
+        return result;
+    }
+    Staging stage(output);
+    std::unique_ptr<AnimationEncoder> encoder;
+    std::vector<float> stack;
+    double remainder_us=0;
+    read_frames(options,[&](DecodedAnimationFrame&& decoded) {
+        auto frame=AnimationImageRenderer::render_frame(*this,options,encoding,{},cancelled,&decoded);
+        if(!encoder) {
+            // Use the actual oriented, resized canvas, including odd dimensions.
+            result.width=encoding.width=frame.width;
+            result.height=encoding.height=frame.height;
+            encoding.plays=decoded.plays;
+            encoder=std::make_unique<AnimationEncoder>(stage.file,encoding,options);
+        }
+        require(frame.width==encoding.width&&frame.height==encoding.height,"Animation canvas changed size");
+        // Carry fractional ticks forward so non-integral frame rates stay in sync.
+        const double minimum_us=encoding.format==AnimationFormat::webp?1000.:1.;
+        const double duration=decoded.duration_seconds>0?decoded.duration_seconds*1e6:encoding.delay_us;
+        const double us=std::max(minimum_us,duration)+remainder_us;
+        require(us<=std::numeric_limits<unsigned>::max(),"Animation frame duration is too long");
+        const auto delay=unsigned(std::round(us));
+        remainder_us=us-delay;
+        if(!frame.rgba8.empty())encoder->add(frame.rgba8,delay);
+        else encoder->add(compose_animation_frame(std::move(frame),encoding,{},options,stack),delay);
+    },cancelled);
+    require(bool(encoder),"Animation contains no image frames");
+    encoder->finish(cancelled);
+    if(cancelled&&cancelled())throw std::runtime_error("Animation conversion cancelled");
+    stage.publish(output,o.overwrite);
+    return result;
+}
+
 Result ConversionSession::convert_frames(const std::filesystem::path& output,const Options& o,bool rename_conflicts,
                                           const std::function<bool()>& cancelled,
                                           const std::function<void(const std::filesystem::path&)>& published) {
@@ -281,23 +395,7 @@ Result ConversionSession::convert_frames(const std::filesystem::path& output,con
         return result;
     }
 
-    auto frame_options=o;
-    if(o.mode==Mode::preserve) {
-        // Coalesced JXL/AVIF frames and blended APNG frames may need encoding
-        // from linear working pixels. Retain the source transfer when possible.
-        const bool pq=impl_->source.transfer=="PQ",hlg=impl_->source.transfer=="HLG";
-        if(impl_->source.hdr) {
-            require(o.target==Target::png||o.target==Target::jxl||o.target==Target::avif||linear_jxl(o.target),
-                "This target cannot preserve the animated HDR source; use Process pixels mode");
-            if(o.target==Target::jxl)
-                frame_options.target=pq?Target::jxl_pq:hlg?Target::jxl_hlg:Target::jxl_linear;
-            if(o.target==Target::png)frame_options.target=hlg?Target::png_hlg:Target::png_hdr;
-            if(o.target==Target::avif)frame_options.target=hlg?Target::avif_hlg:Target::avif_pq;
-        }
-        frame_options.mode=Mode::process;
-        frame_options.export_color_space=ExportColorSpace::preserve;
-        frame_options.jpeg_transcoding=false;
-    }
+    const auto frame_options=animation_options(o,impl_->source);
     Result first;
     bool wrote=false;
     unsigned index=0;

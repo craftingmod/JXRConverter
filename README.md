@@ -113,6 +113,22 @@ build/jxrconvert camera.dng output.avif --mode process --target avif-gainmap \
 
 Targets are `jpeg`, `jpeg-gainmap`, `jxl`, `jxl-linear`, `jxl-scrgb`, `jxl-pq`, `jxl-hlg`, `jxl-gainmap`, `avif`, `avif-pq`, `avif-hlg`, `avif-gainmap`, `png`, `png-hdr` (also `png-pq`), `png-hlg`, and `webp`. WebP is 8-bit SDR with lossy and lossless presets, alpha, ICC profiles, and optional EXIF. Use `--mode process` to render HDR to WebP. Other generic targets in preservation mode retain the source transfer, so `--target png` can retain a PQ or HLG source. Explicit PQ and HLG targets and still-image `jxl-gainmap` require `--mode process`. Use `--gain-map-reconstruction full` to reconstruct HDR from an existing gain map.
 
+### Animated images
+
+```sh
+build/jxrconvert input.gif output.avif --target avif --animated --preset high
+build/jxrconvert input.avif output.png --target png --animated
+build/jxrconvert input.webp output.jxl --target jxl --animated --mode process --max-edge 1024
+```
+
+`--animated` writes one file from an animated GIF, WebP, APNG, AVIF, JXL or HEIF sequence. Use AVIF, JXL, PNG (APNG) or WebP targets, including the applicable HDR variants. Without this flag, animated inputs still produce numbered files such as `output_frame_000001.avif`. The corresponding C++ method is `ConversionSession::convert_animation`.
+
+The converter carries over frame delays and playback count automatically. A missing or zero delay uses 100 ms. GIF files without a loop extension play once. AVIF and JXL use microsecond ticks, WebP uses milliseconds and APNG uses fractions with 16-bit fields. WebP can merge identical frames. Animated AVIF uses full-range 4:4:4 and lossless alpha, including at odd dimensions. Use `--transparency-background white-remove-alpha` or `black-remove-alpha` to flatten transparency.
+
+Animation output requires an animated input. It does not support JPEG, gain-map targets, `--jpeg-transcoding` or `--keep-exif`. Use `--overwrite` to replace an existing file after successful encoding.
+
+### Still images and color processing
+
 PNG uses direct integer samples for preservation and untouched SDR exports, retaining source profiles and straight alpha. Pixel edits use the float32 path. PNG cannot preserve gain maps or extended floating HDR directly. Use process mode to render those inputs. `--png-depth 8|16` sets PNG precision independently of quality presets. Auto bit depth defaults to 8 bits for 8-bit sources and 16 for deeper sources or processed PQ/HLG. Use `--no-auto-bit-depth` to apply the selected depth directly.
 
 HLG PNG, JXL and AVIF exports accept display-linear float32 RGB (1.0 = 203 nits). They apply the inverse BT.2100 OOTF followed by the HLG OETF, using the same 1000-nit reference display and gamma 1.2 as the decoders. Values outside the HLG encoding range are clipped. JXL records a 1000-nit intensity target; PNG and AVIF carry HLG CICP tags.

@@ -457,7 +457,9 @@ int decode_avif_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_r
             image.format="AVIF";image.width=w;image.height=h;image.bits=dec->image->depth;
             image.floating_pixels=std::move(out_rgba);
             if(out_exif)image.exif=*out_exif;
-            (*frames)({std::move(image),out_cg?*out_cg:UHDR_CG_BT_709});
+            const auto repeats=dec->repetitionCount;
+            const uint32_t plays=repeats==AVIF_REPETITION_COUNT_INFINITE?0u:repeats<0?1u:uint32_t(repeats)+1;
+            (*frames)({std::move(image),out_cg?*out_cg:UHDR_CG_BT_709,dec->imageTiming.duration,plays});
         }
     } while(true);
 }
