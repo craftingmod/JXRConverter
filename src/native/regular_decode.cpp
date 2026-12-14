@@ -375,11 +375,21 @@ jxrc::ImageInfo inspect_regular(const RegularImage& image) {
     out.transfer=image.transfer==8?"Linear":image.hdr()?(image.transfer==16?"PQ":"HLG"):image.icc.empty()?(image.transfer==1?"BT.709":"sRGB"):"ICC";
     out.primaries=image.icc.empty()?(image.primaries==9?"BT.2020":image.primaries==12?"Display P3":"BT.709"):"ICC";
     out.wide_gamut=image.primaries==9||image.primaries==12||icc_needs_wide_gamut(image.icc.data(),image.icc.size());
-    if(image.transfer==8&&image.icc.empty()&&(image.format=="EXR"||image.format=="Radiance"||image.format=="PFM"||image.format=="TIFF")) {
+    out.source_primaries=source_primaries(image.primaries,image.icc.data(),image.icc.size());
+    out.extended_rgb=image.transfer==8&&(image.format=="EXR"||image.format=="Radiance"||image.format=="PFM"||image.format=="TIFF");
+    if(out.extended_rgb&&image.icc.empty()) {
         const auto& c=image.chromaticities;
-        if(std::abs(c[0]-.708f)<.0001f&&std::abs(c[2]-.170f)<.0001f)out.primaries="BT.2020";
-        else if(std::abs(c[0]-.64f)<.0001f&&std::abs(c[2]-.30f)<.0001f&&std::abs(c[6]-.3127f)<.0001f)out.primaries="BT.709";
-        else out.primaries="Custom RGB";
+        skcms_ICCProfile profile{};
+        skcms_Init(&profile);
+        skcms_Matrix3x3 matrix{};
+        if(skcms_PrimariesToXYZD50(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],&matrix)) {
+            skcms_SetXYZD50(&profile,&matrix);
+            out.source_primaries=profile_primaries(profile);
+        } else out.source_primaries=jxrc::ColorPrimaries::custom;
+        using P=jxrc::ColorPrimaries;
+        out.primaries=out.source_primaries==P::bt2020?"BT.2020":out.source_primaries==P::bt709?"BT.709":
+                      out.source_primaries==P::display_p3?"Display P3":"Custom RGB";
+        out.wide_gamut=out.source_primaries!=P::bt709;
     }
     if(image.orientation>=5)std::swap(out.width,out.height);
     return out;
