@@ -518,7 +518,7 @@ struct AnimationEncoder::Impl {
 
     Impl(const std::filesystem::path& path, const AnimationEncoding& encoding, const Options& o)
         : format(encoding),quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,
-                                   o.quality.downsize_gainmap,o.quality.jxl_effort),
+                                   o.quality.downsize_gainmap,o.quality.jxl_effort,o.quality.avif_speed),
           file(path,std::ios::binary) {
         require(bool(file),"Cannot open animation output.");
         require(fits_working_image(format.width,format.height),"Invalid animation dimensions.");
@@ -548,7 +548,7 @@ struct AnimationEncoder::Impl {
             avif->quality=quality.avif();
             avif->qualityAlpha=AVIF_QUALITY_LOSSLESS;
             avif->maxThreads=int(threads);
-            avif->speed=6;
+            avif->speed=quality.avif_speed;
             image->colorPrimaries=avifColorPrimaries(format.primaries);
             image->transferCharacteristics=avifTransferCharacteristics(cicpTransfer(format.transfer));
             image->matrixCoefficients=quality.avif_lossless()?AVIF_MATRIX_COEFFICIENTS_IDENTITY:

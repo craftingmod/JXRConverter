@@ -151,6 +151,8 @@ MPCVR is available via `--mode process --sdr-tone-map --sdr-tone-mapper mpcvr`. 
 
 `--threads N` sets the per-conversion codec CPU budget (`0` keeps automatic defaults). Presets are `lossless`, `high`, `medium`, `low`, and `custom`. `--quality`, `--jxl-distance`, `--jxl-effort`, `--avif-depth`, and `--downsize-gainmap` select the custom preset and conflict with an explicitly selected non-custom preset. Existing output files require `--overwrite`. Failed conversions do not publish partial destination files, and input and output must refer to different files.
 
+`--avif-speed 0..10` sets the encoder speed for still and animated AVIF. The default is `6`, and `0` is the slowest. The libaom backend treats `9` and `10` as the same speed. This option works with any quality preset.
+
 `--jxl-effort 1..10` sets the JPEG XL encoding effort. Lower values favor encoding speed. The desktop Custom quality panel also offers **JXL effort**, with **Auto** using the default for the encoding mode. Lossless Float32 uses effort 4 or higher to preserve pixel values.
 
 For supported formats and conversion paths, see the [conversion matrix](docs/conversion-matrix.md). For GUI build and usage, see [Desktop GUI](docs/desktop-gui.md).

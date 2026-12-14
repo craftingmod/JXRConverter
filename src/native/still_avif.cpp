@@ -77,7 +77,7 @@ int write_avif(avifImage* image, const char* path, StillEncodeQuality quality,co
     encoder->quality = quality.avif();
     encoder->qualityAlpha = AVIF_QUALITY_LOSSLESS;
     encoder->qualityGainMap = encoder->quality;
-    encoder->speed = 6;
+    encoder->speed = quality.avif_speed;
     encoder->maxThreads = static_cast<int>(std::min(4u, hdr_pixel_jobs(static_cast<size_t>(image->width) * image->height)));
     encoder->autoTiling = AVIF_TRUE;
     EncodedBytes output;

@@ -51,14 +51,15 @@ struct StillEncodeQuality {
     int custom_avif_depth;
     bool custom_downsize_gain_map;
     int custom_jxl_effort;
+    int avif_speed;
 
     StillEncodeQuality(int p = 1, float distance = .5f, int quality = 90, int avif_depth = 10,
-                       bool downsize_gain_map = false, int effort = 0)
+                       bool downsize_gain_map = false, int effort = 0, int speed = 6)
         : preset(p < 0 ? 0 : p > 4 ? 4 : p),
           custom_distance(std::isfinite(distance) ? std::fmin(3.f, std::fmax(0.f, distance)) : .5f),
           custom_quality(quality < 1 ? 1 : quality > 100 ? 100 : quality),
           custom_avif_depth(avif_depth == 8 || avif_depth == 12 ? avif_depth : 10),
-          custom_downsize_gain_map(downsize_gain_map), custom_jxl_effort(effort) {}
+          custom_downsize_gain_map(downsize_gain_map), custom_jxl_effort(effort), avif_speed(speed) {}
 
     int jpeg() const {
         constexpr int values[] = {95, 95, 90, 85};

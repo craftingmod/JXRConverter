@@ -29,6 +29,7 @@ struct Quality {
     bool auto_bit_depth = true; // PNG: 8-bit sources use 8; deeper/reconstructed sources use 16.
     bool downsize_gainmap = false;
     uint8_t jxl_effort = 0; // Custom effort 1–10. Zero uses the default for the encoding mode.
+    int avif_speed = 6; // AVIF encoder speed, independent of preset.
 };
 enum class RawHdrMode { source, boost, custom };
 struct RawControls {

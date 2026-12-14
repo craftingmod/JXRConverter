@@ -367,7 +367,7 @@ int write_avif_source(avifImage* image,const char* path,StillEncodeQuality quali
     if(!encoder)return -81;
     encoder->codecChoice=AVIF_CODEC_CHOICE_AOM;encoder->quality=quality.avif();
     encoder->qualityAlpha=AVIF_QUALITY_LOSSLESS;encoder->qualityGainMap=quality.avif();
-    encoder->speed=6;encoder->maxThreads=std::min(4u,hdr_pixel_jobs(size_t(image->width)*image->height));encoder->autoTiling=AVIF_TRUE;
+    encoder->speed=quality.avif_speed;encoder->maxThreads=std::min(4u,hdr_pixel_jobs(size_t(image->width)*image->height));encoder->autoTiling=AVIF_TRUE;
     avifRWData bytes=AVIF_DATA_EMPTY;
     const auto rc=avifEncoderWrite(encoder.get(),image,&bytes);
     if(rc!=AVIF_RESULT_OK) {avifRWDataFree(&bytes);return -82;}

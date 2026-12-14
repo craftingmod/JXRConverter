@@ -140,6 +140,7 @@ void validate(const Options& o) {
     range(static_cast<int>(o.quality.preset),0,4,"preset");
     range(o.quality.jxl_distance,0,3,"JXL distance");range(o.quality.codec_quality,1,100,"codec quality");
     range(o.quality.jxl_effort,0,10,"JXL effort");
+    range(o.quality.avif_speed,0,10,"AVIF speed");
     if(o.quality.avif_depth!=8&&o.quality.avif_depth!=10&&o.quality.avif_depth!=12)throw std::invalid_argument("AVIF depth must be 8, 10 or 12");
     if(o.quality.png_depth!=8&&o.quality.png_depth!=16)throw std::invalid_argument("PNG depth must be 8 or 16");
     range(o.threads,0,65535,"threads");
@@ -509,7 +510,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     std::optional<Staging> stage;
     if(!frame)stage.emplace(output);
     const auto path=stage?stage->file.u8string():std::string{};
-    StillEncodeQuality q(static_cast<int>(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,o.quality.downsize_gainmap,o.quality.jxl_effort);
+    StillEncodeQuality q(static_cast<int>(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,
+                         o.quality.avif_depth,o.quality.downsize_gainmap,o.quality.jxl_effort,o.quality.avif_speed);
     q.transparency_background_white=white_background(o);q.remove_alpha=remove_alpha(o);
     q.png_bits=o.quality.png_depth;q.png_auto_bits=o.quality.auto_bit_depth;
     const bool gainmap=!decoded&&cache.source.gainmap;
