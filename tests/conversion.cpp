@@ -340,6 +340,56 @@ static void pq_jxl_peak(const fs::path& dir) {
     }
 }
 
+static void resize_color_policy(const fs::path& dir) {
+    jxrc::Options o;o.mode=jxrc::Mode::process;o.quality.preset=jxrc::Preset::lossless;
+    o.overwrite=true;
+    const auto output=dir/"resize-policy.avif";
+    auto render=[&](jxrc::ConversionSession& session,unsigned edge,jxrc::Target target,uhdr_color_gamut_t expected) {
+        o.max_edge=edge;o.target=target;session.convert(output,o);
+        const auto data=bytes(output);
+        std::vector<float> pixels;unsigned w=0,h=0;int gain=0,transfer=0;uhdr_color_gamut_t gamut;
+        check(decode_avif_to_linear_f32(data.data(),data.size(),pixels,w,h,&gain,&transfer,&gamut,nullptr)==0,"Resize AVIF decode");
+        check(w==(edge==16?16:32)&&h==w*3/4,"Unexpected max-edge dimensions");
+        check(gamut==expected&&!gain,"Resize changed AVIF gamut or added a gain map");
+        const auto info=jxrc::inspect(output);
+        check(info.hdr==(target==jxrc::Target::avif_pq)&&(!info.hdr||info.transfer=="PQ"),"Target transfer ignored");
+        return pixels;
+    };
+    std::vector<float> pixels(32*24*4,1.f);
+    for(size_t i=0;i<pixels.size();i+=4)if(i/4%32<16)
+        pixels[i]=pixels[i+1]=pixels[i+2]=.18f;
+    const auto jpeg=dir/"resize-srgb.jpg";
+    check(encode_still_export_f32(pixels.data(),32,24,0,0,jpeg.string().c_str(),StillEncodeQuality(0))==0,"Resize JPEG fixture");
+    jxrc::ConversionSession photo(jpeg);
+    for(unsigned edge:{0u,64u,16u}) {
+        const auto sdr=render(photo,edge,jxrc::Target::avif,UHDR_CG_BT_709);
+        const auto pq=render(photo,edge,jxrc::Target::avif_pq,UHDR_CG_BT_709);
+        check(std::abs(sdr.front()-.18f)<.01f&&std::abs(pq.front()-.18f)<.01f&&
+              std::abs(pq[pq.size()-4]-1.f)<.015f,"SDR to PQ changed gray or 203 nit white");
+    }
+    const auto png=dir/"resize-p3.png";
+    for(size_t i=0;i<pixels.size();i+=4){pixels[i]=.6f;pixels[i+1]=.3f;pixels[i+2]=.2f;}
+    check(encode_png_f32(32,24,pixels.data(),UHDR_CG_DISPLAY_P3,13,16,png.string().c_str(),StillEncodeQuality(0))==0,"P3 fixture");
+    jxrc::ConversionSession wide(png);
+    const auto p3=render(wide,16,jxrc::Target::avif,UHDR_CG_DISPLAY_P3);
+    o.srgb_clamp=true;
+    const auto clamped=render(wide,16,jxrc::Target::avif,UHDR_CG_BT_709);
+    linear_p3_to_bt709(pixels[0],pixels[1],pixels[2]);
+    check(std::abs(p3[0]-.6f)<.005f&&std::abs(clamped[0]-pixels[0])<.005f,"P3 pixels disagree with gamut tags");
+    o.srgb_clamp=false;
+    const auto hdr=dir/"resize-pq.png";
+    for(size_t i=0;i<pixels.size();i+=4)
+        pixels[i]=pixels[i+1]=pixels[i+2]=i/4%32<16?2.f:5.f;
+    check(encode_png_f32(32,24,pixels.data(),UHDR_CG_BT_2100,16,16,hdr.string().c_str(),StillEncodeQuality(0))==0,"PQ fixture");
+    jxrc::ConversionSession bright(hdr);
+    check(render(bright,16,jxrc::Target::avif_pq,UHDR_CG_BT_2100)[0]>1.9f,"Resize clipped PQ highlights");
+    const auto clipped=render(bright,16,jxrc::Target::avif,UHDR_CG_BT_2100);
+    check(std::abs(clipped.front()-1.f)<.005f,"Default SDR highlight clipping");
+    o.sdr_tone_map=true;
+    const auto mapped=render(bright,16,jxrc::Target::avif,UHDR_CG_BT_2100);
+    check(mapped.front()<mapped[mapped.size()-4]&&mapped[mapped.size()-4]<=1.001f,"SDR lost tone-mapped highlight detail");
+}
+
 static void srgb_clamping(const fs::path& dir) {
     jxrc::Options o;o.mode=jxrc::Mode::process;o.srgb_clamp=true;o.quality.preset=jxrc::Preset::lossless;
     std::vector<float> referencePixels(16*16*4,.5f);const auto referencePath=dir/"reference-srgb.jpg";
@@ -2027,7 +2077,7 @@ int main(int argc,char** argv) try {
     if(argc==2 && std::string(argv[1])=="--sdr-tone-map") {sdr_tone_mapping(dir);mpcvr_tone_mapping(dir);std::cout<<"SDR tone mapping tests passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="--raw-auto-exposure") {raw_auto_exposure(dir);std::cout<<"RAW auto exposure tests passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="--pq-jxl-peak") {pq_jxl_peak(dir);std::cout<<"PQ JXL content-peak tests passed\n";return 0;}
-    if(argc==2 && std::string(argv[1])=="--srgb-clamp") {srgb_clamping(dir);signed_float_jxl(dir);std::cout<<"sRGB clamp tests passed\n";return 0;}
+    if(argc==2 && std::string(argv[1])=="--srgb-clamp") {resize_color_policy(dir);srgb_clamping(dir);signed_float_jxl(dir);std::cout<<"sRGB clamp tests passed\n";return 0;}
     // BMFF is a container, not an AVIF signature. Canon CR3 must reach LibRaw.
     const std::vector<uint8_t> cr3_header={0,0,0,24,'f','t','y','p','c','r','x',' ',0,0,0,1,'c','r','x',' ','i','s','o','m'};
     check(!is_avif_input(cr3_header.data(),cr3_header.size()),"CR3 routed to AVIF decoder");
@@ -2037,7 +2087,7 @@ int main(int argc,char** argv) try {
     check(is_avif_input(avif_header.data(),avif_header.size()),"AVIF compatible brand rejected");
     check(!is_avif_input(cr3_header.data(),8),"Truncated BMFF identified as AVIF");
     transparency_background(dir);
-    srgb_clamping(dir);
+    resize_color_policy(dir);srgb_clamping(dir);
     shared_render(dir);shared_output_analysis(dir);
     signed_float_jxl(dir);
     pq_jxl_peak(dir);

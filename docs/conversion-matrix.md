@@ -47,6 +47,35 @@ option to use the native CMYK sample path.
 | scRGB | scRGB JXL (`jxl-scrgb`) | Linear BT.709/scRGB with 1.0 representing 80-nit scRGB reference white in JXL signaling. Existing scRGB JXL can take a direct path when no pixel edits are requested. |
 | PQ HDR | PQ JXL (`jxl-pq`), PQ AVIF (`avif-pq`) | Processed HDR rendered and encoded with PQ transfer signaling. PQ transfer conversion requires Process mode. AVIF uses selected 10/12-bit depth; JXL uses integer HDR codes. |
 
+## Color and size in Process pixels mode
+
+For ordinary SDR and PQ still images, the output target selects the dynamic
+range and transfer function. `--max-edge` only limits the longer side, preserving
+aspect ratio and never enlarging the image. Omitting it or setting it to zero
+leaves dimensions unchanged.
+
+| Input | Target and options | Result |
+|---|---|---|
+| 4000×3000 sRGB JPEG | `avif` with no limit or `--max-edge 5000` | 4000×3000 sRGB SDR |
+| Same JPEG | `avif --max-edge 2048` | 2048×1536 sRGB SDR |
+| Same JPEG | `avif-pq --max-edge 2048` | 2048×1536 PQ with SDR white at 203 nits |
+| Display P3 SDR PNG | `avif --max-edge 2048` | Display P3 SDR |
+| Same PNG | `avif --max-edge 2048 --srgb-clamp` | sRGB SDR |
+| BT.2020 PQ | `avif --max-edge 2048 --sdr-tone-map` | Tone-mapped SDR |
+| BT.2020 PQ | `avif-pq --max-edge 2048` | BT.2020 PQ HDR |
+
+SDR rendering keeps supported source primaries (BT.709/sRGB, Display P3 or
+BT.2020). Direct exports can also retain embedded profiles. When an SDR ICC
+profile cannot be represented by the renderer, it converts the pixels to sRGB.
+`--srgb-clamp` explicitly selects BT.709 primaries. The encoder signals the
+resulting gamut using ICC or color tags.
+
+PQ specifies the transfer function independently of primaries. Without exposure
+adjustments, SDR white maps to 203 nits and 18% linear gray to 36.54 nits.
+Encoding as PQ adds no highlight boost. A target requiring BT.2020 needs a
+linear RGB conversion and matching tags. For HDR to SDR, the default clips
+above reference white. Use `--sdr-tone-map` to compress highlights instead.
+
 ## Input-to-output support
 
 Legend: **Direct** = eligible source/container path; **Render** = decode/process/encode;

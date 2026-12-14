@@ -40,7 +40,7 @@ Processing controls (PQ/HLG targets require process mode):
   --no-sdr-auto-tone-curve      Use the manual midtones control
   --sdr-auto-hdr-range          Use the F32 image peak instead of fixed nits
   --exposure -3..3              Non-RAW linear-light exposure in stops
-  --max-edge PIXELS             Resize longest edge; 0 disables resizing
+  --max-edge PIXELS             Limit longest edge without upscaling or changing color (0 disables)
   --srgb-clamp                 Limit output gamut to sRGB/BT.709 (keeps HDR transfer/range)
   --no-convert-gamut           Keep scRGB / BT.709 primaries (conversion defaults on)
   --no-extended-bt2020          Disable extended BT.2020 working conversion for JXL
