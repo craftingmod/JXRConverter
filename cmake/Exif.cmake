@@ -18,6 +18,11 @@ else()
     set(BROTLIDEC_LIBRARY "$<BUILD_INTERFACE:brotlidec>")
     jxrc_source(exiv2 https://github.com/Exiv2/exiv2.git v0.28.9)
     add_subdirectory("${exiv2_SOURCE_DIR}" "${exiv2_BINARY_DIR}" EXCLUDE_FROM_ALL)
+    if(EMSCRIPTEN)
+        # Exiv2 0.28.9 uses std::mktime without including <ctime> on libc++.
+        set_property(SOURCE "${exiv2_SOURCE_DIR}/src/value.cpp" TARGET_DIRECTORY exiv2lib
+            APPEND PROPERTY COMPILE_OPTIONS -include ctime)
+    endif()
     # Exiv2 generates these public headers at the top-level binary directory.
     target_include_directories(exiv2lib PUBLIC "$<BUILD_INTERFACE:${CMAKE_BINARY_DIR}>")
 endif()

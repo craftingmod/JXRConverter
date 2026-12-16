@@ -60,9 +60,16 @@ set(jxrc_jpeg_file "${jpeg_BINARY_DIR}/${jxrc_jpeg_name}")
 if(CMAKE_CONFIGURATION_TYPES)
     set(jxrc_jpeg_file "${jpeg_BINARY_DIR}/$<CONFIG>/${jxrc_jpeg_name}")
 endif()
+if(EMSCRIPTEN)
+    set(jxrc_jpeg_cross_args
+        "-DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}"
+        "-DCMAKE_C_FLAGS=${CMAKE_C_FLAGS}"
+        "-DEMSCRIPTEN_SYSTEM_PROCESSOR=${EMSCRIPTEN_SYSTEM_PROCESSOR}"
+        -DWITH_SIMD=OFF)
+endif()
 ExternalProject_Add(jxrc_jpeg_build SOURCE_DIR "${jpeg_SOURCE_DIR}" BINARY_DIR "${jpeg_BINARY_DIR}"
     DOWNLOAD_COMMAND "" UPDATE_COMMAND "" INSTALL_COMMAND ""
-    CMAKE_ARGS -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -DENABLE_SHARED=OFF -DENABLE_STATIC=ON
+    CMAKE_ARGS ${jxrc_jpeg_cross_args} -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE} -DENABLE_SHARED=OFF -DENABLE_STATIC=ON
         -DWITH_TURBOJPEG=OFF -DWITH_CRT_DLL=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON
         -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER} -DCMAKE_INSTALL_PREFIX=${CMAKE_BINARY_DIR}/unused
     BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --target jpeg-static
@@ -87,7 +94,18 @@ set(UHDR_ENABLE_GLES OFF CACHE BOOL "" FORCE)
 set(UHDR_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 set(UHDR_WRITE_XMP ON CACHE BOOL "" FORCE)
 set(UHDR_WRITE_ISO ON CACHE BOOL "" FORCE)
+if(EMSCRIPTEN)
+    # Ultra HDR's Emscripten branch expects the SDK's default processor
+    # name and probes a separate JPEG port. We already supply jpeg-static.
+    set(jxrc_processor "${CMAKE_SYSTEM_PROCESSOR}")
+    set(CMAKE_SYSTEM_PROCESSOR x86)
+    set(HAVE_JPEG TRUE)
+endif()
 add_subdirectory("${libultrahdr_SOURCE_DIR}" "${libultrahdr_BINARY_DIR}" EXCLUDE_FROM_ALL)
+if(EMSCRIPTEN)
+    set(CMAKE_SYSTEM_PROCESSOR "${jxrc_processor}")
+    unset(HAVE_JPEG)
+endif()
 # Link the ordinary core archive and its CMake dependencies, not the repacked
 # uhdr/uhdr-static archive. Repacking imported JPEG archives nests .a files on
 # macOS, and the wrapper target also has a different name on MSVC.
@@ -140,6 +158,10 @@ endif()
 set(ZLIB_LIBRARY zlibstatic CACHE STRING "" FORCE)
 set(ZLIB_INCLUDE_DIR "${zlib_SOURCE_DIR}" CACHE PATH "" FORCE)
 jxrc_source(libpng https://github.com/pnggroup/libpng.git v1.6.59)
+if(EMSCRIPTEN)
+    # Use libpng's portable configuration even when the source cache has CRLF.
+    set(PNG_LIBCONF_HEADER "${libpng_SOURCE_DIR}/scripts/pnglibconf.h.prebuilt" CACHE FILEPATH "" FORCE)
+endif()
 set(PNG_FRAMEWORK OFF CACHE BOOL "" FORCE)
 set(PNG_SHARED OFF CACHE BOOL "" FORCE)
 set(PNG_STATIC ON CACHE BOOL "" FORCE)
@@ -281,6 +303,11 @@ set(WITH_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WITH_GDK_PIXBUF OFF CACHE BOOL "" FORCE)
 set(BUILD_DOCUMENTATION OFF CACHE BOOL "" FORCE)
 add_subdirectory("${libheif_SOURCE_DIR}" "${libheif_BINARY_DIR}" EXCLUDE_FROM_ALL)
+if(EMSCRIPTEN)
+    # Only this file registers libheif's separate Embind API. Use the C API.
+    set_property(SOURCE "${libheif_SOURCE_DIR}/libheif/api/libheif/heif.cc" TARGET_DIRECTORY heif
+        APPEND PROPERTY COMPILE_DEFINITIONS __EMSCRIPTEN_STANDALONE_WASM__=1)
+endif()
 
 # Upstream public build includes assume a standalone source layout.
 target_include_directories(heif INTERFACE "$<BUILD_INTERFACE:${libheif_SOURCE_DIR}/libheif/api>" "$<BUILD_INTERFACE:${libheif_BINARY_DIR}>")

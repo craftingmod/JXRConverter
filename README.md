@@ -34,6 +34,8 @@ For the original project and desktop application, please visit the [upstream rep
 
 See the [conversion matrix](docs/conversion-matrix.md) for the full input/output support matrix.
 
+The [WebAssembly build](docs/wasm.md) exposes the conversion engine to Node.js and browser workers with Memory64, SIMD128 and pthreads.
+
 ## What's different in this fork?
 
 - Extended color space preservation and conversion controls.

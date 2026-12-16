@@ -1,0 +1,27 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "wasm64",
+      "displayName": "WebAssembly Memory64, SIMD128 and pthreads",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-wasm64",
+      "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "JXRC_SHARED_ENGINE": "OFF",
+        "JXRC_BUILD_TESTS": "ON",
+        "EMSCRIPTEN_SYSTEM_PROCESSOR": "wasm64",
+        "CMAKE_C_FLAGS": "-m64 -msimd128 -pthread -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0",
+        "CMAKE_CXX_FLAGS": "-m64 -msimd128 -pthread -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0"
+      }
+    }
+  ],
+  "buildPresets": [
+    {
+      "name": "wasm64",
+      "configurePreset": "wasm64",
+      "targets": ["jxrc_wasm"]
+    }
+  ]
+}
