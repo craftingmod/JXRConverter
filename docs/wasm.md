@@ -3,7 +3,7 @@
 The `wasm64` preset builds a standalone ES module for the JXRConverter byte API.
 It uses the same static codecs and C++ processing pipeline as the native engine.
 It does not load the Yuuka Node-API addon or build the desktop GUI or CLI.
-The [Yuuka package](../bindings/yuuka/README.md#backend-selection) also uses this module as its automatic fallback.
+The [Yuuka package](../bindings/yuuka/README.md#backend-selection) uses `@yuuka-image/wasm` as its automatic fallback on Node.js. For high-level browser usage (including a `sharp`-style chaining API for React, plus Vite and `Bun.serve` hosting helpers), see the [`@yuuka-image/wasm` README](../bindings/yuuka/wasm/README.md).
 
 ## Build and test
 

@@ -1,17 +1,10 @@
 import { cpSync, existsSync } from "node:fs"
 import { fileURLToPath } from "node:url"
 
-const source = new URL("../../dist/wasm64/", import.meta.url)
+const source = new URL("../../../dist/wasm64/", import.meta.url)
 const target = new URL("./dist/wasm64/", import.meta.url)
 if (existsSync(source)) {
-  for (const file of [
-    "index.mjs",
-    "index.d.ts",
-    "worker.mjs",
-    "jxrc.mjs",
-    "jxrc.wasm",
-    "share/JXRConverter/licenses",
-  ]) {
+  for (const file of ["index.mjs", "index.d.ts", "worker.mjs", "jxrc.mjs", "jxrc.wasm", "share/JXRConverter/licenses"]) {
     const src = fileURLToPath(new URL(file, source))
     if (existsSync(src)) {
       cpSync(src, fileURLToPath(new URL(file, target)), {

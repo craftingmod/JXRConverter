@@ -1,3 +1,56 @@
+import {
+  CorePipeline,
+  JxrcError,
+  concurrency,
+  normalizeError,
+  type AvifChroma,
+  type AvifOptions,
+  type ConvertMeta,
+  type EngineBackend,
+  type ExportColorSpace,
+  type GainMapConfig,
+  type GainMapReconstruction,
+  type ImageInfo,
+  type JpegOptions,
+  type JxlOptions,
+  type PipelineRuntime,
+  type PngOptions,
+  type Preset,
+  type PreviewResult,
+  type RawControls,
+  type SdrColorMapping,
+  type SdrToneMapper,
+  type ToBufferOptions,
+  type ToBufferResult,
+  type ToneMapOptions,
+  type TransparencyBackground,
+  type WebpOptions,
+} from "../../core/dist/index.js"
+
+export { CorePipeline, JxrcError, concurrency }
+export type {
+  AvifChroma,
+  AvifOptions,
+  ConvertMeta,
+  ExportColorSpace,
+  GainMapConfig,
+  GainMapReconstruction,
+  ImageInfo,
+  JpegOptions,
+  JxlOptions,
+  PngOptions,
+  Preset,
+  PreviewResult,
+  RawControls,
+  SdrColorMapping,
+  SdrToneMapper,
+  ToBufferOptions,
+  ToBufferResult,
+  ToneMapOptions,
+  TransparencyBackground,
+  WebpOptions,
+}
+
 export interface WebConvertResult {
   data: Uint8Array
   info: Record<string, unknown>
@@ -31,6 +84,16 @@ export interface WebConverterOptions {
   transferInput?: boolean
 }
 
+export interface YuukaWebFn {
+  (input: Uint8Array): CorePipeline<Uint8Array>
+  concurrency: typeof concurrency
+  ready(): Promise<{ version: string; abiVersion: number }>
+  dispose(): void
+  readonly raw: WebConverter
+  JxrcError: typeof JxrcError
+  CorePipeline: typeof CorePipeline
+}
+
 interface WorkerMessageEvent {
   data: {
     id: number
@@ -59,7 +122,7 @@ function canTransferWholeBuffer(input: Uint8Array): boolean {
 }
 
 /**
- * Creates a Promise-based browser client backed by a dedicated Module Worker running `jxrc.wasm`.
+ * Creates a Promise-based low-level browser client backed by a dedicated Module Worker running `jxrc.wasm`.
  */
 export function createWebConverter(options: WebConverterOptions = {}): WebConverter {
   const WorkerCtor = (globalThis as { Worker?: WorkerConstructor }).Worker
@@ -68,10 +131,7 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
   }
 
   const worker = new WorkerCtor(resolveWorkerUrl(options), { type: "module" })
-  const pending = new Map<
-    number,
-    { resolve: (value: unknown) => void; reject: (reason: unknown) => void }
-  >()
+  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason: unknown) => void }>()
   let nextId = 1
   let disposed = false
 
@@ -93,7 +153,7 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
     }
   }
 
-  worker.onerror = (event) => {
+  worker.onerror = event => {
     rejectAll(new Error(event.message || "JXRConverter worker error"))
   }
 
@@ -101,12 +161,7 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
     if (disposed) return Promise.reject(new Error("WebConverter has been disposed"))
     const id = nextId++
     const transfer: ArrayBuffer[] = []
-    if (
-      options.transferInput &&
-      input &&
-      canTransferWholeBuffer(input) &&
-      input.buffer instanceof ArrayBuffer
-    ) {
+    if (options.transferInput && input && canTransferWholeBuffer(input) && input.buffer instanceof ArrayBuffer) {
       transfer.push(input.buffer)
     }
     return new Promise<T>((resolve, reject) => {
@@ -120,7 +175,7 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
 
   return {
     ready: () => call<{ version: string; abiVersion: number }>({ op: "init" }),
-    inspect: (input) => call<Record<string, unknown>>({ op: "inspect", input }, input),
+    inspect: input => call<Record<string, unknown>>({ op: "inspect", input }, input),
     preview: (input, maxEdge = 384) =>
       call<WebConvertResult>({ op: "preview", input, maxEdge }, input),
     convert: (input, convertOptions = {}) =>
@@ -144,4 +199,78 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
       worker.terminate()
     },
   }
+}
+
+function parseOptionsJson(optionsJson: string | null): Record<string, unknown> {
+  return optionsJson ? (JSON.parse(optionsJson) as Record<string, unknown>) : {}
+}
+
+/**
+ * Creates a sharp-style fluent `yuuka(uint8Array)` pipeline factory for browsers (e.g. React),
+ * backed by a dedicated Module Worker running `jxrc.wasm`.
+ */
+export function createYuuka(options: WebConverterOptions = {}): YuukaWebFn {
+  const converter = createWebConverter(options)
+  let cachedInfo: { version: string; abiVersion: number } | null = null
+
+  const backend: EngineBackend<Uint8Array> = {
+    version: () => cachedInfo?.version ?? "wasm",
+    abiVersion: () => cachedInfo?.abiVersion ?? 1,
+    createCancelToken: () => null,
+    cancelToken: () => {},
+    inspectBytes: async input => JSON.stringify(await converter.inspect(input)),
+    previewBytes: async (input, maxEdge) => {
+      const res = await converter.preview(input, maxEdge)
+      return { data: res.data, metaJson: JSON.stringify(res.info) }
+    },
+    convertBytes: async (input, optionsJson) => {
+      const res = await converter.convert(input, parseOptionsJson(optionsJson))
+      return { data: res.data, metaJson: JSON.stringify(res.info) }
+    },
+    sessionCreateBytes: input => converter.createSession(input),
+    sessionConvertBytes: async (handle, optionsJson) => {
+      const res = await (handle as WebSession).convert(parseOptionsJson(optionsJson))
+      return { data: res.data, metaJson: JSON.stringify(res.info) }
+    },
+    sessionConvertAnimationBytes: async (handle, optionsJson) => {
+      const res = await (handle as WebSession).convertAnimation(parseOptionsJson(optionsJson))
+      return { data: res.data, metaJson: JSON.stringify(res.info) }
+    },
+    sessionDestroy: handle => {
+      void (handle as WebSession).close().catch(() => {})
+    },
+  }
+
+  const runtime: PipelineRuntime<Uint8Array> = {
+    backend,
+    withAbortSignal(signal, fn) {
+      if (signal?.aborted) {
+        return Promise.reject(new JxrcError("JXRC_ERR_CANCELLED", "Operation cancelled"))
+      }
+      return Promise.resolve()
+        .then(() => fn(null))
+        .catch((e: unknown) => {
+          throw normalizeError(e)
+        })
+    },
+  }
+
+  function yuuka(input: Uint8Array): CorePipeline<Uint8Array> {
+    if (!(input instanceof Uint8Array)) {
+      throw new JxrcError("JXRC_ERR_INVALID_ARG", "Input must be a Uint8Array")
+    }
+    return new CorePipeline<Uint8Array>(input, runtime)
+  }
+
+  return Object.assign(yuuka, {
+    concurrency,
+    ready: async () => {
+      cachedInfo = await converter.ready()
+      return cachedInfo
+    },
+    dispose: () => converter.dispose(),
+    raw: converter,
+    JxrcError,
+    CorePipeline,
+  })
 }

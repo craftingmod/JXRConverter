@@ -73,20 +73,25 @@ For full runnable examples (multi-output `clone()`, camera RAW, animated convers
 
 ### Web (Wasm)
 
-Run the bundled Memory64 Wasm engine in a browser dedicated Module Worker via `yuuka-image/web`:
+Install the standalone `@yuuka-image/wasm` package (no native platform binaries) and use the same `sharp`-style chaining API in a browser dedicated Module Worker via `@yuuka-image/wasm/web`:
+
+```bash
+npm install @yuuka-image/wasm
+```
 
 ```typescript
-import { createWebConverter } from "yuuka-image/web"
+import { createYuuka } from "@yuuka-image/wasm/web"
 
-const jxrc = createWebConverter({ baseUrl: "/jxrc" })
+const yuuka = createYuuka({ baseUrl: "/jxrc" })
 
-const info = await jxrc.inspect(inputBytes)
-const { data } = await jxrc.convert(inputBytes, {
-  mode: "process",
-  target: "avif-pq",
-  threads: 4,
-})
+const output = await yuuka(inputBytes)
+  .process()
+  .resize(2048)
+  .avif({ preset: "medium", hdr: "gainmap" })
+  .toBuffer()
 ```
+
+For low-level Worker RPC without the fluent pipeline, `createWebConverter` is also exported from `@yuuka-image/wasm/web`.
 
 Use the built-in helpers to serve the Wasm assets (`index.mjs`, `jxrc.mjs`, `jxrc.wasm`, `worker.mjs`) with the required `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers (`coep` defaults to `"credentialless"` and can be set to `"require-corp"`):
 
@@ -94,7 +99,7 @@ Use the built-in helpers to serve the Wasm assets (`index.mjs`, `jxrc.mjs`, `jxr
 
 ```typescript
 import { defineConfig } from "vite"
-import { jxrcPlugin } from "yuuka-image/vite"
+import { jxrcPlugin } from "@yuuka-image/wasm/vite"
 
 export default defineConfig({
   plugins: [jxrcPlugin({ basePath: "/jxrc", coep: "credentialless" })],
@@ -104,7 +109,7 @@ export default defineConfig({
 **Bun (`Bun.serve`)**
 
 ```typescript
-import { createJxrcHandler } from "yuuka-image/bun"
+import { createJxrcHandler } from "@yuuka-image/wasm/bun"
 
 const jxrc = createJxrcHandler({ basePath: "/jxrc", coep: "credentialless" })
 
@@ -126,7 +131,7 @@ Bun.serve({
 
 ## Backend selection
 
-On Node.js, Yuuka tries the native addon and shared library at import time. If either is missing, cannot load, or reports an incompatible C ABI, Yuuka loads the bundled Memory64 engine. This works with `npm install --omit=optional` and `node --no-addons`. Conversion errors are returned directly without retrying the operation.
+On Node.js, Yuuka tries the native addon and shared library at import time. If either is missing, cannot load, or reports an incompatible C ABI, Yuuka loads the `@yuuka-image/wasm` Memory64 package (installed via `optionalDependencies`). This works with `node --no-addons` when `@yuuka-image/wasm` is installed. Conversion errors are returned directly without retrying the operation.
 
 **Bun supports only the native backend.** Install the matching optional platform package. If native loading fails or `YUUKA_BACKEND=wasm` is set, the import fails with `JXRC_NOT_LOADED`.
 
@@ -144,10 +149,11 @@ The Wasm worker processes jobs sequentially and uses codec threads within each j
 
 ## Development
 
-To include the fallback, first [build and install the Wasm runtime](../../docs/wasm.md) into `dist/wasm64`. The bindings build copies the runtime and its licenses into the package. Native-only development still works without this step. From the repository root, run
+To include the fallback, first [build and install the Wasm runtime](../../docs/wasm.md) into `dist/wasm64`. Building `@yuuka-image/wasm` copies the runtime and its licenses into `bindings/yuuka/wasm/dist/wasm64`. Native-only development still works without this step. From the repository root, run
 
 ```bash
 bun run --cwd bindings/yuuka build
+bun run --cwd bindings/yuuka/wasm build
 bun run --cwd bindings/yuuka test
 bun run --cwd bindings/yuuka test:bun
 YUUKA_BACKEND=wasm node bindings/yuuka/test.ts

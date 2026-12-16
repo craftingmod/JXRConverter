@@ -2,8 +2,8 @@
 set -euo pipefail
 
 root=$PWD
-if [[ ! -f bindings/yuuka/dist/wasm64/jxrc.wasm ]]; then
-  echo "Install the wasm64 runtime (docs/wasm.md) and rebuild Yuuka before packaging." >&2
+if [[ ! -f bindings/yuuka/wasm/dist/wasm64/jxrc.wasm ]]; then
+  echo "Install the wasm64 runtime (docs/wasm.md) and rebuild Yuuka Wasm before packaging." >&2
   exit 1
 fi
 platform=$(node -p 'process.platform')
@@ -17,7 +17,8 @@ esac
 
 # npm pack skips symlinks. Copy the real engine under the loader's ABI name.
 stage=$(mktemp -d)
-mkdir "$stage/package" "$stage/consumer"
+mkdir "$stage/package" "$stage/consumer" "$stage/wasm-out"
+wasm_tgz=$(bash "$root/tools/pack_yuuka_wasm.sh" --out-dir "$stage/wasm-out")
 cp -R bindings/yuuka/{dist,package.json,README.md} LICENSE COPYING NOTICE "$stage/package/"
 cp -L build/jxrc_napi.node "build/$engine" "$stage/package/"
 cd "$stage/package"
@@ -40,7 +41,7 @@ mv "$archive" "$target"
 # Exercise both exports outside the checkout, without the build-tree fallback.
 cd "$stage/consumer"
 echo '{"private":true,"type":"module"}' > package.json
-npm install --offline --no-audit --no-fund "$target"
+npm install --offline --no-audit --no-fund "$target" "$wasm_tgz"
 cp "$root/bindings/yuuka/test.ts" .
 YUUKA_EXPECT_BACKEND=native node test.ts
 YUUKA_EXPECT_BACKEND=native bun test.ts

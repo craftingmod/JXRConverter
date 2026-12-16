@@ -4,6 +4,7 @@ set -euo pipefail
 root=$PWD
 version=""
 out_dir="build/npm/meta"
+wasm_tgz=""
 verify=false
 
 while [[ $# -gt 0 ]]; do
@@ -20,6 +21,10 @@ while [[ $# -gt 0 ]]; do
       out_dir=${2:?Missing value for --out-dir}
       shift 2
       ;;
+    --wasm-tgz)
+      wasm_tgz=${2:?Missing value for --wasm-tgz}
+      shift 2
+      ;;
     *)
       echo "Unknown option: $1" >&2
       exit 1
@@ -31,12 +36,10 @@ if [[ -z "$version" ]]; then
   version=$(node -p 'JSON.parse(require("fs").readFileSync("bindings/yuuka/package.json", "utf8")).version')
 fi
 
-for asset in wasm-worker.js wasm64/{index.mjs,index.d.ts,jxrc.mjs,jxrc.wasm,share/JXRConverter/licenses}; do
-  if [[ ! -e "$root/bindings/yuuka/dist/$asset" ]]; then
-    echo "Missing $asset. Install the wasm64 runtime (docs/wasm.md) and rebuild Yuuka." >&2
-    exit 1
-  fi
-done
+if [[ ! -e "$root/bindings/yuuka/dist/wasm-worker.js" ]]; then
+  echo "Missing wasm-worker.js. Rebuild Yuuka (bun run --cwd bindings/yuuka build)." >&2
+  exit 1
+fi
 
 case "$out_dir" in
   /*|[A-Za-z]:/*) abs_out_dir=$out_dir ;;
@@ -73,6 +76,7 @@ pkg.optionalDependencies = {
   "@yuuka-image/linux-x64-gnu": version,
   "@yuuka-image/win32-x64": version,
   "@yuuka-image/darwin-arm64": version,
+  "@yuuka-image/wasm": version,
 };
 delete pkg.scripts;
 delete pkg.devDependencies;
@@ -93,10 +97,20 @@ mv "$archive" "$abs_out_dir/$archive"
 echo "$abs_out_dir/$archive"
 
 if [[ "$verify" == "true" ]]; then
+  if [[ -z "$wasm_tgz" ]]; then
+    mkdir -p "$stage/wasm-out"
+    cd "$root"
+    wasm_tgz=$(bash "$root/tools/pack_yuuka_wasm.sh" --version "$version" --out-dir "$stage/wasm-out")
+  else
+    case "$wasm_tgz" in
+      /*|[A-Za-z]:/*) ;;
+      *) wasm_tgz="$root/$wasm_tgz" ;;
+    esac
+  fi
   mkdir "$stage/consumer"
   cd "$stage/consumer"
   echo '{"private":true,"type":"module"}' > package.json
-  npm install --offline --omit=optional --no-audit --no-fund "$abs_out_dir/$archive"
+  npm install --offline --omit=optional --no-audit --no-fund "$abs_out_dir/$archive" "$wasm_tgz"
   cp "$root/bindings/yuuka/test.ts" .
   YUUKA_EXPECT_BACKEND=wasm node test.ts
   bun -e '

@@ -1,0 +1,76 @@
+{
+  "name": "@yuuka-image/wasm",
+  "version": "0.0.5-jxr065",
+  "description": "WebAssembly (Memory64) HDR image conversion engine and web/Vite/Bun helpers for JXRConverter",
+  "type": "module",
+  "main": "./dist/wasm64/index.mjs",
+  "types": "./dist/wasm64/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/wasm64/index.d.ts",
+      "import": "./dist/wasm64/index.mjs"
+    },
+    "./web": {
+      "types": "./dist/web.d.ts",
+      "import": "./dist/web.js"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "import": "./dist/vite.js"
+    },
+    "./bun": {
+      "types": "./dist/bun.d.ts",
+      "import": "./dist/bun.js"
+    },
+    "./worker.mjs": "./dist/wasm64/worker.mjs",
+    "./jxrc.wasm": "./dist/wasm64/jxrc.wasm"
+  },
+  "scripts": {
+    "format": "bun fmt",
+    "format:check": "bun fmt --check",
+    "lint": "bun lint",
+    "build": "bun run --cwd ../core build && bun build --outdir dist --target node --dts --splitting src/web.ts src/vite.ts src/bun.ts && bun stage-wasm.mjs",
+    "typecheck": "bun check"
+  },
+  "license": "GPL-3.0-or-later",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "COPYING",
+    "NOTICE",
+    "SOURCE-ACCESS.txt"
+  ],
+  "keywords": [
+    "jxrconverter",
+    "yuuka",
+    "wasm",
+    "webassembly",
+    "memory64",
+    "hdr",
+    "avif",
+    "jxl",
+    "jxr",
+    "vite",
+    "bun"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/craftingmod/JXRConverter.git",
+    "directory": "bindings/yuuka/wasm"
+  },
+  "homepage": "https://github.com/craftingmod/JXRConverter/tree/main/bindings/yuuka/wasm#readme",
+  "bugs": {
+    "url": "https://github.com/craftingmod/JXRConverter/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
+  }
+}

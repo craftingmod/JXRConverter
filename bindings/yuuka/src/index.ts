@@ -1,4 +1,4 @@
-import { concurrency } from "./concurrency.js"
+import { concurrency } from "../core/dist/index.js"
 import { JxrcError } from "./errors.js"
 import { getAddonPath, getBackend, getLibraryPath, backend } from "./native.js"
 import { YuukaPipeline } from "./pipeline.js"

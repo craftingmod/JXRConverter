@@ -148,8 +148,38 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  build-meta:
+  build-wasm:
     needs: [prepare, wasm]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26'
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: canary
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: wasm64-runtime
+          path: dist/wasm64
+      - name: Build Wasm TypeScript bindings
+        working-directory: bindings/yuuka/wasm
+        run: |
+          bun install
+          bun run build
+      - name: Pack and verify wasm npm package
+        run: bash tools/pack_yuuka_wasm.sh --verify --version "${{ needs.prepare.outputs.version }}"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: npm-wasm
+          path: build/npm/wasm/*.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  build-meta:
+    needs: [prepare, build-wasm]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -165,15 +195,15 @@ jobs:
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bindings/yuuka/bun.lock') }}
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: wasm64-runtime
-          path: dist/wasm64
+          name: npm-wasm
+          path: dist-npm/wasm
       - name: Build TypeScript bindings
         working-directory: bindings/yuuka
         run: |
           bun install --frozen-lockfile
           bun run build
       - name: Pack meta npm package
-        run: bash tools/pack_yuuka_meta.sh --verify --version "${{ needs.prepare.outputs.version }}"
+        run: bash tools/pack_yuuka_meta.sh --verify --version "${{ needs.prepare.outputs.version }}" --wasm-tgz dist-npm/wasm/*.tgz
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: npm-meta
@@ -183,7 +213,7 @@ jobs:
           retention-days: 7
 
   publish:
-    needs: [prepare, build-platform, build-meta]
+    needs: [prepare, build-platform, build-wasm, build-meta]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -200,6 +230,10 @@ jobs:
           path: dist-npm/platforms
       - uses: actions/download-artifact@v8.0.2
         with:
+          name: npm-wasm
+          path: dist-npm/wasm
+      - uses: actions/download-artifact@v8.0.2
+        with:
           name: npm-meta
           path: dist-npm/meta
       - name: Publish packages to npm
@@ -210,10 +244,11 @@ jobs:
         run: |
           shopt -s nullglob
           platforms=(dist-npm/platforms/*.tgz)
+          wasms=(dist-npm/wasm/*.tgz)
           metas=(dist-npm/meta/*.tgz)
 
-          if (( ${#platforms[@]} != 3 || ${#metas[@]} != 1 )); then
-            echo "::error::Expected 3 platform tarballs and 1 meta tarball, found ${#platforms[@]} platform(s) and ${#metas[@]} meta(s)."
+          if (( ${#platforms[@]} != 3 || ${#wasms[@]} != 1 || ${#metas[@]} != 1 )); then
+            echo "::error::Expected 3 platform tarballs, 1 wasm tarball, and 1 meta tarball, found ${#platforms[@]} platform(s), ${#wasms[@]} wasm(s), and ${#metas[@]} meta(s)."
             exit 1
           fi
 
@@ -236,8 +271,8 @@ jobs:
             fi
           }
 
-          # Publish platform packages first so optionalDependencies resolve before meta is live.
-          for tgz in "${platforms[@]}"; do
+          # Publish optional dependency packages first so they resolve before meta is live.
+          for tgz in "${platforms[@]}" "${wasms[@]}"; do
             publish_one "$tgz"
           done
           publish_one "${metas[0]}"

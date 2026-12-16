@@ -67,6 +67,14 @@ function resolvePlatformPackageDir(): string | null {
   }
 }
 
+function resolveWasmPackageEntry(): string | null {
+  try {
+    return require.resolve("@yuuka-image/wasm")
+  } catch {
+    return null
+  }
+}
+
 function findFirstExisting(candidates: Array<string | null | undefined>, label: string): string {
   for (const c of candidates) {
     if (c && existsSync(c)) return c
@@ -125,6 +133,7 @@ async function selectBackend() {
   try {
     const entry = findFirstExisting(
       [
+        resolveWasmPackageEntry(),
         join(__dirname, "wasm64", "index.mjs"),
         localBuild && join(repoRoot, "dist", "wasm64", "index.mjs"),
         localBuild && join(repoRoot, "build-wasm64", "bindings", "wasm", "index.mjs"),

@@ -1,9 +1,9 @@
-import os from "node:os"
 import { JxrcError } from "./errors.js"
 
 function cpuCount(): number {
-  const cpus = os.cpus()
-  return Array.isArray(cpus) && cpus.length > 0 ? cpus.length : 4
+  const nav = (globalThis as { navigator?: { hardwareConcurrency?: number } }).navigator
+  const count = nav?.hardwareConcurrency
+  return typeof count === "number" && count > 0 ? count : 4
 }
 
 class ConcurrencyController {

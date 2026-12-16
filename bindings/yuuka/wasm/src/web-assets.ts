@@ -49,7 +49,7 @@ export function resolveWasmDir(wasmDir?: string): string {
   const candidates = [
     fileURLToPath(new URL("./wasm64", import.meta.url)),
     fileURLToPath(new URL("../dist/wasm64", import.meta.url)),
-    fileURLToPath(new URL("../../../dist/wasm64", import.meta.url)),
+    fileURLToPath(new URL("../../../../dist/wasm64", import.meta.url)),
   ]
   for (const candidate of candidates) {
     if (

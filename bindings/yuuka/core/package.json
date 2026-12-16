@@ -1,0 +1,19 @@
+{
+  "name": "@yuuka-image/core",
+  "version": "0.0.5-jxr065",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "bun build --outdir dist --target node --dts --splitting src/index.ts",
+    "typecheck": "bun check",
+    "lint": "bun lint"
+  }
+}

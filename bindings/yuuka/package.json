@@ -13,25 +13,13 @@
     "./core": {
       "types": "./dist/core.d.ts",
       "import": "./dist/core.js"
-    },
-    "./web": {
-      "types": "./dist/web.d.ts",
-      "import": "./dist/web.js"
-    },
-    "./vite": {
-      "types": "./dist/vite.d.ts",
-      "import": "./dist/vite.js"
-    },
-    "./bun": {
-      "types": "./dist/bun.d.ts",
-      "import": "./dist/bun.js"
     }
   },
   "scripts": {
     "format": "bun fmt",
     "format:check": "bun fmt --check",
     "lint": "bun lint",
-    "build": "bun build --outdir dist --target node --dts --splitting src/index.ts src/core.ts src/wasm-worker.ts src/web.ts src/vite.ts src/bun.ts && bun stage-wasm.mjs",
+    "build": "bun run --cwd core build && bun build --outdir dist --target node --dts --splitting src/index.ts src/core.ts src/wasm-worker.ts",
     "typecheck": "bun check",
     "test": "bun run build && node test.ts",
     "test:bun": "bun run build && bun test.ts"
