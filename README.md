@@ -44,6 +44,14 @@ See the [conversion matrix](docs/conversion-matrix.md) for the full input/output
 - Reusable decoding sessions for generating multiple outputs.
 - Prebuilt CLI and Node.js binding packages.
 
+### Scope of This Fork
+
+This fork primarily focuses on the conversion engine, CLI, and Yuuka's Node.js bindings.
+
+The desktop GUI is not maintained or distributed by this fork. If you are looking for a standalone desktop image converter, please visit the original [JXRConverter](https://github.com/zmz125000/JXRConverter) project.
+
+JXRConverter is an amazing project. I simply wanted to bring its capabilities into my JavaScript applications.
+
 ## Yuuka
 
 **Node.js bindings for JXRConverter, with a sharp-inspired API.**
