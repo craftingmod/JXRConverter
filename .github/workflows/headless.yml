@@ -27,7 +27,7 @@ jobs:
           && '[]' || '[{"os":"macos-26"}]') }}
         include:
           - os: ubuntu-26.04
-            container_image: debian:bookworm
+            container_image: mirror.gcr.io/library/debian:bookworm
     runs-on: ${{ matrix.os }}
     container:
       image: ${{ matrix.container_image }}
