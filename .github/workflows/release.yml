@@ -71,25 +71,24 @@ jobs:
           merge-multiple: true
           path: assets
       - name: Checksums
-        id: checksums
         working-directory: assets
         shell: bash
         run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+(\.[0-9]+){0,3}$ ]]; then
-            echo "::error::The release tag must match the CLI package version."
-            exit 1
-          fi
-          version=${GITHUB_REF_NAME#v}
           shopt -s nullglob
-          cli_zip=(JXRConverter-"$version"-*-cli.zip)
-          cli_tarball=(JXRConverter-"$version"-*-cli.tar.gz)
+          cli_zip=(JXRConverter-*-cli.zip)
+          cli_tarball=(JXRConverter-*-cli.tar.gz)
           yuuka=(yuuka-image-*.tgz)
           if (( ${#cli_zip[@]} != 1 || ${#cli_tarball[@]} != 1 || ${#yuuka[@]} != 2 )); then
-            echo "::error::Expected Linux and Windows packages for Headless CLI $version and Yuuka."
+            echo "::error::Expected Linux and Windows packages for Headless CLI and Yuuka."
+            exit 1
+          fi
+          cli_version=${cli_zip[0]#JXRConverter-}
+          cli_version=${cli_version%%-*}
+          if [[ ${cli_tarball[0]} != JXRConverter-"$cli_version"-* ]]; then
+            echo "::error::The Linux and Windows CLI package versions differ."
             exit 1
           fi
           sha256sum "${cli_zip[@]}" "${cli_tarball[@]}" "${yuuka[@]}" > SHA256SUMS.txt
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
@@ -98,7 +97,7 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            assets/JXRConverter-${{ steps.checksums.outputs.version }}-*-cli.zip
-            assets/JXRConverter-${{ steps.checksums.outputs.version }}-*-cli.tar.gz
+            assets/JXRConverter-*-cli.zip
+            assets/JXRConverter-*-cli.tar.gz
             assets/yuuka-image-*.tgz
             assets/SHA256SUMS.txt
