@@ -8,11 +8,18 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  publish:
+  resolve:
     runs-on: ubuntu-24.04
     permissions:
       actions: read
-      contents: write
+      contents: read
+    outputs:
+      headless_found: ${{ steps.builds.outputs.headless_found }}
+      headless_run: ${{ steps.builds.outputs.headless_run }}
+      headless_artifacts: ${{ steps.builds.outputs.headless_artifacts }}
+      yuuka_found: ${{ steps.builds.outputs.yuuka_found }}
+      yuuka_run: ${{ steps.builds.outputs.yuuka_run }}
+      yuuka_artifacts: ${{ steps.builds.outputs.yuuka_artifacts }}
     steps:
       - name: Find artifacts from branch pushes
         id: builds
@@ -38,7 +45,8 @@ jobs:
                   | map(.id) | join(",")' <<< "$artifacts")
                 if [[ -n "$ids" ]]; then
                   echo "Using $workflow push run $run_id for $GITHUB_SHA"
-                  printf '%s_run=%s\n%s_artifacts=%s\n' "$workflow" "$run_id" "$workflow" "$ids" >> "$GITHUB_OUTPUT"
+                  printf '%s_found=true\n%s_run=%s\n%s_artifacts=%s\n' \
+                    "$workflow" "$workflow" "$run_id" "$workflow" "$ids" >> "$GITHUB_OUTPUT"
                   return
                 fi
               done
@@ -50,24 +58,61 @@ jobs:
               sleep 20
             done
 
-            echo "::error::No successful $workflow branch-push run for $GITHUB_SHA has both unexpired Linux and Windows artifacts."
-            return 1
+            echo "No reusable $workflow branch-push artifacts found for $GITHUB_SHA; falling back to workflow_call."
+            printf '%s_found=false\n' "$workflow" >> "$GITHUB_OUTPUT"
           }
 
           resolve_artifacts headless jxrconvert
           resolve_artifacts yuuka yuuka-image
+
+  build_headless:
+    needs: resolve
+    if: needs.resolve.outputs.headless_found != 'true'
+    uses: ./.github/workflows/headless.yml
+
+  build_yuuka:
+    needs: resolve
+    if: needs.resolve.outputs.yuuka_found != 'true'
+    uses: ./.github/workflows/yuuka.yml
+
+  publish:
+    needs: [resolve, build_headless, build_yuuka]
+    if: |
+      !failure() && !cancelled() &&
+      needs.resolve.result == 'success' &&
+      (needs.resolve.outputs.headless_found == 'true' || needs.build_headless.result == 'success') &&
+      (needs.resolve.outputs.yuuka_found == 'true' || needs.build_yuuka.result == 'success')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
       - uses: actions/download-artifact@v8.0.2
+        if: needs.resolve.outputs.headless_found == 'true'
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ steps.builds.outputs.headless_run }}
-          artifact-ids: ${{ steps.builds.outputs.headless_artifacts }}
+          run-id: ${{ needs.resolve.outputs.headless_run }}
+          artifact-ids: ${{ needs.resolve.outputs.headless_artifacts }}
           merge-multiple: true
           path: assets
       - uses: actions/download-artifact@v8.0.2
+        if: needs.resolve.outputs.headless_found != 'true'
+        with:
+          pattern: jxrconvert-*
+          merge-multiple: true
+          path: assets
+      - uses: actions/download-artifact@v8.0.2
+        if: needs.resolve.outputs.yuuka_found == 'true'
         with:
           github-token: ${{ github.token }}
-          run-id: ${{ steps.builds.outputs.yuuka_run }}
-          artifact-ids: ${{ steps.builds.outputs.yuuka_artifacts }}
+          run-id: ${{ needs.resolve.outputs.yuuka_run }}
+          artifact-ids: ${{ needs.resolve.outputs.yuuka_artifacts }}
+          merge-multiple: true
+          path: assets
+      - uses: actions/download-artifact@v8.0.2
+        if: needs.resolve.outputs.yuuka_found != 'true'
+        with:
+          pattern: yuuka-image-*
           merge-multiple: true
           path: assets
       - name: Checksums
