@@ -81,7 +81,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-26.04
-            container_image: debian:bookworm
+            container_image: mirror.gcr.io/library/debian:bookworm
             pkg_suffix: linux-x64-gnu
           - os: windows-2025
             container_image: ''
