@@ -4,3 +4,4 @@
 /CMakeUserPresets.json
 /samples/
 .DS_Store
+dist

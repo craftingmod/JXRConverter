@@ -1,0 +1,22 @@
+{
+  "name": "yuuka",
+  "version": "0.6.5",
+  "description": "Sharp-style fluent HDR image converter for Node.js and Bun powered by JXRConverter",
+  "type": "module",
+  "main": "./src/index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./src/index.mjs"
+    }
+  },
+  "scripts": {
+    "test": "node test.mjs",
+    "test:bun": "bun test.mjs"
+  },
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

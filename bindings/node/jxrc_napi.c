@@ -30,6 +30,7 @@ typedef struct {
     jxrc_status_t (*inspect_bytes)(const uint8_t*, size_t, char**, char**);
     jxrc_status_t (*preview_bytes)(const uint8_t*, size_t, unsigned, jxrc_cancel_token_t*, jxrc_buffer_result_t*);
     jxrc_status_t (*convert_bytes)(const uint8_t*, size_t, const char*, jxrc_cancel_token_t*, jxrc_buffer_result_t*);
+    jxrc_status_t (*convert_file)(const char*, const char*, const char*, char**, char**);
     jxrc_status_t (*session_create_bytes)(const uint8_t*, size_t, jxrc_session_t**, char**);
     jxrc_status_t (*session_convert_bytes)(jxrc_session_t*, const char*, jxrc_cancel_token_t*, jxrc_buffer_result_t*);
     jxrc_status_t (*session_convert_animation_bytes)(jxrc_session_t*, const char*, jxrc_cancel_token_t*, jxrc_buffer_result_t*);
@@ -296,6 +297,7 @@ static napi_value fn_load_library(napi_env env, napi_callback_info info) {
     LOAD_REQ(inspect_bytes, "jxrc_inspect_bytes");
     LOAD_REQ(preview_bytes, "jxrc_preview_bytes");
     LOAD_REQ(convert_bytes, "jxrc_convert_bytes");
+    LOAD_REQ(convert_file, "jxrc_convert_file");
     LOAD_REQ(session_create_bytes, "jxrc_session_create_bytes");
     LOAD_REQ(session_convert_bytes, "jxrc_session_convert_bytes");
     LOAD_REQ(session_convert_animation_bytes, "jxrc_session_convert_animation_bytes");
@@ -378,7 +380,8 @@ typedef enum {
     JOB_CONVERT = 2,
     JOB_SESSION_CREATE = 3,
     JOB_SESSION_CONVERT = 4,
-    JOB_SESSION_CONVERT_ANIM = 5
+    JOB_SESSION_CONVERT_ANIM = 5,
+    JOB_CONVERT_FILE = 6
 } job_kind_t;
 
 typedef struct {
@@ -397,6 +400,8 @@ typedef struct {
     jxrc_cancel_token_t* cancel_ptr;
 
     char* options_json;
+    char* input_path;
+    char* output_path;
     unsigned max_edge;
 
     jxrc_status_t status;
@@ -428,6 +433,9 @@ static void job_execute(napi_env env, void* data) {
     case JOB_SESSION_CONVERT_ANIM:
         j->status = g_jxrc.session_convert_animation_bytes(j->session_wrap->ptr, j->options_json, j->cancel_ptr, &j->buf_res);
         break;
+    case JOB_CONVERT_FILE:
+        j->status = g_jxrc.convert_file(j->input_path, j->output_path, j->options_json, &j->info_json, &j->error);
+        break;
     }
 }
 
@@ -440,6 +448,8 @@ static void job_complete(napi_env env, napi_status status, void* data) {
     if (j->session_ref) napi_delete_reference(env, j->session_ref);
     if (j->cancel_ref) napi_delete_reference(env, j->cancel_ref);
     free(j->options_json);
+    free(j->input_path);
+    free(j->output_path);
 
     if (j->status != JXRC_OK) {
         const char* err_msg = j->error ? j->error : j->buf_res.error;
@@ -447,7 +457,7 @@ static void job_complete(napi_env env, napi_status status, void* data) {
         if (j->error) g_jxrc.free_string(j->error);
         g_jxrc.free_result(&j->buf_res);
         if (j->new_session) g_jxrc.session_destroy(j->new_session);
-    } else if (j->kind == JOB_INSPECT) {
+    } else if (j->kind == JOB_INSPECT || j->kind == JOB_CONVERT_FILE) {
         napi_value str;
         napi_create_string_utf8(env, j->info_json ? j->info_json : "{}", NAPI_AUTO_LENGTH, &str);
         if (j->info_json) g_jxrc.free_string(j->info_json);
@@ -701,6 +711,53 @@ static napi_value fn_session_destroy(napi_env env, napi_callback_info info) {
     return undef;
 }
 
+static napi_value fn_convert_file(napi_env env, napi_callback_info info) {
+    if (!ensure_loaded(env)) return NULL;
+    size_t argc = 3;
+    napi_value argv[3];
+    napi_get_cb_info(env, info, &argc, argv, NULL, NULL);
+    if (argc < 2) {
+        napi_throw_type_error(env, "JXRC_ERR_INVALID_ARG", "convertFile(inputPath, outputPath, optionsJson?) requires inputPath and outputPath");
+        return NULL;
+    }
+    char* in_path = extract_optional_utf8(env, argv[0]);
+    if (in_path == (char*)(intptr_t)-1) return NULL;
+    if (!in_path) {
+        napi_throw_type_error(env, "JXRC_ERR_INVALID_ARG", "inputPath must be a string");
+        return NULL;
+    }
+    char* out_path = extract_optional_utf8(env, argv[1]);
+    if (out_path == (char*)(intptr_t)-1) { free(in_path); return NULL; }
+    if (!out_path) {
+        free(in_path);
+        napi_throw_type_error(env, "JXRC_ERR_INVALID_ARG", "outputPath must be a string");
+        return NULL;
+    }
+    char* opts_json = NULL;
+    if (argc >= 3) {
+        opts_json = extract_optional_utf8(env, argv[2]);
+        if (opts_json == (char*)(intptr_t)-1) {
+            free(in_path);
+            free(out_path);
+            return NULL;
+        }
+    }
+
+    async_job_t* j = (async_job_t*)calloc(1, sizeof(async_job_t));
+    if (!j) {
+        free(in_path);
+        free(out_path);
+        free(opts_json);
+        napi_throw_error(env, "JXRC_ERR_OOM", "Out of memory");
+        return NULL;
+    }
+    j->kind = JOB_CONVERT_FILE;
+    j->input_path = in_path;
+    j->output_path = out_path;
+    j->options_json = opts_json;
+    return queue_job(env, j, "jxrc:convertFile");
+}
+
 static napi_value init_module(napi_env env, napi_value exports) {
     const napi_property_descriptor props[] = {
         {"loadLibrary", NULL, fn_load_library, NULL, NULL, NULL, napi_default, NULL},
@@ -711,6 +768,7 @@ static napi_value init_module(napi_env env, napi_value exports) {
         {"inspectBytes", NULL, fn_inspect_bytes, NULL, NULL, NULL, napi_default, NULL},
         {"previewBytes", NULL, fn_preview_bytes, NULL, NULL, NULL, napi_default, NULL},
         {"convertBytes", NULL, fn_convert_bytes, NULL, NULL, NULL, napi_default, NULL},
+        {"convertFile", NULL, fn_convert_file, NULL, NULL, NULL, napi_default, NULL},
         {"sessionCreateBytes", NULL, fn_session_create_bytes, NULL, NULL, NULL, napi_default, NULL},
         {"sessionConvertBytes", NULL, fn_session_convert_bytes, NULL, NULL, NULL, napi_default, NULL},
         {"sessionConvertAnimationBytes", NULL, fn_session_convert_animation_bytes, NULL, NULL, NULL, napi_default, NULL},
