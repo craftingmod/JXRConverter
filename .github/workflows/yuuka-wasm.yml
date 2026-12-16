@@ -1,0 +1,30 @@
+name: Build Yuuka Wasm runtime
+on:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Build and test Memory64 engine
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+          sdk="$RUNNER_TEMP/emsdk"
+          git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git "$sdk"
+          "$sdk/emsdk" install 7.0.5
+          "$sdk/emsdk" activate 7.0.5
+          source "$sdk/emsdk_env.sh"
+          cmake --preset wasm64
+          cmake --build --preset wasm64 --parallel 3
+          ctest --test-dir build-wasm64 --output-on-failure
+          cmake --install build-wasm64 --prefix dist/wasm64 --component Runtime
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: wasm64-runtime
+          path: dist/wasm64
+          if-no-files-found: error
+          retention-days: 7

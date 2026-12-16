@@ -5,6 +5,7 @@ import { join } from "node:path"
 import yuuka, { JxrcError } from "yuuka-image"
 import {
   ConversionSession,
+  getBackend,
   convert as coreConvert,
   inspect as coreInspect,
   preview as corePreview,
@@ -47,7 +48,10 @@ function makeTestGif(): Buffer {
 
 const bunGlobal = (globalThis as { Bun?: { version: string } }).Bun
 const runtime = bunGlobal ? `Bun ${bunGlobal.version}` : `Node ${process.version}`
-console.log(`Running yuuka tests on ${runtime}`)
+console.log(`Running yuuka tests on ${runtime} (${yuuka.getBackend()})`)
+assert.equal(getBackend(), yuuka.getBackend())
+if (process.env.YUUKA_EXPECT_BACKEND) assert.equal(getBackend(), process.env.YUUKA_EXPECT_BACKEND)
+if (getBackend() === "wasm") assert.ok(yuuka.getLibraryPath().endsWith("jxrc.wasm"))
 
 assert.equal(yuuka.abiVersion(), 1)
 assert.ok(yuuka.version().length > 0)
@@ -67,6 +71,7 @@ const prev = await yuuka(bmp).preview({ maxEdge: 8 })
 assert.equal(prev.width, 8)
 assert.equal(prev.height, 8)
 assert.equal(prev.rgba.length, 8 * 8 * 4)
+assert.ok(Buffer.isBuffer(prev.rgba))
 
 // 2. Fluent conversions (toBuffer default + resolveWithObject)
 const pngBuf = await yuuka(bmp).process().png().toBuffer()
@@ -131,6 +136,10 @@ try {
   const fMeta = await yuuka(inPath).process().avif({ preset: "high", speed: 8 }).toFile(outAvif)
   assert.equal(fMeta.width, 16)
   assert.ok(readFileSync(outAvif).length > 0)
+  const skipped = await yuuka(inPath).process().png().toFile(outAvif, { overwrite: false })
+  assert.equal(skipped.skipped, true)
+  await assert.rejects(() => yuuka(inPath).process().png().toFile(inPath))
+  assert.deepEqual(readFileSync(inPath), bmp)
 
   const bMeta = await yuuka(bmp).process().png().toFile(outPng)
   assert.equal(bMeta.width, 16)
@@ -195,10 +204,24 @@ try {
 } finally {
   animSession.close()
 }
+await assert.rejects(() => animSession.convert(), { code: "JXRC_SESSION_CLOSED" })
 
 await assert.rejects(
   () => coreConvert(bmp, { unknownOption: true } as unknown as ConvertOptions),
   (err: unknown) => err instanceof JxrcError && err.code === "JXRC_ERR_INVALID_ARG",
 )
 
+if (getBackend() === "wasm") {
+  const controller = new AbortController()
+  const pending = coreConvert(
+    makeTestBmp(1024, 512),
+    { mode: "process", target: "png" },
+    {
+      signal: controller.signal,
+    },
+  )
+  setTimeout(() => controller.abort(), 1)
+  await assert.rejects(pending, { name: "AbortError", code: "JXRC_ERR_CANCELLED" })
+  assert.equal((await coreInspect(bmp)).width, 16)
+}
 console.log(`All yuuka tests passed on ${runtime}!`)

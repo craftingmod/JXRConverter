@@ -1,6 +1,6 @@
 import { concurrency } from "./concurrency.js"
 import { JxrcError } from "./errors.js"
-import { getAddonPath, getLibraryPath, native } from "./native.js"
+import { getAddonPath, getBackend, getLibraryPath, backend } from "./native.js"
 import { YuukaPipeline } from "./pipeline.js"
 
 export type {
@@ -28,11 +28,11 @@ export type {
 } from "./types.js"
 
 export function version(): string {
-  return native.version()
+  return backend.version()
 }
 
 export function abiVersion(): number {
-  return native.abiVersion()
+  return backend.abiVersion()
 }
 
 export interface YuukaFn {
@@ -40,6 +40,7 @@ export interface YuukaFn {
   concurrency: typeof concurrency
   version: typeof version
   abiVersion: typeof abiVersion
+  getBackend: typeof getBackend
   getLibraryPath: typeof getLibraryPath
   getAddonPath: typeof getAddonPath
   JxrcError: typeof JxrcError
@@ -54,12 +55,13 @@ export const yuuka: YuukaFn = Object.assign(createYuukaPipeline, {
   concurrency,
   version,
   abiVersion,
+  getBackend,
   getLibraryPath,
   getAddonPath,
   JxrcError,
   YuukaPipeline,
 })
 
-export { YuukaPipeline, JxrcError, concurrency, getLibraryPath, getAddonPath }
+export { YuukaPipeline, JxrcError, concurrency, getLibraryPath, getAddonPath, getBackend }
 
 export default yuuka

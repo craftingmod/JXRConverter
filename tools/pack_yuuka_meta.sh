@@ -4,9 +4,14 @@ set -euo pipefail
 root=$PWD
 version=""
 out_dir="build/npm/meta"
+verify=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --verify)
+      verify=true
+      shift
+      ;;
     --version)
       version=${2:?Missing value for --version}
       shift 2
@@ -26,10 +31,12 @@ if [[ -z "$version" ]]; then
   version=$(node -p 'JSON.parse(require("fs").readFileSync("bindings/yuuka/package.json", "utf8")).version')
 fi
 
-if [[ ! -d "$root/bindings/yuuka/dist" ]]; then
-  echo "Missing bindings/yuuka/dist. Run 'bun run build' in bindings/yuuka first." >&2
-  exit 1
-fi
+for asset in wasm-worker.js wasm64/{index.mjs,index.d.ts,jxrc.mjs,jxrc.wasm,share/JXRConverter/licenses}; do
+  if [[ ! -e "$root/bindings/yuuka/dist/$asset" ]]; then
+    echo "Missing $asset. Install the wasm64 runtime (docs/wasm.md) and rebuild Yuuka." >&2
+    exit 1
+  fi
+done
 
 case "$out_dir" in
   /*|[A-Za-z]:/*) abs_out_dir=$out_dir ;;
@@ -84,3 +91,20 @@ archive=$(npm pack --silent)
 mkdir -p "$abs_out_dir"
 mv "$archive" "$abs_out_dir/$archive"
 echo "$abs_out_dir/$archive"
+
+if [[ "$verify" == "true" ]]; then
+  mkdir "$stage/consumer"
+  cd "$stage/consumer"
+  echo '{"private":true,"type":"module"}' > package.json
+  npm install --offline --omit=optional --no-audit --no-fund "$abs_out_dir/$archive"
+  cp "$root/bindings/yuuka/test.ts" .
+  YUUKA_EXPECT_BACKEND=wasm node test.ts
+  bun -e '
+    import assert from "node:assert/strict"
+    await assert.rejects(import("yuuka-image"), { code: "JXRC_NOT_LOADED", message: /Bun requires the native/ })
+  '
+  YUUKA_BACKEND=native node --input-type=module -e '
+    import assert from "node:assert/strict"
+    await assert.rejects(import("yuuka-image"), { code: "JXRC_NOT_LOADED" })
+  '
+fi

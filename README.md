@@ -58,7 +58,7 @@ JXRConverter is an amazing project. I simply wanted to bring its capabilities in
 
 **Node.js bindings for JXRConverter, with a sharp-inspired API.**
 
-Yuuka (`yuuka-image`) provides a fluent, asynchronous image conversion API for Node.js and Bun, powered by the native JXRConverter engine.
+Yuuka (`yuuka-image`) provides a fluent, asynchronous image conversion API for Node.js and Bun. Node.js automatically loads the bundled WebAssembly engine if the native addon or library cannot load. Bun requires the native engine.
 
 ```typescript
 import yuuka from "yuuka-image"
@@ -70,7 +70,7 @@ const output = await yuuka(inputBuffer)
   .toBuffer()
 ```
 
-Yuuka supports both high-level fluent operations and low-level access to the native engine.
+Use `yuuka.getBackend()` to see whether the active engine is `native` or `wasm`. The Wasm fallback needs a Memory64-capable Node.js runtime.
 
 ```bash
 npm install yuuka-image

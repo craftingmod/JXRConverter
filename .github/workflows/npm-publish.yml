@@ -30,6 +30,9 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  wasm:
+    needs: prepare
+    uses: ./.github/workflows/yuuka-wasm.yml
   prepare:
     runs-on: ubuntu-24.04
     outputs:
@@ -72,7 +75,7 @@ jobs:
           printf 'version=%s\ndist_tag=%s\ndry_run=%s\n' "$version" "$dist_tag" "$dry_run" >> "$GITHUB_OUTPUT"
 
   build-platform:
-    needs: prepare
+    needs: [prepare, wasm]
     strategy:
       fail-fast: false
       matrix:
@@ -110,6 +113,10 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bindings/yuuka/bun.lock') }}
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: wasm64-runtime
+          path: dist/wasm64
       - name: Build TypeScript bindings
         working-directory: bindings/yuuka
         run: |
@@ -142,7 +149,7 @@ jobs:
           retention-days: 7
 
   build-meta:
-    needs: prepare
+    needs: [prepare, wasm]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -156,13 +163,17 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bindings/yuuka/bun.lock') }}
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: wasm64-runtime
+          path: dist/wasm64
       - name: Build TypeScript bindings
         working-directory: bindings/yuuka
         run: |
           bun install --frozen-lockfile
           bun run build
       - name: Pack meta npm package
-        run: bash tools/pack_yuuka_meta.sh --version "${{ needs.prepare.outputs.version }}"
+        run: bash tools/pack_yuuka_meta.sh --verify --version "${{ needs.prepare.outputs.version }}"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: npm-meta

@@ -3,6 +3,7 @@
 The `wasm64` preset builds a standalone ES module for the JXRConverter byte API.
 It uses the same static codecs and C++ processing pipeline as the native engine.
 It does not load the Yuuka Node-API addon or build the desktop GUI or CLI.
+The [Yuuka package](../bindings/yuuka/README.md#backend-selection) also uses this module as its automatic fallback.
 
 ## Build and test
 
@@ -54,6 +55,7 @@ All inputs are non-empty `Uint8Array` values. Node.js buffers work as well.
 | `preview(input, maxEdge = 384)` | `{ data, info }` with RGBA8 pixels and dimensions |
 | `convert(input, options)` | `{ data, info }` with an encoded image and conversion metadata |
 | `convertAnimation(input, options)` | `{ data, info }` with an encoded animation |
+| `createSession(input)` | Reusable session with `convert(options)`, `convertAnimation(options)` and `close()` |
 | `close()` | Stops the worker pool and invalidates the converter |
 
 Options follow the C API JSON keys in `src/c_api.cpp`. For example, use

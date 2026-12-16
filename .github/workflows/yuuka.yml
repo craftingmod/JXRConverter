@@ -17,7 +17,10 @@ concurrency:
   group: yuuka-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  wasm:
+    uses: ./.github/workflows/yuuka-wasm.yml
   yuuka:
+    needs: wasm
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +56,10 @@ jobs:
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bindings/yuuka/bun.lock') }}
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: wasm64-runtime
+          path: dist/wasm64
       - name: Build TypeScript bindings
         working-directory: bindings/yuuka
         run: |

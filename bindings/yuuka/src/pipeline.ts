@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs"
-import { readFile, rename, unlink, writeFile } from "node:fs/promises"
+import { readFile, rename, stat, unlink, writeFile } from "node:fs/promises"
 import { dirname, join } from "node:path"
 import { defaultThreadsForJob, runWithConcurrency } from "./concurrency.js"
 import { JxrcError, normalizeError } from "./errors.js"
 import { mapAvif, mapJpeg, mapJxl, mapPng, mapWebp } from "./formats.js"
-import { native, withAbortSignal } from "./native.js"
+import { backend, withAbortSignal } from "./native.js"
 import type {
   AvifOptions,
   ConvertMeta,
@@ -68,9 +68,9 @@ class SharedSource {
     if (!this.#sessionPromise) {
       this.#sessionPromise = (async () => {
         const bytes = await this.getBytes()
-        const handle = await native.sessionCreateBytes(bytes)
+        const handle = await backend.sessionCreateBytes(bytes)
         if (this.#closed) {
-          native.sessionDestroy(handle)
+          backend.sessionDestroy(handle)
           throw new JxrcError("JXRC_SESSION_CLOSED", "Pipeline session is closed")
         }
         this.#sessionHandle = handle
@@ -95,7 +95,7 @@ class SharedSource {
   close(): void {
     this.#closed = true
     if (this.#sessionHandle) {
-      native.sessionDestroy(this.#sessionHandle)
+      backend.sessionDestroy(this.#sessionHandle)
       this.#sessionHandle = null
     }
   }
@@ -355,7 +355,7 @@ export class YuukaPipeline {
     return runWithConcurrency(async () => {
       try {
         const bytes = await this.#source.getBytes()
-        const json = await native.inspectBytes(bytes)
+        const json = await backend.inspectBytes(bytes)
         return JSON.parse(json) as ImageInfo
       } catch (e: unknown) {
         throw normalizeError(e)
@@ -370,7 +370,7 @@ export class YuukaPipeline {
     return runWithConcurrency(() =>
       withAbortSignal(signal, async (token) => {
         const bytes = await this.#source.getBytes()
-        const res = await native.previewBytes(bytes, maxEdge, token)
+        const res = await backend.previewBytes(bytes, maxEdge, token)
         const meta = JSON.parse(res.metaJson) as {
           width: number
           height: number
@@ -402,10 +402,10 @@ export class YuukaPipeline {
         const res = useSession
           ? await this.#source.runExclusive((handle) =>
               this.#animatedMode
-                ? native.sessionConvertAnimationBytes(handle, optionsJson, token)
-                : native.sessionConvertBytes(handle, optionsJson, token),
+                ? backend.sessionConvertAnimationBytes(handle, optionsJson, token)
+                : backend.sessionConvertBytes(handle, optionsJson, token),
             )
-          : await native.convertBytes(await this.#source.getBytes(), optionsJson, token)
+          : await backend.convertBytes(await this.#source.getBytes(), optionsJson, token)
 
         const info = JSON.parse(res.metaJson) as ConvertMeta
         return { data: res.data, info }
@@ -423,14 +423,21 @@ export class YuukaPipeline {
       throw new JxrcError("JXRC_ERR_INVALID_ARG", "outputPath must be a non-empty string")
     }
 
-    if (this.#source.inputPath && !this.#isShared && !this.#animatedMode && !signal) {
+    const convertFile = backend.convertFile
+    if (
+      convertFile &&
+      this.#source.inputPath &&
+      !this.#isShared &&
+      !this.#animatedMode &&
+      !signal
+    ) {
       const inputPath = this.#source.inputPath
       const finalOpts = this.#buildFinalOptions()
       finalOpts.overwrite = Boolean(overwrite)
       const optionsJson = JSON.stringify(finalOpts)
       return runWithConcurrency(async () => {
         try {
-          const metaJson = await native.convertFile(inputPath, outputPath, optionsJson)
+          const metaJson = await convertFile(inputPath, outputPath, optionsJson)
           return JSON.parse(metaJson) as ConvertMeta
         } catch (e: unknown) {
           throw normalizeError(e)
@@ -438,6 +445,17 @@ export class YuukaPipeline {
       })
     }
 
+    if (!convertFile && this.#source.inputPath && existsSync(outputPath)) {
+      const [input, output] = await Promise.all([
+        stat(this.#source.inputPath, { bigint: true }),
+        stat(outputPath, { bigint: true }),
+      ]).catch((error) => {
+        throw normalizeError(error)
+      })
+      if (input.dev === output.dev && input.ino === output.ino) {
+        throw new JxrcError("JXRC_ERR_INVALID_ARG", "Input and output refer to the same file")
+      }
+    }
     if (!overwrite && existsSync(outputPath)) {
       return {
         width: 0,

@@ -20,7 +20,7 @@
 
 **A `sharp`-inspired fluent HDR image converter for Node.js and Bun, powered by [JXRConverter](../../README.md).**
 
-Yuuka (`yuuka-image`) wraps the native `libjxrc` C ABI with a thin Node-API addon and an asynchronous TypeScript/JavaScript API for server-side image conversion.
+Yuuka (`yuuka-image`) exposes the same asynchronous API through a native Node-API addon and a bundled WebAssembly engine.
 
 Built on [this JXRConverter fork](../../README.md), based on the upstream [JXRConverter](https://github.com/zmz125000/JXRConverter) project originally extracted from [LocalViewer](https://github.com/zmz125000/LocalViewer).
 
@@ -79,14 +79,34 @@ For full runnable examples (multi-output `clone()`, camera RAW, animated convers
 - [Dependencies](../../docs/dependencies.md)
 - [Download prebuilt packages](https://github.com/craftingmod/JXRConverter/releases)
 
+## Backend selection
+
+On Node.js, Yuuka tries the native addon and shared library at import time. If either is missing, cannot load, or reports an incompatible C ABI, Yuuka loads the bundled Memory64 engine. This works with `npm install --omit=optional` and `node --no-addons`. Conversion errors are returned directly without retrying the operation.
+
+**Bun supports only the native backend.** Install the matching optional platform package. If native loading fails or `YUUKA_BACKEND=wasm` is set, the import fails with `JXRC_NOT_LOADED`.
+
+Both `yuuka.getBackend()` and the named `getBackend()` export from `yuuka-image/core` return `"native"` or `"wasm"`. On Wasm, `getAddonPath()` points to the ES module and `getLibraryPath()` points to the binary.
+
+| `YUUKA_BACKEND` before import | Behavior |
+| --- | --- |
+| `auto` (default) | Prefer native, then try Wasm |
+| `native` | Require native and report loading errors |
+| `wasm` | Skip native loading |
+
+The fallback requires a Node.js runtime with Memory64, SIMD128, shared memory and Wasm exception handling. It was tested on Node.js 24 and 26. Node.js runs one dedicated worker with an internal pthread pool.
+
+The Wasm worker processes jobs sequentially and uses codec threads within each job. File conversion goes through memory. AbortSignal prevents queued Node.js jobs from starting and discards cancelled results. An already running synchronous codec call may finish before the cancellation is reported.
+
 ## Development
 
-Build the TypeScript bundle and run the Node.js or Bun test suite from the repository root:
+To include the fallback, first [build and install the Wasm runtime](../../docs/wasm.md) into `dist/wasm64`. The bindings build copies the runtime and its licenses into the package. Native-only development still works without this step. From the repository root, run
 
 ```bash
 bun run --cwd bindings/yuuka build
 bun run --cwd bindings/yuuka test
 bun run --cwd bindings/yuuka test:bun
+YUUKA_BACKEND=wasm node bindings/yuuka/test.ts
+bash tools/pack_yuuka_meta.sh --verify
 ```
 
 ## License

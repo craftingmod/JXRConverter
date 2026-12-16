@@ -13,8 +13,9 @@ target_link_options(jxrc_wasm PRIVATE
     -sPTHREAD_POOL_SIZE=12
     -sPTHREAD_POOL_SIZE_STRICT=2
     -sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,PThread
-    -sEXPORTED_FUNCTIONS=_malloc,_free,_jxrc_c_abi_version,_jxrc_c_version,_jxrc_inspect_bytes,_jxrc_preview_bytes,_jxrc_convert_bytes,_jxrc_free_result)
+    -sEXPORTED_FUNCTIONS=_malloc,_free,_jxrc_c_abi_version,_jxrc_c_version,_jxrc_inspect_bytes,_jxrc_preview_bytes,_jxrc_convert_bytes,_jxrc_free_result,_jxrc_session_create_bytes,_jxrc_session_convert_bytes,_jxrc_session_convert_animation_bytes,_jxrc_session_destroy)
 
 configure_file(index.mjs index.mjs COPYONLY)
-install(FILES index.mjs "${CMAKE_CURRENT_BINARY_DIR}/jxrc.mjs" "${CMAKE_CURRENT_BINARY_DIR}/jxrc.wasm"
+configure_file(index.d.ts index.d.ts COPYONLY)
+install(FILES index.mjs index.d.ts "${CMAKE_CURRENT_BINARY_DIR}/jxrc.mjs" "${CMAKE_CURRENT_BINARY_DIR}/jxrc.wasm"
         DESTINATION . COMPONENT Runtime)

@@ -1,5 +1,5 @@
 import { JxrcError, normalizeError } from "./errors.js"
-import { getAddonPath, getLibraryPath, native, withAbortSignal } from "./native.js"
+import { getAddonPath, getLibraryPath, backend, withAbortSignal } from "./native.js"
 import type {
   AvifChroma,
   ConvertMeta,
@@ -116,19 +116,20 @@ function parseConvertResult(metaJson: string, data: Buffer): ConvertResult {
 }
 
 export { getLibraryPath, getAddonPath, JxrcError }
+export { getBackend } from "./native.js"
 
 export function version(): string {
-  return native.version()
+  return backend.version()
 }
 
 export function abiVersion(): number {
-  return native.abiVersion()
+  return backend.abiVersion()
 }
 
 export async function inspect(input: Uint8Array): Promise<ImageInfo> {
   assertUint8Array(input)
   try {
-    const json = await native.inspectBytes(input)
+    const json = await backend.inspectBytes(input)
     return JSON.parse(json) as ImageInfo
   } catch (err) {
     throw normalizeError(err)
@@ -141,7 +142,7 @@ export async function preview(
 ): Promise<PreviewResult> {
   assertUint8Array(input)
   return withAbortSignal(signal, async (token) => {
-    const res = await native.previewBytes(input, maxEdge, token)
+    const res = await backend.previewBytes(input, maxEdge, token)
     const meta = JSON.parse(res.metaJson) as {
       width: number
       height: number
@@ -164,7 +165,7 @@ export async function convert(
   assertUint8Array(input)
   const optionsJson = options ? JSON.stringify(options) : null
   return withAbortSignal(signal, async (token) => {
-    const res = await native.convertBytes(input, optionsJson, token)
+    const res = await backend.convertBytes(input, optionsJson, token)
     return parseConvertResult(res.metaJson, res.data)
   })
 }
@@ -179,7 +180,7 @@ export class ConversionSession {
   static async create(input: Uint8Array): Promise<ConversionSession> {
     assertUint8Array(input)
     try {
-      const handle = await native.sessionCreateBytes(input)
+      const handle = await backend.sessionCreateBytes(input)
       return new ConversionSession(handle)
     } catch (err) {
       throw normalizeError(err)
@@ -195,7 +196,7 @@ export class ConversionSession {
     }
     const optionsJson = options ? JSON.stringify(options) : null
     return withAbortSignal(signal, async (token) => {
-      const res = await native.sessionConvertBytes(this.#handle, optionsJson, token)
+      const res = await backend.sessionConvertBytes(this.#handle, optionsJson, token)
       return parseConvertResult(res.metaJson, res.data)
     })
   }
@@ -209,14 +210,14 @@ export class ConversionSession {
     }
     const optionsJson = options ? JSON.stringify(options) : null
     return withAbortSignal(signal, async (token) => {
-      const res = await native.sessionConvertAnimationBytes(this.#handle, optionsJson, token)
+      const res = await backend.sessionConvertAnimationBytes(this.#handle, optionsJson, token)
       return parseConvertResult(res.metaJson, res.data)
     })
   }
 
   close(): void {
     if (this.#handle) {
-      native.sessionDestroy(this.#handle)
+      backend.sessionDestroy(this.#handle)
       this.#handle = null
     }
   }

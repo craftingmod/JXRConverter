@@ -186,6 +186,6 @@ if [[ "$verify" == "true" ]]; then
   echo '{"private":true,"type":"module"}' > package.json
   npm install --offline --no-audit --no-fund "$target" "$meta_tgz"
   cp "$root/bindings/yuuka/test.ts" .
-  node test.ts
-  bun test.ts
+  YUUKA_EXPECT_BACKEND=native node test.ts
+  YUUKA_EXPECT_BACKEND=native bun test.ts
 fi

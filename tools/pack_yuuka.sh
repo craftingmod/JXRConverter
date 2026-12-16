@@ -2,6 +2,10 @@
 set -euo pipefail
 
 root=$PWD
+if [[ ! -f bindings/yuuka/dist/wasm64/jxrc.wasm ]]; then
+  echo "Install the wasm64 runtime (docs/wasm.md) and rebuild Yuuka before packaging." >&2
+  exit 1
+fi
 platform=$(node -p 'process.platform')
 arch=$(node -p 'process.arch')
 case "$platform" in
@@ -38,5 +42,7 @@ cd "$stage/consumer"
 echo '{"private":true,"type":"module"}' > package.json
 npm install --offline --no-audit --no-fund "$target"
 cp "$root/bindings/yuuka/test.ts" .
-node test.ts
-bun test.ts
+YUUKA_EXPECT_BACKEND=native node test.ts
+YUUKA_EXPECT_BACKEND=native bun test.ts
+YUUKA_EXPECT_BACKEND=wasm node --no-addons test.ts
+YUUKA_EXPECT_BACKEND=wasm JXRC_LIB_PATH=package.json node test.ts
