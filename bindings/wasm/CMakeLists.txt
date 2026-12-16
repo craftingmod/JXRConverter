@@ -17,5 +17,6 @@ target_link_options(jxrc_wasm PRIVATE
 
 configure_file(index.mjs index.mjs COPYONLY)
 configure_file(index.d.ts index.d.ts COPYONLY)
-install(FILES index.mjs index.d.ts "${CMAKE_CURRENT_BINARY_DIR}/jxrc.mjs" "${CMAKE_CURRENT_BINARY_DIR}/jxrc.wasm"
+configure_file(worker.mjs worker.mjs COPYONLY)
+install(FILES index.mjs index.d.ts worker.mjs "${CMAKE_CURRENT_BINARY_DIR}/jxrc.mjs" "${CMAKE_CURRENT_BINARY_DIR}/jxrc.wasm"
         DESTINATION . COMPONENT Runtime)
