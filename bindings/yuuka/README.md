@@ -70,3 +70,12 @@ const result = await convert(inputBuffer, {
 bun run --cwd bindings/yuuka test
 bun run --cwd bindings/yuuka test:bun
 ```
+
+## LICENSE
+Yuuka's original binding and JavaScript/TypeScript code are licensed under the MIT License, following JXRConverter's original licensing model.
+
+Distributions containing the combined native engine are licensed under GPLv3 due to GPL-licensed components.
+
+JXRConverter and its third-party dependencies retain their respective copyrights and licenses.
+
+See [LICENSE](../../LICENSE), [COPYING](../../COPYING), and [NOTICE](../../NOTICE) for details.
