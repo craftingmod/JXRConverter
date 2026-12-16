@@ -124,6 +124,8 @@ This is an independently maintained, experimental fork of JXRConverter.
 
 Development primarily focuses on the CLI, native conversion engine, and Yuuka bindings. The original desktop GUI source is retained but is not a primary maintenance or distribution target of this fork.
 
+Portions of the code, tests, and documentation in this fork were developed with AI assistance and reviewed/tested by the maintainer.
+
 ## Credits
 - [libultrahdr](https://github.com/google/libultrahdr)
 - [libjpeg-turbo](https://github.com/libjpeg-turbo/libjpeg-turbo)
