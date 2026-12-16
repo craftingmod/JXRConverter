@@ -76,10 +76,6 @@ let readme = fs.readFileSync("README.md", "utf8").replace(/\r\n/g, "\n");
 readme = readme.replace(/<img[^>]*hayase_yuuka\.avif[^>]*>\n?/m, "");
 readme = readme.replace(/^> \*Blue Archive\*[^\n]*\n\n?/m, "");
 readme = readme.replace(/\n------\n<sub>[\s\S]*?<\/sub>\s*$/m, "\n");
-readme = readme.replace(
-  /> \*\*Note:\*\* `yuuka-image` is not yet published to npm[\s\S]*?```bash\n> npm install \.\/yuuka-image-<version>-<platform>\.tgz\n> ```/m,
-  "```bash\nnpm install yuuka-image\n```"
-);
 readme = readme.replace(/\.\.\/\.\.\//g, "https://github.com/craftingmod/JXRConverter/blob/main/");
 fs.writeFileSync("README.md", readme);
 '

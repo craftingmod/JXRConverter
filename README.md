@@ -62,12 +62,13 @@ const output = await yuuka(inputBuffer)
 
 Yuuka supports both high-level fluent operations and low-level access to the native engine.
 
-> **Note:** `yuuka-image` is not yet published to npm, so installation is still manual. Download the platform-specific `.tgz` / `.tar.gz` package from [Releases](https://github.com/craftingmod/JXRConverter/releases) (prebuilt for Windows x64, macOS arm64, and Linux x64 glibc) and install it directly:
->
-> ```bash
-> npm install ./yuuka-image-<version>-<platform>.tgz
-> ```
+```bash
+npm install yuuka-image
+```
 
+Prebuilt native binaries are automatically installed for **Windows x64**, **macOS arm64**, and **Linux x64 (glibc)**.
+
+- [npm package](https://www.npmjs.com/package/yuuka-image)
 - [Yuuka documentation](bindings/yuuka/README.md)
 - [Runnable examples](https://github.com/craftingmod/yuuka-image-examples)
 - [Download prebuilt packages](https://github.com/craftingmod/JXRConverter/releases)

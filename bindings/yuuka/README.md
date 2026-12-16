@@ -38,13 +38,11 @@ See the [conversion matrix](../../docs/conversion-matrix.md) for supported input
 
 Requires **Node.js 18+** or **Bun**.
 
-> **Note:** `yuuka-image` is not yet published to npm, so installation is still manual. Download the platform-specific `.tgz` / `.tar.gz` package from [Releases](https://github.com/craftingmod/JXRConverter/releases) (or extract the `yuuka-image` artifact from CI) and install it directly:
->
-> ```bash
-> npm install ./yuuka-image-<version>-<platform>.tgz
-> ```
+```bash
+npm install yuuka-image
+```
 
-Each package bundles the Node-API addon and native engine for a single platform: **Windows x64**, **macOS arm64**, or **Linux x64 (glibc)**.
+Prebuilt native binaries are automatically installed via platform packages (`@yuuka-image/*`) for **Windows x64**, **macOS arm64**, and **Linux x64 (glibc)**. Standalone `.tgz` archives remain available on [Releases](https://github.com/craftingmod/JXRConverter/releases).
 
 ## Usage
 
