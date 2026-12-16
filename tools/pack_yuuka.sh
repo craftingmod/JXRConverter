@@ -19,6 +19,16 @@ cp -L build/jxrc_napi.node "build/$engine" "$stage/package/"
 cd "$stage/package"
 npm pkg set "os[0]=$platform" "cpu[0]=$arch"
 if [[ "$platform" == linux ]]; then npm pkg set 'libc[0]=glibc'; fi
+ENGINE_FILE="$engine" node -e '
+const fs = require("node:fs");
+const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+if (Array.isArray(pkg.files)) {
+  for (const f of ["jxrc_napi.node", process.env.ENGINE_FILE]) {
+    if (!pkg.files.includes(f)) pkg.files.push(f);
+  }
+  fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+}
+'
 archive=$(npm pack --silent)
 target="$root/build/${archive%.tgz}-$platform-$arch.tgz"
 mv "$archive" "$target"

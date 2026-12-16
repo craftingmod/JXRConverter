@@ -1,6 +1,7 @@
 <h1 align="center">
+<img src="https://raw.githubusercontent.com/zmz125000/LocalViewer-art/refs/heads/master/JXRConverter.svg" width="200" alt="JXRConverter">
 <img src="../../assets/icons/hayase_yuuka.avif" width="200" alt="hayase_yuuka">
-<br>Yuuka<br>
+<br>JXRConverter &#124; Yuuka<br>
 </h1>
 
 <p align="center">
@@ -20,6 +21,8 @@
 **A `sharp`-inspired fluent HDR image converter for Node.js and Bun, powered by [JXRConverter](../../README.md).**
 
 Yuuka (`yuuka-image`) wraps the native `libjxrc` C ABI with a thin Node-API addon and an asynchronous TypeScript/JavaScript API for server-side image conversion.
+
+Built on [this JXRConverter fork](../../README.md), based on the upstream [JXRConverter](https://github.com/zmz125000/JXRConverter) project originally extracted from [LocalViewer](https://github.com/zmz125000/LocalViewer).
 
 ## Highlights
 

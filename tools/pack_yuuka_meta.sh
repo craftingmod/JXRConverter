@@ -71,9 +71,9 @@ delete pkg.scripts;
 delete pkg.devDependencies;
 fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
 
-// 2. Transform README.md for npmjs.com
+// 2. Transform README.md for npmjs.com (keep JXRConverter SVG logo, strip relative character artwork & disclaimer)
 let readme = fs.readFileSync("README.md", "utf8").replace(/\r\n/g, "\n");
-readme = readme.replace(/<h1 align="center">[\s\S]*?<\/h1>\s*/m, "# Yuuka (`yuuka-image`)\n\n");
+readme = readme.replace(/<img[^>]*hayase_yuuka\.avif[^>]*>\n?/m, "");
 readme = readme.replace(/^> \*Blue Archive\*[^\n]*\n\n?/m, "");
 readme = readme.replace(/\n------\n<sub>[\s\S]*?<\/sub>\s*$/m, "\n");
 readme = readme.replace(
