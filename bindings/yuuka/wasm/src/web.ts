@@ -131,7 +131,10 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
   }
 
   const worker = new WorkerCtor(resolveWorkerUrl(options), { type: "module" })
-  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason: unknown) => void }>()
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (reason: unknown) => void }
+  >()
   let nextId = 1
   let disposed = false
 
@@ -153,7 +156,7 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
     }
   }
 
-  worker.onerror = event => {
+  worker.onerror = (event) => {
     rejectAll(new Error(event.message || "JXRConverter worker error"))
   }
 
@@ -161,7 +164,12 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
     if (disposed) return Promise.reject(new Error("WebConverter has been disposed"))
     const id = nextId++
     const transfer: ArrayBuffer[] = []
-    if (options.transferInput && input && canTransferWholeBuffer(input) && input.buffer instanceof ArrayBuffer) {
+    if (
+      options.transferInput &&
+      input &&
+      canTransferWholeBuffer(input) &&
+      input.buffer instanceof ArrayBuffer
+    ) {
       transfer.push(input.buffer)
     }
     return new Promise<T>((resolve, reject) => {
@@ -175,7 +183,7 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
 
   return {
     ready: () => call<{ version: string; abiVersion: number }>({ op: "init" }),
-    inspect: input => call<Record<string, unknown>>({ op: "inspect", input }, input),
+    inspect: (input) => call<Record<string, unknown>>({ op: "inspect", input }, input),
     preview: (input, maxEdge = 384) =>
       call<WebConvertResult>({ op: "preview", input, maxEdge }, input),
     convert: (input, convertOptions = {}) =>
@@ -218,7 +226,7 @@ export function createYuuka(options: WebConverterOptions = {}): YuukaWebFn {
     abiVersion: () => cachedInfo?.abiVersion ?? 1,
     createCancelToken: () => null,
     cancelToken: () => {},
-    inspectBytes: async input => JSON.stringify(await converter.inspect(input)),
+    inspectBytes: async (input) => JSON.stringify(await converter.inspect(input)),
     previewBytes: async (input, maxEdge) => {
       const res = await converter.preview(input, maxEdge)
       return { data: res.data, metaJson: JSON.stringify(res.info) }
@@ -227,7 +235,7 @@ export function createYuuka(options: WebConverterOptions = {}): YuukaWebFn {
       const res = await converter.convert(input, parseOptionsJson(optionsJson))
       return { data: res.data, metaJson: JSON.stringify(res.info) }
     },
-    sessionCreateBytes: input => converter.createSession(input),
+    sessionCreateBytes: (input) => converter.createSession(input),
     sessionConvertBytes: async (handle, optionsJson) => {
       const res = await (handle as WebSession).convert(parseOptionsJson(optionsJson))
       return { data: res.data, metaJson: JSON.stringify(res.info) }
@@ -236,7 +244,7 @@ export function createYuuka(options: WebConverterOptions = {}): YuukaWebFn {
       const res = await (handle as WebSession).convertAnimation(parseOptionsJson(optionsJson))
       return { data: res.data, metaJson: JSON.stringify(res.info) }
     },
-    sessionDestroy: handle => {
+    sessionDestroy: (handle) => {
       void (handle as WebSession).close().catch(() => {})
     },
   }

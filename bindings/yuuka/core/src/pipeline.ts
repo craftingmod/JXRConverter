@@ -126,11 +126,7 @@ export class CorePipeline<TBytes extends Uint8Array = Uint8Array> {
   #animatedMode: boolean
   #isShared: boolean
 
-  constructor(
-    input: string | Uint8Array,
-    runtime: PipelineRuntime<TBytes>,
-    ...rest: unknown[]
-  ) {
+  constructor(input: string | Uint8Array, runtime: PipelineRuntime<TBytes>, ...rest: unknown[]) {
     if ((input as unknown) === CLONE_SYMBOL) {
       const internalState = rest[0] as InternalPipelineState<TBytes>
       this.#source = internalState.source
@@ -383,7 +379,11 @@ export class CorePipeline<TBytes extends Uint8Array = Uint8Array> {
 
   clone(): CorePipeline<TBytes> {
     const CloneCtor = CorePipeline as unknown as {
-      new (token: symbol, runtime: PipelineRuntime<TBytes>, state: InternalPipelineState<TBytes>): CorePipeline<TBytes>
+      new (
+        token: symbol,
+        runtime: PipelineRuntime<TBytes>,
+        state: InternalPipelineState<TBytes>,
+      ): CorePipeline<TBytes>
     }
     return new CloneCtor(CLONE_SYMBOL, this.#runtime, this.createCloneState())
   }
@@ -425,7 +425,10 @@ export class CorePipeline<TBytes extends Uint8Array = Uint8Array> {
 
   toBuffer(): Promise<TBytes>
   toBuffer(options: { resolveWithObject?: false; signal?: AbortSignal }): Promise<TBytes>
-  toBuffer(options: { resolveWithObject: true; signal?: AbortSignal }): Promise<ToBufferResult<TBytes>>
+  toBuffer(options: {
+    resolveWithObject: true
+    signal?: AbortSignal
+  }): Promise<ToBufferResult<TBytes>>
   toBuffer(options?: ToBufferOptions): Promise<TBytes | ToBufferResult<TBytes>>
   async toBuffer({ resolveWithObject = false, signal }: ToBufferOptions = {}): Promise<
     TBytes | ToBufferResult<TBytes>
@@ -442,7 +445,11 @@ export class CorePipeline<TBytes extends Uint8Array = Uint8Array> {
                 ? this.#runtime.backend.sessionConvertAnimationBytes(handle, optionsJson, token)
                 : this.#runtime.backend.sessionConvertBytes(handle, optionsJson, token),
             )
-          : await this.#runtime.backend.convertBytes(await this.#source.getBytes(), optionsJson, token)
+          : await this.#runtime.backend.convertBytes(
+              await this.#source.getBytes(),
+              optionsJson,
+              token,
+            )
 
         const info = JSON.parse(res.metaJson) as ConvertMeta
         return { data: res.data, info }

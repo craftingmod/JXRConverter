@@ -46,13 +46,7 @@ export class YuukaPipeline extends CorePipeline<Buffer> {
 
     const inputPath = this.getSourceInputPath()
     const convertFile = this.getBackend().convertFile
-    if (
-      convertFile &&
-      inputPath &&
-      !this.isShared() &&
-      !this.isAnimatedMode() &&
-      !signal
-    ) {
+    if (convertFile && inputPath && !this.isShared() && !this.isAnimatedMode() && !signal) {
       const finalOpts = this.buildFinalOptions()
       finalOpts.overwrite = Boolean(overwrite)
       const optionsJson = JSON.stringify(finalOpts)

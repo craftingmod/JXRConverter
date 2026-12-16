@@ -9,7 +9,11 @@ export interface EngineBackend<TBytes extends Uint8Array = Uint8Array> {
   createCancelToken(): unknown
   cancelToken(token: unknown): void
   inspectBytes(input: Uint8Array): Promise<string>
-  previewBytes(input: Uint8Array, maxEdge: number, token: unknown): Promise<EngineBufferResult<TBytes>>
+  previewBytes(
+    input: Uint8Array,
+    maxEdge: number,
+    token: unknown,
+  ): Promise<EngineBufferResult<TBytes>>
   convertBytes(
     input: Uint8Array,
     optionsJson: string | null,
