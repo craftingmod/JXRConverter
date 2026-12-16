@@ -69,6 +69,9 @@ function resolvePlatformPackageDir(): string | null {
 
 function resolveWasmPackageEntry(): string | null {
   try {
+    if (typeof import.meta.resolve === "function") {
+      return fileURLToPath(import.meta.resolve("@yuuka-image/wasm"))
+    }
     return require.resolve("@yuuka-image/wasm")
   } catch {
     return null
