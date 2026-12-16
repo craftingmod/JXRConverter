@@ -34,7 +34,7 @@ jobs:
     needs: prepare
     uses: ./.github/workflows/yuuka-wasm.yml
   prepare:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       version: ${{ steps.meta.outputs.version }}
       dist_tag: ${{ steps.meta.outputs.dist_tag }}
@@ -150,7 +150,7 @@ jobs:
 
   build-wasm:
     needs: [prepare, wasm]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
@@ -180,7 +180,7 @@ jobs:
 
   build-meta:
     needs: [prepare, build-wasm]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
@@ -214,7 +214,7 @@ jobs:
 
   publish:
     needs: [prepare, build-platform, build-wasm, build-meta]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       id-token: write

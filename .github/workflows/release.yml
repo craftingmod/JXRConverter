@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   resolve:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read
@@ -104,7 +104,7 @@ jobs:
       (needs.resolve.outputs.headless_found == 'true' || needs.build_headless.result == 'success') &&
       (needs.resolve.outputs.yuuka_found == 'true' || needs.build_yuuka.result == 'success') &&
       (needs.resolve.outputs.wasm_found == 'true' || needs.build_wasm.result == 'success' || needs.build_yuuka.result == 'success')
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: write
