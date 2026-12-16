@@ -1,7 +1,7 @@
-import { concurrency } from './concurrency.js';
-import { JxrcError } from './errors.js';
-import { getAddonPath, getLibraryPath, native } from './native.js';
-import { YuukaPipeline } from './pipeline.js';
+import { concurrency } from "./concurrency.js";
+import { JxrcError } from "./errors.js";
+import { getAddonPath, getLibraryPath, native } from "./native.js";
+import { YuukaPipeline } from "./pipeline.js";
 
 export type {
   AvifChroma,
@@ -25,7 +25,7 @@ export type {
   ToneMapOptions,
   TransparencyBackground,
   WebpOptions,
-} from './types.js';
+} from "./types.js";
 
 export function version(): string {
   return native.version();
@@ -60,12 +60,6 @@ export const yuuka: YuukaFn = Object.assign(createYuukaPipeline, {
   YuukaPipeline,
 });
 
-export {
-  YuukaPipeline,
-  JxrcError,
-  concurrency,
-  getLibraryPath,
-  getAddonPath,
-};
+export { YuukaPipeline, JxrcError, concurrency, getLibraryPath, getAddonPath };
 
 export default yuuka;

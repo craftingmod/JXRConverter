@@ -1,5 +1,10 @@
-import { JxrcError, normalizeError } from './errors.js';
-import { getAddonPath, getLibraryPath, native, withAbortSignal } from './native.js';
+import { JxrcError, normalizeError } from "./errors.js";
+import {
+  getAddonPath,
+  getLibraryPath,
+  native,
+  withAbortSignal,
+} from "./native.js";
 import type {
   AvifChroma,
   ConvertMeta,
@@ -12,7 +17,7 @@ import type {
   SdrColorMapping,
   SdrToneMapper,
   TransparencyBackground,
-} from './types.js';
+} from "./types.js";
 
 export type {
   AvifChroma,
@@ -28,34 +33,34 @@ export type {
   TransparencyBackground,
 };
 
-export type Mode = 'preserve' | 'process';
+export type Mode = "preserve" | "process";
 
 export type Target =
-  | 'jpeg'
-  | 'jpeg-gainmap'
-  | 'jxl'
-  | 'jxl-linear'
-  | 'jxl-scrgb'
-  | 'jxl-pq'
-  | 'jxl-hlg'
-  | 'jxl-gainmap'
-  | 'avif'
-  | 'avif-pq'
-  | 'avif-hlg'
-  | 'avif-gainmap'
-  | 'png'
-  | 'png-hdr'
-  | 'png-pq'
-  | 'png-hlg'
-  | 'webp';
+  | "jpeg"
+  | "jpeg-gainmap"
+  | "jxl"
+  | "jxl-linear"
+  | "jxl-scrgb"
+  | "jxl-pq"
+  | "jxl-hlg"
+  | "jxl-gainmap"
+  | "avif"
+  | "avif-pq"
+  | "avif-hlg"
+  | "avif-gainmap"
+  | "png"
+  | "png-hdr"
+  | "png-pq"
+  | "png-hlg"
+  | "webp";
 
 export interface GainMapOptions {
   scale?: number;
   distance?: number;
   quality?: number;
   depth?: 8 | 10 | 12;
-  channels?: 'auto' | 'rgb' | 'mono';
-  jxlMode?: 'auto' | 'modular' | 'xyb-vardct' | 'non-xyb-vardct';
+  channels?: "auto" | "rgb" | "mono";
+  jxlMode?: "auto" | "modular" | "xyb-vardct" | "non-xyb-vardct";
 }
 
 export interface ConvertOptions {
@@ -106,7 +111,10 @@ export interface CallControl {
 
 function assertUint8Array(input: unknown): asserts input is Uint8Array {
   if (!(input instanceof Uint8Array)) {
-    throw new JxrcError('JXRC_ERR_INVALID_ARG', 'input must be a Buffer or Uint8Array');
+    throw new JxrcError(
+      "JXRC_ERR_INVALID_ARG",
+      "input must be a Buffer or Uint8Array",
+    );
   }
 }
 
@@ -137,12 +145,16 @@ export async function inspect(input: Uint8Array): Promise<ImageInfo> {
 
 export async function preview(
   input: Uint8Array,
-  { maxEdge = 384, signal }: { maxEdge?: number; signal?: AbortSignal } = {}
+  { maxEdge = 384, signal }: { maxEdge?: number; signal?: AbortSignal } = {},
 ): Promise<PreviewResult> {
   assertUint8Array(input);
   return withAbortSignal(signal, async (token) => {
     const res = await native.previewBytes(input, maxEdge, token);
-    const meta = JSON.parse(res.metaJson) as { width: number; height: number; source: ImageInfo };
+    const meta = JSON.parse(res.metaJson) as {
+      width: number;
+      height: number;
+      source: ImageInfo;
+    };
     return {
       width: meta.width,
       height: meta.height,
@@ -155,7 +167,7 @@ export async function preview(
 export async function convert(
   input: Uint8Array,
   options: ConvertOptions = {},
-  { signal }: CallControl = {}
+  { signal }: CallControl = {},
 ): Promise<ConvertResult> {
   assertUint8Array(input);
   const optionsJson = options ? JSON.stringify(options) : null;
@@ -182,24 +194,38 @@ export class ConversionSession {
     }
   }
 
-  async convert(options: ConvertOptions = {}, { signal }: CallControl = {}): Promise<ConvertResult> {
+  async convert(
+    options: ConvertOptions = {},
+    { signal }: CallControl = {},
+  ): Promise<ConvertResult> {
     if (!this.#handle) {
-      throw new JxrcError('JXRC_SESSION_CLOSED', 'ConversionSession is closed');
+      throw new JxrcError("JXRC_SESSION_CLOSED", "ConversionSession is closed");
     }
     const optionsJson = options ? JSON.stringify(options) : null;
     return withAbortSignal(signal, async (token) => {
-      const res = await native.sessionConvertBytes(this.#handle, optionsJson, token);
+      const res = await native.sessionConvertBytes(
+        this.#handle,
+        optionsJson,
+        token,
+      );
       return parseConvertResult(res.metaJson, res.data);
     });
   }
 
-  async convertAnimation(options: ConvertOptions = {}, { signal }: CallControl = {}): Promise<ConvertResult> {
+  async convertAnimation(
+    options: ConvertOptions = {},
+    { signal }: CallControl = {},
+  ): Promise<ConvertResult> {
     if (!this.#handle) {
-      throw new JxrcError('JXRC_SESSION_CLOSED', 'ConversionSession is closed');
+      throw new JxrcError("JXRC_SESSION_CLOSED", "ConversionSession is closed");
     }
     const optionsJson = options ? JSON.stringify(options) : null;
     return withAbortSignal(signal, async (token) => {
-      const res = await native.sessionConvertAnimationBytes(this.#handle, optionsJson, token);
+      const res = await native.sessionConvertAnimationBytes(
+        this.#handle,
+        optionsJson,
+        token,
+      );
       return parseConvertResult(res.metaJson, res.data);
     });
   }

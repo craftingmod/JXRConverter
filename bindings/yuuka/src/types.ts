@@ -1,20 +1,22 @@
-export type Preset = 'lossless' | 'high' | 'medium' | 'low' | 'custom';
-export type AvifChroma = 'auto' | '444' | '420' | '422';
-export type ExportColorSpace = 'auto' | 'preserve' | 'srgb' | 'display-p3' | 'bt2020';
-export type TransparencyBackground = 'white' | 'black' | 'white-remove-alpha' | 'black-remove-alpha';
-export type GainMapReconstruction = 'off' | 'auto' | 'full';
+export type Preset = "lossless" | "high" | "medium" | "low" | "custom";
+export type AvifChroma = "auto" | "444" | "420" | "422";
+export type ExportColorSpace =
+  "auto" | "preserve" | "srgb" | "display-p3" | "bt2020";
+export type TransparencyBackground =
+  "white" | "black" | "white-remove-alpha" | "black-remove-alpha";
+export type GainMapReconstruction = "off" | "auto" | "full";
 export type SdrToneMapper =
-  | 'reinhard'
-  | 'extended-reinhard'
-  | 'logarithmic'
-  | 'skiv'
-  | 'skiv-custom'
-  | 'skiv-manual'
-  | 'mpcvr';
-export type SdrColorMapping = 'max-rgb' | 'luminance' | 'per-channel' | 'ictcp';
+  | "reinhard"
+  | "extended-reinhard"
+  | "logarithmic"
+  | "skiv"
+  | "skiv-custom"
+  | "skiv-manual"
+  | "mpcvr";
+export type SdrColorMapping = "max-rgb" | "luminance" | "per-channel" | "ictcp";
 
 export interface AvifOptions {
-  hdr?: false | 'sdr' | 'pq' | 'hlg' | 'gainmap';
+  hdr?: false | "sdr" | "pq" | "hlg" | "gainmap";
   preset?: Preset;
   quality?: number;
   depth?: 8 | 10 | 12;
@@ -24,7 +26,7 @@ export interface AvifOptions {
 }
 
 export interface JxlOptions {
-  hdr?: false | 'sdr' | 'linear' | 'scrgb' | 'pq' | 'hlg' | 'gainmap';
+  hdr?: false | "sdr" | "linear" | "scrgb" | "pq" | "hlg" | "gainmap";
   preset?: Preset;
   quality?: number;
   distance?: number;
@@ -34,14 +36,14 @@ export interface JxlOptions {
 }
 
 export interface JpegOptions {
-  hdr?: false | 'sdr' | 'gainmap';
+  hdr?: false | "sdr" | "gainmap";
   preset?: Preset;
   quality?: number;
   downsizeGainmap?: boolean;
 }
 
 export interface PngOptions {
-  hdr?: false | 'sdr' | 'pq' | 'hdr' | 'hlg';
+  hdr?: false | "sdr" | "pq" | "hdr" | "hlg";
   depth?: 8 | 16;
   autoBitDepth?: boolean;
 }
@@ -64,18 +66,18 @@ export interface ToneMapOptions {
 }
 
 export interface RawControls {
-  hdrMode?: 'source' | 'boost' | 'custom';
+  hdrMode?: "source" | "boost" | "custom";
   exposure?: number;
   whiteBalance?:
-    | 'camera'
-    | 'auto'
-    | 'daylight'
-    | 'cloudy'
-    | 'shade'
-    | 'tungsten'
-    | 'fluorescent'
-    | 'flash'
-    | 'kelvin'
+    | "camera"
+    | "auto"
+    | "daylight"
+    | "cloudy"
+    | "shade"
+    | "tungsten"
+    | "fluorescent"
+    | "flash"
+    | "kelvin"
     | number;
   kelvin?: number;
   highlightStops?: number;
@@ -96,8 +98,8 @@ export interface GainMapConfig {
   distance?: number;
   quality?: number;
   depth?: 8 | 10 | 12;
-  channels?: 'auto' | 'rgb' | 'mono';
-  jxlMode?: 'auto' | 'modular' | 'xyb-vardct' | 'non-xyb-vardct';
+  channels?: "auto" | "rgb" | "mono";
+  jxlMode?: "auto" | "modular" | "xyb-vardct" | "non-xyb-vardct";
 }
 
 export interface ImageInfo {
@@ -112,7 +114,7 @@ export interface ImageInfo {
   transfer: string;
   primaries: string;
   animated: boolean;
-  sourcePrimaries: 'unspecified' | 'bt709' | 'display-p3' | 'bt2020' | 'custom';
+  sourcePrimaries: "unspecified" | "bt709" | "display-p3" | "bt2020" | "custom";
   extendedRgb: boolean;
   scrgb: boolean;
 }

@@ -1,5 +1,5 @@
-import os from 'node:os';
-import { JxrcError } from './errors.js';
+import os from "node:os";
+import { JxrcError } from "./errors.js";
 
 function cpuCount(): number {
   const cpus = os.cpus();
@@ -21,7 +21,10 @@ class ConcurrencyController {
 
   setLimit(n: number): number {
     if (!Number.isInteger(n) || n < 1) {
-      throw new JxrcError('JXRC_ERR_INVALID_ARG', 'concurrency must be a positive integer');
+      throw new JxrcError(
+        "JXRC_ERR_INVALID_ARG",
+        "concurrency must be a positive integer",
+      );
     }
     this.#limit = n;
     this.#drain();
@@ -49,7 +52,10 @@ class ConcurrencyController {
   }
 }
 
-const initialConcurrency = Math.max(1, Math.min(4, Math.floor(cpuCount() / 2) || 1));
+const initialConcurrency = Math.max(
+  1,
+  Math.min(4, Math.floor(cpuCount() / 2) || 1),
+);
 const controller = new ConcurrencyController(initialConcurrency);
 
 export function concurrency(n?: number): number {
@@ -62,5 +68,8 @@ export function runWithConcurrency<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export function defaultThreadsForJob(): number {
-  return Math.max(1, Math.min(8, Math.floor(cpuCount() / controller.limit) || 1));
+  return Math.max(
+    1,
+    Math.min(8, Math.floor(cpuCount() / controller.limit) || 1),
+  );
 }
