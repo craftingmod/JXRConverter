@@ -97,7 +97,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Build tests
-        run: cmake --build build --target jxrc_gui_tests jxrc_update_path_tests jxrc_tests -j 3
+        run: cmake --build build --target jxrc_gui_tests jxrc_update_path_tests jxrc_tests jxrc_c_tests -j 3
       - name: Test (skip desktop temporarily)
         if: runner.os == 'Windows'
         env:

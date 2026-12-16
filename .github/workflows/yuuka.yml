@@ -1,0 +1,42 @@
+name: yuuka bindings
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  yuuka:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26'
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          # bun lint is available in canary but not in Bun 1.4.5.
+          bun-version: canary
+      - name: Check TypeScript bindings
+        working-directory: bindings/yuuka
+        run: |
+          bun install --frozen-lockfile
+          bun run format:check
+          bun run lint
+          bun run typecheck
+      - name: Install native build dependencies
+        run: sudo apt-get update && sudo apt-get install -y ninja-build nasm
+      - name: Configure native bindings
+        run: |
+          node_prefix=$(dirname "$(dirname "$(command -v node)")")
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DJXRC_BUILD_TESTS=OFF -DJXRC_BUILD_NAPI=ON \
+            -DJXRC_NODE_INCLUDE_DIR="$node_prefix/include/node"
+      - name: Build shared engine and Node-API addon
+        run: cmake --build build --target jxrc jxrc_napi -j 3
+      - name: Build and test with Node.js and Bun
+        working-directory: bindings/yuuka
+        run: |
+          bun run test
+          bun run test:bun
