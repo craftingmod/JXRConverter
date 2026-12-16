@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "yuuka",
+      "name": "yuuka-image",
       "devDependencies": {
         "@types/node": "^26.6.12",
         "typescript": "^7.0.2",

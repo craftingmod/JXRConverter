@@ -1,0 +1,59 @@
+name: Prepare native build
+description: Configure Ninja with cached codec sources and compiler outputs
+inputs:
+  target:
+    description: cli or yuuka
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: ilammy/msvc-dev-cmd@v1.13.0
+      if: runner.os == 'Windows'
+      with:
+        toolset: '14.44'
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        choco install nasm ninja -y --no-progress
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        Join-Path $env:ProgramFiles 'NASM' >> $env:GITHUB_PATH
+    - if: runner.os == 'macOS'
+      shell: bash
+      run: |
+        brew install ninja
+        echo "MACOSX_DEPLOYMENT_TARGET=14.0" >> "$GITHUB_ENV"
+    - name: Restore pinned FetchContent sources
+      id: sources
+      uses: actions/cache@v6.1.0
+      with:
+        path: |
+          build/_deps/*-src
+          !build/_deps/*-src/**/.git
+        key: sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/Exif.cmake') }}
+    - name: Set compiler cache location and build parallelism
+      shell: bash
+      run: |
+        echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> "$GITHUB_ENV"
+        echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+        echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+        echo "CMAKE_BUILD_PARALLEL_LEVEL=3" >> "$GITHUB_ENV"
+    - uses: mozilla-actions/sccache-action@v0.0.11
+    - uses: actions/cache@v6.1.0
+      with:
+        path: ${{ runner.temp }}/sccache
+        key: codecs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/Exif.cmake', '.github/actions/native-setup/action.yml') }}
+        restore-keys: codecs-${{ runner.os }}-${{ runner.arch }}-
+    - name: Configure native targets
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        case "$TARGET" in
+          cli) args=(-DJXRC_SHARED_ENGINE=OFF) ;;
+          yuuka) args=(-DJXRC_BUILD_NAPI=ON -DJXRC_NODE_INCLUDE_DIR="$NODE_HEADERS") ;;
+          *) exit 1 ;;
+        esac
+        cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+          -DJXRC_BUILD_GUI=OFF -DJXRC_BUILD_TESTS=OFF \
+          -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.sources.outputs.cache-hit == 'true' && 'ON' || 'OFF' }} \
+          "${args[@]}"

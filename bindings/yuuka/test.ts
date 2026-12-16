@@ -2,14 +2,14 @@ import assert from "node:assert/strict"
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import yuuka, { JxrcError } from "./dist/index.js"
+import yuuka, { JxrcError } from "yuuka-image"
 import {
   ConversionSession,
   convert as coreConvert,
   inspect as coreInspect,
   preview as corePreview,
   type ConvertOptions,
-} from "./dist/core.js"
+} from "yuuka-image/core"
 
 function makeTestBmp(w: number, h: number): Buffer {
   const rowStride = ((w * 3 + 3) >> 2) << 2

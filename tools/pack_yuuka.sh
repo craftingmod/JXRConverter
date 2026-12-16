@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$PWD
+platform=$(node -p 'process.platform')
+arch=$(node -p 'process.arch')
+case "$platform" in
+  linux) engine=libjxrc.so.0 ;;
+  darwin) engine=libjxrc.0.dylib ;;
+  win32) engine=jxrc.dll ;;
+  *) echo "Unsupported platform: $platform" >&2; exit 1 ;;
+esac
+
+# npm pack skips symlinks. Copy the real engine under the loader's ABI name.
+stage=$(mktemp -d)
+mkdir "$stage/package" "$stage/consumer"
+cp -R bindings/yuuka/{dist,package.json,README.md} LICENSE COPYING NOTICE "$stage/package/"
+cp -L build/jxrc_napi.node "build/$engine" "$stage/package/"
+cd "$stage/package"
+npm pkg set "os[0]=$platform" "cpu[0]=$arch"
+if [[ "$platform" == linux ]]; then npm pkg set 'libc[0]=glibc'; fi
+archive=$(npm pack --silent)
+target="$root/build/${archive%.tgz}-$platform-$arch.tgz"
+mv "$archive" "$target"
+
+# Exercise both exports outside the checkout, without the build-tree fallback.
+cd "$stage/consumer"
+echo '{"private":true,"type":"module"}' > package.json
+npm install --offline --no-audit --no-fund "$target"
+cp "$root/bindings/yuuka/test.ts" .
+node test.ts
+bun test.ts

@@ -2,14 +2,37 @@ name: yuuka bindings
 on:
   push:
     branches: ['**']
+    paths-ignore: ['src/gui/**', 'docs/**', '**.md', '.github/workflows/headless.yml']
   pull_request:
   workflow_dispatch:
+  workflow_call:
 permissions:
   contents: read
+concurrency:
+  group: yuuka-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   yuuka:
-    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26, windows-2025]
+        include:
+          - os: ubuntu-26.04
+            container_image: debian:bookworm
+    runs-on: ${{ matrix.os }}
+    container:
+      image: ${{ matrix.container_image }}
+    defaults:
+      run:
+        shell: bash
     steps:
+      - name: Install Bookworm build dependencies
+        if: matrix.container_image != ''
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git nasm ninja-build pkg-config python3 unzip zstd
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
@@ -18,25 +41,42 @@ jobs:
         with:
           # bun lint is available in canary but not in Bun 1.4.5.
           bun-version: canary
-      - name: Check TypeScript bindings
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bindings/yuuka/bun.lock') }}
+      - name: Build TypeScript bindings
         working-directory: bindings/yuuka
         run: |
           bun install --frozen-lockfile
-          bun run format:check
-          bun run lint
-          bun run typecheck
-      - name: Install native build dependencies
-        run: sudo apt-get update && sudo apt-get install -y ninja-build nasm
-      - name: Configure native bindings
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bun run format:check
+            bun run lint
+            bun run typecheck
+          fi
+          bun run build
+      - name: Locate Node headers
         run: |
-          node_prefix=$(dirname "$(dirname "$(command -v node)")")
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DJXRC_BUILD_TESTS=OFF -DJXRC_BUILD_NAPI=ON \
-            -DJXRC_NODE_INCLUDE_DIR="$node_prefix/include/node"
+          headers="$(dirname "$(dirname "$(command -v node)")")/include/node"
+          if [[ ! -f "$headers/node_api.h" ]]; then
+            version=$(node -v)
+            curl -fsSL --retry 3 "https://nodejs.org/dist/$version/node-$version-headers.tar.gz" |
+              tar -xz "node-$version/include/node"
+            headers="$PWD/node-$version/include/node"
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then headers=$(cygpath -m "$headers"); fi
+          echo "NODE_HEADERS=$headers" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/native-setup
+        with:
+          target: yuuka
       - name: Build shared engine and Node-API addon
-        run: cmake --build build --target jxrc jxrc_napi -j 3
-      - name: Build and test with Node.js and Bun
-        working-directory: bindings/yuuka
-        run: |
-          bun run test
-          bun run test:bun
+        run: cmake --build build --target jxrc jxrc_napi
+      - name: Pack and test installed npm package
+        run: bash tools/pack_yuuka.sh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: yuuka-image-${{ runner.os }}-${{ runner.arch }}
+          path: build/yuuka-image-*.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

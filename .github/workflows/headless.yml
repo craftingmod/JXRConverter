@@ -1,0 +1,60 @@
+name: Headless CLI
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['bindings/**', 'src/gui/**', 'docs/**', '**.md', '.github/workflows/yuuka.yml']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: headless-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-26.04, macos-26, windows-2025]
+        include:
+          - os: ubuntu-26.04
+            container_image: debian:bookworm
+    runs-on: ${{ matrix.os }}
+    container:
+      image: ${{ matrix.container_image }}
+    steps:
+      - name: Install Bookworm build dependencies
+        if: matrix.container_image != ''
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake git nasm ninja-build pkg-config python-is-python3 zstd
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/native-setup
+        with:
+          target: cli
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: python tools/check_release_version.py "$RELEASE_TAG" build/generated/jxrc/version.hpp
+      - name: Build and check standalone CLI
+        shell: bash
+        run: |
+          cmake --build build --target jxrconvert
+          ./build/jxrconvert --version
+          ./build/jxrconvert --help
+      - name: Package CLI with license notices
+        working-directory: build
+        run: cpack -C Release
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: jxrconvert-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            build/JXRConverter-*-cli.zip
+            build/JXRConverter-*-cli.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14

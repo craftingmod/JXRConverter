@@ -2,10 +2,23 @@
 
 `sharp`-style fluent HDR image converter for **Node.js** and **Bun**, powered by `JXRConverter` (`libjxrc` C ABI + thin Node-API wrapper).
 
+## Install a CI build
+
+Download the `yuuka-image` artifact for your platform from the **yuuka bindings**
+workflow and extract the GitHub artifact ZIP. Install the enclosed tarball directly.
+For example, on Windows x64 with version 0.6.5, run
+
+```sh
+npm install ./yuuka-image-0.6.5-win32-x64.tgz
+```
+
+The tarball includes the Node-API addon and engine for one platform only.
+Use the matching build for Windows x64, macOS arm64 or Linux x64 (glibc).
+
 ## Quick Start
 
 ```js
-import yuuka from "yuuka"
+import yuuka from "yuuka-image"
 
 // 1. Buffer-to-Buffer conversion
 const { data, info } = await yuuka(inputBuffer)
@@ -36,12 +49,12 @@ const animWebp = await yuuka(gifBuffer).animated().webp({ preset: "high" }).toBu
 yuuka.concurrency(2)
 ```
 
-## Low-level Core API (`yuuka/core`)
+## Low-level Core API (`yuuka-image/core`)
 
-For direct 1:1 `libjxrc` C ABI access (`inspect`, `preview`, `convert`, `ConversionSession`), import from `yuuka/core`:
+For direct 1:1 `libjxrc` C ABI access (`inspect`, `preview`, `convert`, `ConversionSession`), import from `yuuka-image/core`.
 
 ```js
-import { inspect, convert, ConversionSession } from "yuuka/core"
+import { inspect, convert, ConversionSession } from "yuuka-image/core"
 
 const info = await inspect(inputBuffer)
 const result = await convert(inputBuffer, {
