@@ -15,7 +15,7 @@
   </a>
 </p>
 
-> *Blue Archive* and the character Hayase Yuuka are © NEXON Games Co., Ltd. / NEXON Korea Corp. / Yostar, Inc. This logo is used for non-commercial fan purposes only (not covered by the project's MIT/GPLv3 license) and has no official affiliation.
+> _Blue Archive_ and the character Hayase Yuuka are © NEXON Games Co., Ltd. / NEXON Korea Corp. / Yostar, Inc. This logo is used for non-commercial fan purposes only (not covered by the project's MIT/GPLv3 license) and has no official affiliation.
 
 **A `sharp`-inspired fluent HDR image converter for Node.js and Bun, powered by [JXRConverter](../../README.md).**
 
@@ -94,7 +94,8 @@ Yuuka's original binding and JavaScript/TypeScript code are licensed under the [
 
 See [NOTICE](../../NOTICE) for third-party copyright and license information.
 
-------
+---
+
 <sub>
 **Disclaimer:** The character artwork/logo ('hayase_yuuka.avif') is from *Blue Archive* and is copyrighted to NEXON Games Co., Ltd., NEXON Korea Corp., and Yostar, Inc. It is used purely out of personal appreciation for non-commercial purposes and is excluded from this project's MIT/GPLv3 licenses. This project is not affiliated with or endorsed by the copyright holders.
 </sub>
