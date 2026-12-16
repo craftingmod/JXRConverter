@@ -8,9 +8,11 @@ import {
   preview,
   convert,
   ConversionSession,
-} from './index.mjs';
+  type ConvertOptions,
+  type Target,
+} from './dist/index.js';
 
-function makeTestBmp(w, h) {
+function makeTestBmp(w: number, h: number): Buffer {
   const rowStride = ((w * 3 + 3) >> 2) << 2;
   const pixelBytes = rowStride * h;
   const fileSize = 54 + pixelBytes;
@@ -35,7 +37,7 @@ function makeTestBmp(w, h) {
   return buf;
 }
 
-function makeTestGif() {
+function makeTestGif(): Buffer {
   return Buffer.from([
     0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
     2, 0, 2, 0,
@@ -53,7 +55,8 @@ function makeTestGif() {
   ]);
 }
 
-const runtime = typeof Bun !== 'undefined' ? `Bun ${Bun.version}` : `Node ${process.version}`;
+const bunGlobal = (globalThis as { Bun?: { version: string } }).Bun;
+const runtime = bunGlobal ? `Bun ${bunGlobal.version}` : `Node ${process.version}`;
 console.log(`Running jxrconverter N-API tests on ${runtime}`);
 console.log(`Addon: ${getAddonPath()}`);
 console.log(`Library: ${getLibraryPath()}`);
@@ -76,12 +79,12 @@ assert.equal(prev.rgba.length, 8 * 8 * 4);
 assert.equal(prev.source.width, 16);
 
 // 3. Convert to PNG, JPEG, WebP, JXL, AVIF concurrently
-const targets = ['png', 'jpeg', 'webp', 'jxl', 'avif'];
+const targets: Target[] = ['png', 'jpeg', 'webp', 'jxl', 'avif'];
 const results = await Promise.all(
   targets.map((target) => convert(bmp, { mode: 'process', target, preset: 'high' }))
 );
 for (let i = 0; i < targets.length; i++) {
-  const res = results[i];
+  const res = results[i]!;
   assert.equal(res.width, 16);
   assert.equal(res.height, 16);
   assert.ok(res.data.length > 0, `empty output for ${targets[i]}`);
@@ -89,9 +92,9 @@ for (let i = 0; i < targets.length; i++) {
   assert.equal(outInfo.width, 16);
   assert.equal(outInfo.height, 16);
 }
-assert.equal(results[0].data.subarray(0, 4).toString('hex'), '89504e47'); // PNG
-assert.equal(results[1].data.subarray(0, 2).toString('hex'), 'ffd8'); // JPEG
-assert.equal(results[2].data.subarray(0, 4).toString('ascii'), 'RIFF'); // WebP
+assert.equal(results[0]!.data.subarray(0, 4).toString('hex'), '89504e47'); // PNG
+assert.equal(results[1]!.data.subarray(0, 2).toString('hex'), 'ffd8'); // JPEG
+assert.equal(results[2]!.data.subarray(0, 4).toString('ascii'), 'RIFF'); // WebP
 
 // 4. ConversionSession reuse + animation
 const session = await ConversionSession.create(bmp);
@@ -115,7 +118,7 @@ try {
 
 // 5. Invalid option rejection
 await assert.rejects(
-  () => convert(bmp, /** @type {any} */ ({ unknownOption: true })),
+  () => convert(bmp, { unknownOption: true } as unknown as ConvertOptions),
   /Unknown option/
 );
 

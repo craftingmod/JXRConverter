@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import yuuka, { JxrcError } from './src/index.mjs';
+import yuuka, { JxrcError } from './dist/index.js';
 
-function makeTestBmp(w, h) {
+function makeTestBmp(w: number, h: number): Buffer {
   const rowStride = ((w * 3 + 3) >> 2) << 2;
   const pixelBytes = rowStride * h;
   const fileSize = 54 + pixelBytes;
@@ -29,7 +29,7 @@ function makeTestBmp(w, h) {
   return buf;
 }
 
-function makeTestGif() {
+function makeTestGif(): Buffer {
   return Buffer.from([
     0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
     2, 0, 2, 0,
@@ -47,7 +47,8 @@ function makeTestGif() {
   ]);
 }
 
-const runtime = typeof Bun !== 'undefined' ? `Bun ${Bun.version}` : `Node ${process.version}`;
+const bunGlobal = (globalThis as { Bun?: { version: string } }).Bun;
+const runtime = bunGlobal ? `Bun ${bunGlobal.version}` : `Node ${process.version}`;
 console.log(`Running yuuka tests on ${runtime}`);
 
 assert.equal(yuuka.abiVersion(), 1);
@@ -135,14 +136,14 @@ assert.equal(anim.info.encoding, 'Animated WebP');
 // 7. Error handling & AbortSignal
 await assert.rejects(
   () => yuuka(bmp).options({ unknownKey: true }).png().toBuffer(),
-  (err) => err instanceof JxrcError && err.code === 'JXRC_ERR_INVALID_ARG'
+  (err: unknown) => err instanceof JxrcError && err.code === 'JXRC_ERR_INVALID_ARG'
 );
 
 const ac = new AbortController();
 ac.abort();
 await assert.rejects(
   () => yuuka(bmp).process().png().toBuffer({ signal: ac.signal }),
-  (err) => err instanceof JxrcError && err.code === 'JXRC_ERR_CANCELLED' && err.name === 'AbortError'
+  (err: unknown) => err instanceof JxrcError && err.code === 'JXRC_ERR_CANCELLED' && err.name === 'AbortError'
 );
 
 console.log(`All yuuka tests passed on ${runtime}!`);

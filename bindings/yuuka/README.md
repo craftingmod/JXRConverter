@@ -42,6 +42,7 @@ yuuka.concurrency(2);
 ## Running Tests
 
 ```sh
-node bindings/yuuka/test.mjs
-bun bindings/yuuka/test.mjs
+npm --prefix bindings/yuuka run build
+node bindings/yuuka/test.ts
+bun bindings/yuuka/test.ts
 ```

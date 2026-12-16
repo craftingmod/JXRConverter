@@ -1,20 +1,40 @@
 import { existsSync } from 'node:fs';
 import { readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { defaultThreadsForJob, runWithConcurrency } from './concurrency.mjs';
-import { JxrcError, normalizeError } from './errors.mjs';
-import { mapAvif, mapJpeg, mapJxl, mapPng, mapWebp } from './formats.mjs';
-import { native, withAbortSignal } from './native.mjs';
+import { defaultThreadsForJob, runWithConcurrency } from './concurrency.js';
+import { JxrcError, normalizeError } from './errors.js';
+import { mapAvif, mapJpeg, mapJxl, mapPng, mapWebp } from './formats.js';
+import { native, withAbortSignal } from './native.js';
+import type {
+  AvifOptions,
+  ConvertMeta,
+  ExportColorSpace,
+  GainMapConfig,
+  ImageInfo,
+  JpegOptions,
+  JxlOptions,
+  PngOptions,
+  PreviewResult,
+  RawControls,
+  ToBufferOptions,
+  ToBufferResult,
+  ToFileOptions,
+  ToneMapOptions,
+  TransparencyBackground,
+  WebpOptions,
+} from './types.js';
+
+const CLONE_SYMBOL = Symbol('yuuka.clone');
 
 class SharedSource {
-  #inputBytes = null;
-  #inputPath = null;
-  #sessionHandle = null;
-  #sessionPromise = null;
-  #mutexChain = Promise.resolve();
+  #inputBytes: Uint8Array | null = null;
+  #inputPath: string | null = null;
+  #sessionHandle: unknown = null;
+  #sessionPromise: Promise<unknown> | null = null;
+  #mutexChain: Promise<unknown> = Promise.resolve();
   #closed = false;
 
-  constructor(input) {
+  constructor(input: string | Uint8Array) {
     if (typeof input === 'string') {
       this.#inputPath = input;
     } else if (input instanceof Uint8Array) {
@@ -24,17 +44,20 @@ class SharedSource {
     }
   }
 
-  get inputPath() {
+  get inputPath(): string | null {
     return this.#inputPath;
   }
 
-  async getBytes() {
+  async getBytes(): Promise<Uint8Array> {
     if (this.#inputBytes) return this.#inputBytes;
+    if (!this.#inputPath) {
+      throw new JxrcError('JXRC_ERR_INVALID_ARG', 'No input source available');
+    }
     this.#inputBytes = await readFile(this.#inputPath);
     return this.#inputBytes;
   }
 
-  async #ensureSession() {
+  async #ensureSession(): Promise<unknown> {
     if (this.#closed) {
       throw new JxrcError('JXRC_SESSION_CLOSED', 'Pipeline session is closed');
     }
@@ -49,7 +72,7 @@ class SharedSource {
         }
         this.#sessionHandle = handle;
         return handle;
-      })().catch((e) => {
+      })().catch((e: unknown) => {
         this.#sessionPromise = null;
         throw normalizeError(e);
       });
@@ -57,7 +80,7 @@ class SharedSource {
     return this.#sessionPromise;
   }
 
-  runExclusive(fn) {
+  runExclusive<T>(fn: (handle: unknown) => Promise<T>): Promise<T> {
     const run = this.#mutexChain.then(async () => {
       const handle = await this.#ensureSession();
       return fn(handle);
@@ -66,7 +89,7 @@ class SharedSource {
     return run;
   }
 
-  close() {
+  close(): void {
     this.#closed = true;
     if (this.#sessionHandle) {
       native.sessionDestroy(this.#sessionHandle);
@@ -75,19 +98,28 @@ class SharedSource {
   }
 }
 
-function deepCloneOpts(opts) {
-  return JSON.parse(JSON.stringify(opts));
+interface InternalPipelineState {
+  source: SharedSource;
+  opts: Record<string, unknown>;
+  modeExplicit: boolean;
+  animatedMode: boolean;
+  isShared: boolean;
+}
+
+function deepCloneOpts(opts: Record<string, unknown>): Record<string, unknown> {
+  return JSON.parse(JSON.stringify(opts)) as Record<string, unknown>;
 }
 
 export class YuukaPipeline {
-  #source;
-  #opts;
-  #modeExplicit;
-  #animatedMode;
-  #isShared;
+  #source: SharedSource;
+  #opts: Record<string, unknown>;
+  #modeExplicit: boolean;
+  #animatedMode: boolean;
+  #isShared: boolean;
 
-  constructor(input, internalState = null) {
-    if (internalState) {
+  constructor(input: string | Uint8Array) {
+    if ((input as unknown) === CLONE_SYMBOL) {
+      const internalState = arguments[1] as InternalPipelineState;
       this.#source = internalState.source;
       this.#opts = internalState.opts;
       this.#modeExplicit = internalState.modeExplicit;
@@ -102,13 +134,13 @@ export class YuukaPipeline {
     }
   }
 
-  #ensureProcessMode() {
+  #ensureProcessMode(): void {
     if (!this.#modeExplicit) {
       this.#opts.mode = 'process';
     }
   }
 
-  #buildFinalOptions() {
+  #buildFinalOptions(): Record<string, unknown> {
     const out = deepCloneOpts(this.#opts);
     if (out.threads === undefined) {
       out.threads = defaultThreadsForJob();
@@ -116,27 +148,29 @@ export class YuukaPipeline {
     return out;
   }
 
-  preserve() {
+  preserve(): this {
     this.#opts.mode = 'preserve';
     this.#modeExplicit = true;
     return this;
   }
 
-  process() {
+  process(): this {
     this.#opts.mode = 'process';
     this.#modeExplicit = true;
     return this;
   }
 
-  animated(enabled = true) {
+  animated(enabled = true): this {
     this.#animatedMode = Boolean(enabled);
     return this;
   }
 
-  resize(maxEdgeOrOpts) {
-    let maxEdge = maxEdgeOrOpts;
+  resize(maxEdgeOrOpts: number | { maxEdge?: number } | null | undefined): this {
+    let maxEdge: number | undefined | null;
     if (maxEdgeOrOpts && typeof maxEdgeOrOpts === 'object') {
       maxEdge = maxEdgeOrOpts.maxEdge;
+    } else {
+      maxEdge = maxEdgeOrOpts;
     }
     if (maxEdge === undefined || maxEdge === null) {
       delete this.#opts.maxEdge;
@@ -147,13 +181,13 @@ export class YuukaPipeline {
     return this;
   }
 
-  exposure(stops) {
+  exposure(stops: number): this {
     this.#opts.exposure = stops;
     this.#ensureProcessMode();
     return this;
   }
 
-  toneMap(opts = true) {
+  toneMap(opts: boolean | ToneMapOptions = true): this {
     if (opts === false) {
       this.#opts.sdrToneMap = false;
       return this;
@@ -174,79 +208,87 @@ export class YuukaPipeline {
     return this;
   }
 
-  colorSpace(cs) {
+  colorSpace(cs: ExportColorSpace): this {
     this.#opts.exportColorSpace = cs;
     return this;
   }
 
-  srgbClamp(enabled = true) {
+  srgbClamp(enabled = true): this {
     this.#opts.srgbClamp = Boolean(enabled);
     if (enabled) this.#ensureProcessMode();
     return this;
   }
 
-  extendedBt2020(enabled = true) {
+  extendedBt2020(enabled = true): this {
     this.#opts.extendedBt2020 = Boolean(enabled);
     if (!enabled) this.#ensureProcessMode();
     return this;
   }
 
-  convertGamut(enabled = true) {
+  convertGamut(enabled = true): this {
     this.#opts.convertGamut = Boolean(enabled);
     return this;
   }
 
-  flatten(background = 'black') {
+  flatten(background: 'white' | 'black' = 'black'): this {
     if (background === 'white') {
       this.#opts.transparencyBackground = 'white-remove-alpha';
     } else if (background === 'black') {
       this.#opts.transparencyBackground = 'black-remove-alpha';
     } else {
-      throw new JxrcError('JXRC_ERR_INVALID_ARG', `Invalid flatten background: ${background}`);
+      throw new JxrcError('JXRC_ERR_INVALID_ARG', `Invalid flatten background: ${String(background)}`);
     }
     this.#ensureProcessMode();
     return this;
   }
 
-  transparencyBackground(bg) {
+  transparencyBackground(bg: TransparencyBackground): this {
     this.#opts.transparencyBackground = bg;
     return this;
   }
 
-  keepExif(enabled = true) {
+  keepExif(enabled = true): this {
     this.#opts.keepExif = Boolean(enabled);
     return this;
   }
 
-  jpegTranscoding(enabled = true) {
+  jpegTranscoding(enabled = true): this {
     this.#opts.jpegTranscoding = Boolean(enabled);
     return this;
   }
 
-  raw(rawOpts = {}) {
-    this.#opts.raw = { ...(this.#opts.raw || {}), ...rawOpts };
+  raw(rawOpts: RawControls = {}): this {
+    const prevRaw =
+      this.#opts.raw && typeof this.#opts.raw === 'object'
+        ? (this.#opts.raw as Record<string, unknown>)
+        : {};
+    this.#opts.raw = { ...prevRaw, ...rawOpts };
     this.#ensureProcessMode();
     return this;
   }
 
-  gainMap(gmOpts = {}) {
+  gainMap(gmOpts: GainMapConfig = {}): this {
     const { reconstruction, ...rest } = gmOpts;
     if (reconstruction !== undefined) {
       this.#opts.gainMapReconstruction = reconstruction;
     }
     if (Object.keys(rest).length > 0) {
-      this.#opts.gainMap = { ...(this.#opts.gainMap || {}), ...rest };
+      const prevGm =
+        this.#opts.gainMap && typeof this.#opts.gainMap === 'object'
+          ? (this.#opts.gainMap as Record<string, unknown>)
+          : {};
+      this.#opts.gainMap = { ...prevGm, ...rest };
       this.#ensureProcessMode();
     }
     return this;
   }
 
-  threads(n) {
+  threads(n: number): this {
     this.#opts.threads = n;
     return this;
   }
 
-  options(rawOpts = {}) {
+  options(rawOpts: Record<string, unknown> = {}): this {
     if (rawOpts.mode !== undefined) {
       this.#modeExplicit = true;
     }
@@ -254,44 +296,47 @@ export class YuukaPipeline {
     return this;
   }
 
-  avif(opts = {}) {
+  avif(opts: AvifOptions = {}): this {
     const mapped = mapAvif(opts);
     Object.assign(this.#opts, mapped.opts);
     if (mapped.requiresProcess) this.#ensureProcessMode();
     return this;
   }
 
-  jxl(opts = {}) {
+  jxl(opts: JxlOptions = {}): this {
     const mapped = mapJxl(opts);
     Object.assign(this.#opts, mapped.opts);
     if (mapped.requiresProcess) this.#ensureProcessMode();
     return this;
   }
 
-  jpeg(opts = {}) {
+  jpeg(opts: JpegOptions = {}): this {
     const mapped = mapJpeg(opts);
     Object.assign(this.#opts, mapped.opts);
     if (mapped.requiresProcess) this.#ensureProcessMode();
     return this;
   }
 
-  png(opts = {}) {
+  png(opts: PngOptions = {}): this {
     const mapped = mapPng(opts);
     Object.assign(this.#opts, mapped.opts);
     if (mapped.requiresProcess) this.#ensureProcessMode();
     return this;
   }
 
-  webp(opts = {}) {
+  webp(opts: WebpOptions = {}): this {
     const mapped = mapWebp(opts);
     Object.assign(this.#opts, mapped.opts);
     if (mapped.requiresProcess) this.#ensureProcessMode();
     return this;
   }
 
-  clone() {
+  clone(): YuukaPipeline {
     this.#isShared = true;
-    return new YuukaPipeline(null, {
+    const CloneCtor = YuukaPipeline as unknown as {
+      new (token: symbol, state: InternalPipelineState): YuukaPipeline;
+    };
+    return new CloneCtor(CLONE_SYMBOL, {
       source: this.#source,
       opts: deepCloneOpts(this.#opts),
       modeExplicit: this.#modeExplicit,
@@ -300,24 +345,24 @@ export class YuukaPipeline {
     });
   }
 
-  async metadata() {
+  async metadata(): Promise<ImageInfo> {
     return runWithConcurrency(async () => {
       try {
         const bytes = await this.#source.getBytes();
         const json = await native.inspectBytes(bytes);
-        return JSON.parse(json);
-      } catch (e) {
+        return JSON.parse(json) as ImageInfo;
+      } catch (e: unknown) {
         throw normalizeError(e);
       }
     });
   }
 
-  async preview({ maxEdge = 384, signal } = {}) {
+  async preview({ maxEdge = 384, signal }: { maxEdge?: number; signal?: AbortSignal } = {}): Promise<PreviewResult> {
     return runWithConcurrency(() =>
       withAbortSignal(signal, async (token) => {
         const bytes = await this.#source.getBytes();
         const res = await native.previewBytes(bytes, maxEdge, token);
-        const meta = JSON.parse(res.metaJson);
+        const meta = JSON.parse(res.metaJson) as { width: number; height: number; source: ImageInfo };
         return {
           width: meta.width,
           height: meta.height,
@@ -328,7 +373,11 @@ export class YuukaPipeline {
     );
   }
 
-  async toBuffer({ resolveWithObject = false, signal } = {}) {
+  toBuffer(): Promise<Buffer>;
+  toBuffer(options: { resolveWithObject?: false; signal?: AbortSignal }): Promise<Buffer>;
+  toBuffer(options: { resolveWithObject: true; signal?: AbortSignal }): Promise<ToBufferResult>;
+  toBuffer(options?: ToBufferOptions): Promise<Buffer | ToBufferResult>;
+  async toBuffer({ resolveWithObject = false, signal }: ToBufferOptions = {}): Promise<Buffer | ToBufferResult> {
     const finalOpts = this.#buildFinalOptions();
     const optionsJson = JSON.stringify(finalOpts);
     const useSession = this.#animatedMode || this.#isShared;
@@ -343,7 +392,7 @@ export class YuukaPipeline {
             )
           : await native.convertBytes(await this.#source.getBytes(), optionsJson, token);
 
-        const info = JSON.parse(res.metaJson);
+        const info = JSON.parse(res.metaJson) as ConvertMeta;
         return { data: res.data, info };
       })
     );
@@ -351,20 +400,21 @@ export class YuukaPipeline {
     return resolveWithObject ? result : result.data;
   }
 
-  async toFile(outputPath, { overwrite = true, signal } = {}) {
+  async toFile(outputPath: string, { overwrite = true, signal }: ToFileOptions = {}): Promise<ConvertMeta> {
     if (typeof outputPath !== 'string' || outputPath.length === 0) {
       throw new JxrcError('JXRC_ERR_INVALID_ARG', 'outputPath must be a non-empty string');
     }
 
     if (this.#source.inputPath && !this.#isShared && !this.#animatedMode && !signal) {
+      const inputPath = this.#source.inputPath;
       const finalOpts = this.#buildFinalOptions();
       finalOpts.overwrite = Boolean(overwrite);
       const optionsJson = JSON.stringify(finalOpts);
       return runWithConcurrency(async () => {
         try {
-          const metaJson = await native.convertFile(this.#source.inputPath, outputPath, optionsJson);
-          return JSON.parse(metaJson);
-        } catch (e) {
+          const metaJson = await native.convertFile(inputPath, outputPath, optionsJson);
+          return JSON.parse(metaJson) as ConvertMeta;
+        } catch (e: unknown) {
           throw normalizeError(e);
         }
       });
@@ -391,8 +441,9 @@ export class YuukaPipeline {
       await writeFile(tmpPath, data);
       try {
         await rename(tmpPath, outputPath);
-      } catch (err) {
-        if (overwrite && (err?.code === 'EEXIST' || err?.code === 'EPERM')) {
+      } catch (err: unknown) {
+        const code = err && typeof err === 'object' ? (err as { code?: unknown }).code : undefined;
+        if (overwrite && (code === 'EEXIST' || code === 'EPERM')) {
           await unlink(outputPath).catch(() => {});
           await rename(tmpPath, outputPath);
         } else {
@@ -400,17 +451,17 @@ export class YuukaPipeline {
         }
       }
       return info;
-    } catch (err) {
+    } catch (err: unknown) {
       await unlink(tmpPath).catch(() => {});
       throw normalizeError(err);
     }
   }
 
-  close() {
+  close(): void {
     this.#source.close();
   }
 
-  [Symbol.dispose]() {
+  [Symbol.dispose](): void {
     this.close();
   }
 }

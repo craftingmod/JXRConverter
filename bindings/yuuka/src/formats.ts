@@ -1,13 +1,35 @@
-import { JxrcError } from './errors.mjs';
+import { JxrcError } from './errors.js';
+import type {
+  AvifChroma,
+  AvifOptions,
+  JpegOptions,
+  JxlOptions,
+  PngOptions,
+  Preset,
+  WebpOptions,
+} from './types.js';
 
-function applyCommonQuality(out, opts) {
+export interface FormatMappingResult {
+  opts: Record<string, unknown>;
+  requiresProcess: boolean;
+}
+
+interface CommonQualityInput {
+  preset?: Preset;
+  quality?: number;
+  downsizeGainmap?: boolean;
+}
+
+function applyCommonQuality(out: Record<string, unknown>, opts: CommonQualityInput): void {
   if (opts.preset !== undefined) out.preset = opts.preset;
   if (opts.quality !== undefined) out.quality = opts.quality;
   if (opts.downsizeGainmap !== undefined) out.downsizeGainmap = opts.downsizeGainmap;
 }
 
-export function mapAvif(opts = {}) {
-  const out = {};
+export function mapAvif(
+  opts: AvifOptions & { avifDepth?: 8 | 10 | 12; avifSpeed?: number; avifChroma?: AvifChroma } = {}
+): FormatMappingResult {
+  const out: Record<string, unknown> = {};
   const hdr = opts.hdr;
   if (hdr === undefined || hdr === false || hdr === 'sdr') {
     out.target = 'avif';
@@ -18,7 +40,7 @@ export function mapAvif(opts = {}) {
   } else if (hdr === 'gainmap') {
     out.target = 'avif-gainmap';
   } else {
-    throw new JxrcError('JXRC_ERR_INVALID_ARG', `Invalid avif hdr mode: ${hdr}`);
+    throw new JxrcError('JXRC_ERR_INVALID_ARG', `Invalid avif hdr mode: ${String(hdr)}`);
   }
   applyCommonQuality(out, opts);
   if (opts.depth !== undefined) out.avifDepth = opts.depth;
@@ -30,8 +52,10 @@ export function mapAvif(opts = {}) {
   return { opts: out, requiresProcess: hdr === 'pq' || hdr === 'hlg' };
 }
 
-export function mapJxl(opts = {}) {
-  const out = {};
+export function mapJxl(
+  opts: JxlOptions & { jxlDistance?: number; jxlEffort?: number } = {}
+): FormatMappingResult {
+  const out: Record<string, unknown> = {};
   const hdr = opts.hdr;
   if (hdr === undefined || hdr === false || hdr === 'sdr') {
     out.target = 'jxl';
@@ -46,7 +70,7 @@ export function mapJxl(opts = {}) {
   } else if (hdr === 'gainmap') {
     out.target = 'jxl-gainmap';
   } else {
-    throw new JxrcError('JXRC_ERR_INVALID_ARG', `Invalid jxl hdr mode: ${hdr}`);
+    throw new JxrcError('JXRC_ERR_INVALID_ARG', `Invalid jxl hdr mode: ${String(hdr)}`);
   }
   applyCommonQuality(out, opts);
   if (opts.distance !== undefined) out.jxlDistance = opts.distance;
@@ -57,22 +81,22 @@ export function mapJxl(opts = {}) {
   return { opts: out, requiresProcess: hdr === 'pq' || hdr === 'hlg' || hdr === 'gainmap' };
 }
 
-export function mapJpeg(opts = {}) {
-  const out = {};
+export function mapJpeg(opts: JpegOptions = {}): FormatMappingResult {
+  const out: Record<string, unknown> = {};
   const hdr = opts.hdr;
   if (hdr === undefined || hdr === false || hdr === 'sdr') {
     out.target = 'jpeg';
   } else if (hdr === 'gainmap') {
     out.target = 'jpeg-gainmap';
   } else {
-    throw new JxrcError('JXRC_ERR_INVALID_ARG', `Invalid jpeg hdr mode: ${hdr}`);
+    throw new JxrcError('JXRC_ERR_INVALID_ARG', `Invalid jpeg hdr mode: ${String(hdr)}`);
   }
   applyCommonQuality(out, opts);
   return { opts: out, requiresProcess: false };
 }
 
-export function mapPng(opts = {}) {
-  const out = {};
+export function mapPng(opts: PngOptions & { pngDepth?: 8 | 16 } = {}): FormatMappingResult {
+  const out: Record<string, unknown> = {};
   const hdr = opts.hdr;
   if (hdr === undefined || hdr === false || hdr === 'sdr') {
     out.target = 'png';
@@ -81,7 +105,7 @@ export function mapPng(opts = {}) {
   } else if (hdr === 'hlg') {
     out.target = 'png-hlg';
   } else {
-    throw new JxrcError('JXRC_ERR_INVALID_ARG', `Invalid png hdr mode: ${hdr}`);
+    throw new JxrcError('JXRC_ERR_INVALID_ARG', `Invalid png hdr mode: ${String(hdr)}`);
   }
   if (opts.depth !== undefined) out.pngDepth = opts.depth;
   if (opts.pngDepth !== undefined) out.pngDepth = opts.pngDepth;
@@ -89,8 +113,8 @@ export function mapPng(opts = {}) {
   return { opts: out, requiresProcess: hdr === 'pq' || hdr === 'hdr' || hdr === 'hlg' };
 }
 
-export function mapWebp(opts = {}) {
-  const out = { target: 'webp' };
+export function mapWebp(opts: WebpOptions = {}): FormatMappingResult {
+  const out: Record<string, unknown> = { target: 'webp' };
   applyCommonQuality(out, opts);
   return { opts: out, requiresProcess: false };
 }

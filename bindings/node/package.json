@@ -3,16 +3,26 @@
   "version": "0.6.5",
   "description": "HDR image converter (JXR, EXR, RAW, HEIF, AVIF, JXL, Ultra HDR Gain Map) via C ABI + thin Node-API wrapper",
   "type": "module",
-  "main": "./index.mjs",
-  "types": "./index.d.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./index.d.ts",
-      "import": "./index.mjs"
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
     }
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "tsc && node test.ts",
+    "test:bun": "tsc && bun test.ts"
   },
   "license": "GPL-3.0-or-later",
   "engines": {
     "node": ">=18.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^7.0.2"
   }
 }
