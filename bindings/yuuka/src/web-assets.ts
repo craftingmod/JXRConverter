@@ -52,7 +52,10 @@ export function resolveWasmDir(wasmDir?: string): string {
     fileURLToPath(new URL("../../../dist/wasm64", import.meta.url)),
   ]
   for (const candidate of candidates) {
-    if (existsSync(path.join(candidate, "jxrc.wasm")) || existsSync(path.join(candidate, "index.mjs"))) {
+    if (
+      existsSync(path.join(candidate, "jxrc.wasm")) ||
+      existsSync(path.join(candidate, "index.mjs"))
+    ) {
       return candidate
     }
   }
@@ -71,7 +74,8 @@ export function matchWasmAsset(pathname: string, basePath: string): string | nul
 
 export function getWasmMimeType(filename: string): string {
   if (filename.endsWith(".wasm")) return "application/wasm"
-  if (filename.endsWith(".mjs") || filename.endsWith(".js")) return "application/javascript; charset=utf-8"
+  if (filename.endsWith(".mjs") || filename.endsWith(".js"))
+    return "application/javascript; charset=utf-8"
   if (filename.endsWith(".ts")) return "text/plain; charset=utf-8"
   return "application/octet-stream"
 }

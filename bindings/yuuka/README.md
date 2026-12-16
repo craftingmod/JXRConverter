@@ -132,11 +132,11 @@ On Node.js, Yuuka tries the native addon and shared library at import time. If e
 
 Both `yuuka.getBackend()` and the named `getBackend()` export from `yuuka-image/core` return `"native"` or `"wasm"`. On Wasm, `getAddonPath()` points to the ES module and `getLibraryPath()` points to the binary.
 
-| `YUUKA_BACKEND` before import | Behavior |
-| --- | --- |
-| `auto` (default) | Prefer native, then try Wasm |
-| `native` | Require native and report loading errors |
-| `wasm` | Skip native loading |
+| `YUUKA_BACKEND` before import | Behavior                                 |
+| ----------------------------- | ---------------------------------------- |
+| `auto` (default)              | Prefer native, then try Wasm             |
+| `native`                      | Require native and report loading errors |
+| `wasm`                        | Skip native loading                      |
 
 The fallback requires a Node.js runtime with Memory64, SIMD128, shared memory and Wasm exception handling. It was tested on Node.js 24 and 26. Node.js runs one dedicated worker with an internal pthread pool.
 

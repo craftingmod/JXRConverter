@@ -68,7 +68,10 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
   }
 
   const worker = new WorkerCtor(resolveWorkerUrl(options), { type: "module" })
-  const pending = new Map<number, { resolve: (value: unknown) => void; reject: (reason: unknown) => void }>()
+  const pending = new Map<
+    number,
+    { resolve: (value: unknown) => void; reject: (reason: unknown) => void }
+  >()
   let nextId = 1
   let disposed = false
 
@@ -90,7 +93,7 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
     }
   }
 
-  worker.onerror = event => {
+  worker.onerror = (event) => {
     rejectAll(new Error(event.message || "JXRConverter worker error"))
   }
 
@@ -98,7 +101,12 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
     if (disposed) return Promise.reject(new Error("WebConverter has been disposed"))
     const id = nextId++
     const transfer: ArrayBuffer[] = []
-    if (options.transferInput && input && canTransferWholeBuffer(input) && input.buffer instanceof ArrayBuffer) {
+    if (
+      options.transferInput &&
+      input &&
+      canTransferWholeBuffer(input) &&
+      input.buffer instanceof ArrayBuffer
+    ) {
       transfer.push(input.buffer)
     }
     return new Promise<T>((resolve, reject) => {
@@ -112,7 +120,7 @@ export function createWebConverter(options: WebConverterOptions = {}): WebConver
 
   return {
     ready: () => call<{ version: string; abiVersion: number }>({ op: "init" }),
-    inspect: input => call<Record<string, unknown>>({ op: "inspect", input }, input),
+    inspect: (input) => call<Record<string, unknown>>({ op: "inspect", input }, input),
     preview: (input, maxEdge = 384) =>
       call<WebConvertResult>({ op: "preview", input, maxEdge }, input),
     convert: (input, convertOptions = {}) =>
