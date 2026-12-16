@@ -9,6 +9,7 @@
 #include "render_analysis.h"
 #include "native/sdr_mapping.h"
 #include "native/output_color.h"
+#include "native/output_file.h"
 #include "native/staged_output.h"
 #include "working_pixels.h"
 #include "input_format.h"
@@ -198,6 +199,7 @@ void validate(const Options& o) {
 }
 struct ConversionSession::Impl {
     std::filesystem::path input;
+    bool from_memory = false;
     std::vector<uint8_t> bytes,exif;
     std::vector<float> linear,sdr_base;
     std::vector<float> mapped_sdr;
@@ -260,19 +262,45 @@ auto processing_key(const Options& o,int format) {
 }
 }
 ConversionSession::ConversionSession(const std::filesystem::path& input):impl_(new Impl) {impl_->input=input;}
+ConversionSession::ConversionSession(std::vector<uint8_t> input_bytes):impl_(new Impl) {
+    impl_->from_memory=true;
+    impl_->bytes=std::move(input_bytes);
+}
 ConversionSession::~ConversionSession()=default;
 Result convert(const std::filesystem::path& input,const std::filesystem::path& output,const Options& o) {
     return ConversionSession(input).convert(output,o);
 }
+BufferResult convert_bytes(const uint8_t* input,size_t size,const Options& o,const std::function<bool()>& cancelled) {
+    require(input&&size>0&&size<=512u*1024*1024,"Input must be 1 byte to 512 MiB");
+    return ConversionSession(std::vector<uint8_t>(input,input+size)).convert_bytes(o,cancelled);
+}
+BufferResult convert_bytes(const std::vector<uint8_t>& input,const Options& o,const std::function<bool()>& cancelled) {
+    require(!input.empty()&&input.size()<=512u*1024*1024,"Input must be 1 byte to 512 MiB");
+    return ConversionSession(input).convert_bytes(o,cancelled);
+}
 Result ConversionSession::convert(const std::filesystem::path& output,const Options& o) {
     return convert_frames(output,o,false,{},{});
+}
+BufferResult ConversionSession::convert_bytes(const Options& o,const std::function<bool()>& cancelled) {
+    validate(o);
+    load(cancelled);
+    BufferResult out;
+    out.result=run({},o,nullptr,cancelled,nullptr,nullptr,&out.data);
+    return out;
 }
 
 void ConversionSession::load(const std::function<bool()>& cancelled) {
     auto& cache=*impl_;
     if(cache.format>=0)return;
-    require(std::filesystem::is_regular_file(cache.input),"Input must be a regular file");
-    auto source=read(cache.input,cancelled);
+    if(cancelled&&cancelled())throw std::runtime_error("Image read cancelled");
+    std::vector<uint8_t> source;
+    if(cache.from_memory) {
+        require(!cache.bytes.empty()&&cache.bytes.size()<=512u*1024*1024,"Input must be 1 byte to 512 MiB");
+        source=std::move(cache.bytes);
+    } else {
+        require(std::filesystem::is_regular_file(cache.input),"Input must be a regular file");
+        source=read(cache.input,cancelled);
+    }
     const int format=kind(source);
     const bool sequence_capable_raster=format==6&&
         ((source.size()>=6&&!std::memcmp(source.data(),"GIF",3))||
@@ -419,6 +447,45 @@ Result ConversionSession::convert_animation(const std::filesystem::path& output,
     return result;
 }
 
+BufferResult ConversionSession::convert_animation_bytes(const Options& o,const std::function<bool()>& cancelled) {
+    validate(o);
+    if(o.jpeg_transcoding||o.keep_exif)
+        throw std::invalid_argument("--animated does not support JPEG transcoding or EXIF retention");
+    load(cancelled);
+    const auto& source=impl_->source;
+    require(source.animated,"--animated requires an animated input");
+    const auto options=animation_options(o,source);
+    BufferResult out;
+    auto& result=out.result;
+    auto encoding=animation_encoding(options,source,result);
+    std::unique_ptr<AnimationEncoder> encoder;
+    std::vector<float> stack;
+    double remainder_us=0;
+    read_frames(options,[&](DecodedAnimationFrame&& decoded) {
+        auto frame=AnimationImageRenderer::render_frame(*this,options,encoding,{},cancelled,&decoded);
+        if(!encoder) {
+            result.width=encoding.width=frame.width;
+            result.height=encoding.height=frame.height;
+            encoding.plays=decoded.plays;
+            encoder=std::make_unique<AnimationEncoder>(out.data,encoding,options);
+        }
+        require(frame.width==encoding.width&&frame.height==encoding.height,"Animation canvas changed size");
+        const double minimum_us=encoding.format==AnimationFormat::webp?1000.:1.;
+        const double duration=decoded.duration_seconds>0?decoded.duration_seconds*1e6:encoding.delay_us;
+        const double us=std::max(minimum_us,duration)+remainder_us;
+        require(us<=std::numeric_limits<unsigned>::max(),"Animation frame duration is too long");
+        const auto delay=unsigned(std::round(us));
+        remainder_us=us-delay;
+        if(!frame.rgba8.empty())encoder->add(frame.rgba8,delay);
+        else encoder->add(compose_animation_frame(std::move(frame),encoding,{},options,stack),delay);
+    },cancelled);
+    require(bool(encoder),"Animation contains no image frames");
+    encoder->finish(cancelled);
+    if(cancelled&&cancelled())throw std::runtime_error("Animation conversion cancelled");
+    require(!out.data.empty(),"Encoder produced no output");
+    return out;
+}
+
 Result ConversionSession::convert_frames(const std::filesystem::path& output,const Options& o,bool rename_conflicts,
                                           const std::function<bool()>& cancelled,
                                           const std::function<void(const std::filesystem::path&)>& published) {
@@ -507,15 +574,16 @@ AnimationFrame AnimationImageRenderer::render_frame(ConversionSession& session,c
     return frame;
 }
 Result ConversionSession::run(const std::filesystem::path& output,const Options& requested,AnimationFrame* frame,
-                              const std::function<bool()>& cancelled,const AnimationEncoding* direct_frame,DecodedAnimationFrame* decoded) {
+                              const std::function<bool()>& cancelled,const AnimationEncoding* direct_frame,DecodedAnimationFrame* decoded,
+                              std::vector<uint8_t>* memory_output) {
     auto o=requested;
     auto& cache=*impl_;const auto& input=cache.input;
 
     JxrcThreadBudget thread_budget(o.threads);
-    validate(o);require(frame||!output.empty(),"Empty output path");
+    validate(o);require(frame||memory_output||!output.empty(),"Empty output path");
     std::error_code ec;
-    require(frame||!std::filesystem::equivalent(input,output,ec),"Input and output refer to the same file");
-    if(!frame&&!o.overwrite && std::filesystem::exists(std::filesystem::symlink_status(output))) {
+    require(frame||memory_output||!std::filesystem::equivalent(input,output,ec),"Input and output refer to the same file");
+    if(!frame&&!memory_output&&!o.overwrite && std::filesystem::exists(std::filesystem::symlink_status(output))) {
         Result skipped;skipped.skipped=true;return skipped;
     }
     load(cancelled);
@@ -544,7 +612,13 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     o.srgb_clamp=policy.clamp;
     if(policy.strict && cache.source.scrgb)o.convert_gamut=true;
     std::optional<Staging> stage;
-    if(!frame)stage.emplace(output);
+    std::optional<ScopedMemoryOutput> memory_scope;
+    if(memory_output) {
+        memory_output->clear();
+        memory_scope.emplace(*memory_output);
+    } else if(!frame) {
+        stage.emplace(output);
+    }
     const auto path=stage?stage->file.u8string():std::string{};
     StillEncodeQuality q(static_cast<int>(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,
                          o.quality.avif_depth,o.quality.downsize_gainmap,o.quality.jxl_effort,
@@ -838,6 +912,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         result.width=w;result.height=h;result.gainmap=gain_output;
         result.transfer=hlg_target(o.target)?18:o.target==Target::avif_pq||o.target==Target::jxl_pq||o.target==Target::png_hdr?16:0;
         result.encoding=result.gainmap?"gainmap":result.transfer==18?"hlg":result.transfer==16?"pq":(linear_jxl(o.target)||cache.scrgb)?"linear":"sdr";
+    }
+    if(memory_output) {
+        require(!memory_output->empty(),"Encoder produced no output");
+        return result;
     }
     require(std::filesystem::file_size(stage->file)>0,"Encoder produced no output");stage->publish(output,o.overwrite);return result;
 }

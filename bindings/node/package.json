@@ -1,0 +1,18 @@
+{
+  "name": "jxrconverter",
+  "version": "0.6.5",
+  "description": "HDR image converter (JXR, EXR, RAW, HEIF, AVIF, JXL, Ultra HDR Gain Map) via C ABI + thin Node-API wrapper",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    }
+  },
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

@@ -861,10 +861,7 @@ bool decode_jxr_to_rgba_f16(const char* path, std::vector<uint16_t>& out_rgba, u
 }  // namespace
 
 static bool write_file(const char* path, const void* data, size_t size) {
-    std::ofstream out(std::filesystem::u8path(path), std::ios::binary);
-    if (!out) return false;
-    out.write(static_cast<const char*>(data), static_cast<std::streamsize>(size));
-    return static_cast<bool>(out);
+    return write_output_bytes(path, data, size);
 }
 
 namespace {
@@ -913,7 +910,8 @@ void jpeg_err_exit(j_common_ptr cinfo) {
  */
 int encode_baseline_sdr_jpeg(unsigned w, unsigned h, const uint16_t* rgba, const char* out_path,
                              uhdr_color_gamut_t cg, StillEncodeQuality quality = 1) {
-    if (!rgba || !out_path || w == 0 || h == 0) return -30;
+    auto* mem_out = active_memory_output();
+    if (!rgba || (!out_path && !mem_out) || w == 0 || h == 0) return -30;
     const size_t pixels = static_cast<size_t>(w) * static_cast<size_t>(h);
     std::vector<uint8_t> rgb(pixels * 3);
     if (cg != UHDR_CG_BT_709 && cg != UHDR_CG_DISPLAY_P3 && cg != UHDR_CG_BT_2100) {
@@ -929,9 +927,9 @@ int encode_baseline_sdr_jpeg(unsigned w, unsigned h, const uint16_t* rgba, const
         }
     });
 
-    FILE* fp = open_output_file(out_path);
-    if (!fp) {
-        ALOGE("fopen baseline JPEG failed: %s", out_path);
+    FILE* fp = mem_out ? nullptr : open_output_file(out_path);
+    if (!mem_out && !fp) {
+        ALOGE("fopen baseline JPEG failed: %s", out_path ? out_path : "");
         return -31;
     }
 
@@ -965,15 +963,17 @@ int encode_baseline_sdr_jpeg(unsigned w, unsigned h, const uint16_t* rgba, const
 
     jpeg_compress_struct cinfo{};
     JpegErr jerr{};
+    JpegMemory local_mem{};
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = jpeg_err_exit;
     if (setjmp(jerr.jump)) {
         jpeg_destroy_compress(&cinfo);
-        fclose(fp);
+        if (fp) fclose(fp);
         return -32;
     }
     jpeg_create_compress(&cinfo);
-    jpeg_stdio_dest(&cinfo, fp);
+    if (mem_out) jpeg_mem_dest(&cinfo, &local_mem.data, &local_mem.size);
+    else jpeg_stdio_dest(&cinfo, fp);
     cinfo.image_width = w;
     cinfo.image_height = h;
     cinfo.input_components = 3;
@@ -1006,9 +1006,12 @@ int encode_baseline_sdr_jpeg(unsigned w, unsigned h, const uint16_t* rgba, const
     }
     jpeg_finish_compress(&cinfo);
     jpeg_destroy_compress(&cinfo);
-    fclose(fp);
+    if (fp) fclose(fp);
+    if (mem_out && local_mem.data && local_mem.size) {
+        mem_out->insert(mem_out->end(), local_mem.data, local_mem.data + local_mem.size);
+    }
     ALOGI("Wrote baseline SDR JPEG %ux%u cg=%d p3_icc=%d → %s", w, h, (int)cg,
-          (icc && icc->getData() && icc->getLength() > 0) ? 1 : 0, out_path);
+          (icc && icc->getData() && icc->getLength() > 0) ? 1 : 0, out_path ? out_path : "<memory>");
     return 0;
 }
 
@@ -1318,11 +1321,14 @@ void unpremultiply_u8(uint8_t* rgba, size_t pixels) {
 
 int encode_srgb_jpeg_u8(unsigned w, unsigned h, const uint8_t* rgba, const char* out_path,
                         uhdr_color_gamut_t cg, StillEncodeQuality quality, JpegMemory* memory) {
-    if (!rgba || (!out_path && !memory) || w == 0 || h == 0) return -40;
-    FILE* fp = memory ? nullptr : open_output_file(out_path);
-    if (!memory && !fp) return -41;
+    auto* mem_out = memory ? nullptr : active_memory_output();
+    if (!rgba || (!out_path && !memory && !mem_out) || w == 0 || h == 0) return -40;
+    FILE* fp = (memory || mem_out) ? nullptr : open_output_file(out_path);
+    if (!memory && !mem_out && !fp) return -41;
     jpeg_compress_struct cinfo{};
     JpegErr jerr{};
+    JpegMemory local_mem{};
+    JpegMemory* target_mem = memory ? memory : (mem_out ? &local_mem : nullptr);
     cinfo.err = jpeg_std_error(&jerr.pub);
     jerr.pub.error_exit = jpeg_err_exit;
     if (setjmp(jerr.jump)) {
@@ -1331,7 +1337,7 @@ int encode_srgb_jpeg_u8(unsigned w, unsigned h, const uint8_t* rgba, const char*
         return -42;
     }
     jpeg_create_compress(&cinfo);
-    if (memory) jpeg_mem_dest(&cinfo, &memory->data, &memory->size);
+    if (target_mem) jpeg_mem_dest(&cinfo, &target_mem->data, &target_mem->size);
     else jpeg_stdio_dest(&cinfo, fp);
     cinfo.image_width = w;
     cinfo.image_height = h;
@@ -1368,6 +1374,9 @@ int encode_srgb_jpeg_u8(unsigned w, unsigned h, const uint8_t* rgba, const char*
     jpeg_finish_compress(&cinfo);
     jpeg_destroy_compress(&cinfo);
     if (fp) fclose(fp);
+    if (mem_out && local_mem.data && local_mem.size) {
+        mem_out->insert(mem_out->end(), local_mem.data, local_mem.data + local_mem.size);
+    }
     return 0;
 }
 

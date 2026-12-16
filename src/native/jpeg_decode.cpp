@@ -92,20 +92,27 @@ struct JpegWriter {
     jpeg_error_mgr error{};
     std::jmp_buf jump;
     FILE* file=nullptr;
+    unsigned char* mem_data=nullptr;
+    unsigned long mem_size=0;
     std::vector<uint8_t> row;
-    ~JpegWriter() { jpeg_destroy_compress(&encoder);if(file)std::fclose(file); }
+    ~JpegWriter() { jpeg_destroy_compress(&encoder);if(file)std::fclose(file);std::free(mem_data); }
 };
 void jpeg_write_failure(j_common_ptr info) {
     std::longjmp(static_cast<JpegWriter*>(info->client_data)->jump,1);
 }
 }
 int encode_cmyk_jpeg(unsigned w,unsigned h,const uint8_t* pixels,const StillSourceColor& color,const char* path,StillEncodeQuality quality) {
+    auto* mem_out = active_memory_output();
     auto state=std::make_unique<JpegWriter>();auto& encoder=state->encoder;
     encoder.err=jpeg_std_error(&state->error);state->error.error_exit=jpeg_write_failure;encoder.client_data=state.get();
     if(setjmp(state->jump))return -86;
     jpeg_create_compress(&encoder);
-    state->file=open_output_file(path);if(!state->file)return -83;
-    jpeg_stdio_dest(&encoder,state->file);
+    if(mem_out) {
+        jpeg_mem_dest(&encoder,&state->mem_data,&state->mem_size);
+    } else {
+        state->file=open_output_file(path);if(!state->file)return -83;
+        jpeg_stdio_dest(&encoder,state->file);
+    }
     encoder.image_width=w;encoder.image_height=h;encoder.input_components=4;encoder.in_color_space=JCS_CMYK;
     jpeg_set_defaults(&encoder);jpeg_set_quality(&encoder,quality.jpeg(),TRUE);
     if(color.bits>8)state->row.resize(size_t(w)*4);
@@ -131,6 +138,11 @@ int encode_cmyk_jpeg(unsigned w,unsigned h,const uint8_t* pixels,const StillSour
         jpeg_write_scanlines(&encoder,&row,1);
     }
     jpeg_finish_compress(&encoder);
+    if(mem_out) {
+        if(state->mem_data && state->mem_size)
+            mem_out->insert(mem_out->end(),state->mem_data,state->mem_data+state->mem_size);
+        return 1;
+    }
     const bool wrote=std::ferror(state->file)==0;
     const bool closed=std::fclose(state->file)==0;state->file=nullptr;
     return wrote&&closed?1:-83;

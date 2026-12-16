@@ -15,7 +15,9 @@
 #include <fstream>
 #include <limits>
 #include <numeric>
+#include <ostream>
 #include <stdexcept>
+#include <streambuf>
 
 namespace jxrc {
 namespace {
@@ -503,10 +505,56 @@ void update_gif_frame_controls(const std::filesystem::path& path,bool clear_canv
     check();
 }
 
+struct VectorStreamBuf final : std::streambuf {
+    std::vector<uint8_t>& vec;
+    size_t pos = 0;
+    explicit VectorStreamBuf(std::vector<uint8_t>& v) : vec(v) { vec.clear(); }
+
+    int_type overflow(int_type ch) override {
+        if (traits_type::eq_int_type(ch, traits_type::eof())) return traits_type::not_eof(ch);
+        const uint8_t b = static_cast<uint8_t>(ch);
+        if (pos == vec.size()) {
+            vec.push_back(b);
+        } else {
+            if (pos > vec.size()) vec.resize(pos, 0);
+            vec[pos] = b;
+        }
+        ++pos;
+        return ch;
+    }
+
+    std::streamsize xsputn(const char* s, std::streamsize count) override {
+        if (count <= 0) return 0;
+        const size_t n = static_cast<size_t>(count);
+        if (pos + n > vec.size()) vec.resize(pos + n, 0);
+        std::memcpy(vec.data() + pos, s, n);
+        pos += n;
+        return count;
+    }
+
+    pos_type seekoff(off_type off, std::ios_base::seekdir dir, std::ios_base::openmode which) override {
+        if (!(which & std::ios_base::out)) return pos_type(off_type(-1));
+        off_type base = 0;
+        if (dir == std::ios_base::cur) base = static_cast<off_type>(pos);
+        else if (dir == std::ios_base::end) base = static_cast<off_type>(vec.size());
+        const off_type target = base + off;
+        if (target < 0) return pos_type(off_type(-1));
+        pos = static_cast<size_t>(target);
+        return pos_type(target);
+    }
+
+    pos_type seekpos(pos_type sp, std::ios_base::openmode which) override {
+        return seekoff(off_type(sp), std::ios_base::beg, which);
+    }
+};
+
 struct AnimationEncoder::Impl {
     const AnimationEncoding format;
     const StillEncodeQuality quality;
     std::ofstream file;
+    std::unique_ptr<VectorStreamBuf> mem_buf;
+    std::unique_ptr<std::ostream> mem_stream;
+    std::ostream& out;
     std::unique_ptr<ApngWriter> png;
     std::unique_ptr<WebPAnimEncoder,decltype(&WebPAnimEncoderDelete)> webp{nullptr,WebPAnimEncoderDelete};
     std::unique_ptr<avifEncoder,decltype(&avifEncoderDestroy)> avif{nullptr,avifEncoderDestroy};
@@ -520,13 +568,26 @@ struct AnimationEncoder::Impl {
     Impl(const std::filesystem::path& path, const AnimationEncoding& encoding, const Options& o)
         : format(encoding),quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,
                                    o.quality.downsize_gainmap,o.quality.jxl_effort,o.quality.avif_speed,o.quality.avif_chroma),
-          file(path,std::ios::binary) {
+          file(path,std::ios::binary), out(file) {
         require(bool(file),"Cannot open animation output.");
+        init(o);
+    }
+
+    Impl(std::vector<uint8_t>& output, const AnimationEncoding& encoding, const Options& o)
+        : format(encoding),quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,
+                                   o.quality.downsize_gainmap,o.quality.jxl_effort,o.quality.avif_speed,o.quality.avif_chroma),
+          mem_buf(std::make_unique<VectorStreamBuf>(output)),
+          mem_stream(std::make_unique<std::ostream>(mem_buf.get())),
+          out(*mem_stream) {
+        init(o);
+    }
+
+    void init(const Options& o) {
         require(fits_working_image(format.width,format.height),"Invalid animation dimensions.");
         const unsigned threads=std::clamp(o.threads,1u,4u);
         switch(format.format) {
         case AnimationFormat::png:
-            png=std::make_unique<ApngWriter>(file,format);
+            png=std::make_unique<ApngWriter>(out,format);
             break;
         case AnimationFormat::webp: {
             require(format.width<=WEBP_MAX_DIMENSION&&format.height<=WEBP_MAX_DIMENSION,"WebP animation exceeds the codec dimensions.");
@@ -568,15 +629,15 @@ struct AnimationEncoder::Impl {
             output.opaque=this;
             output.get_buffer=[](void* context,size_t* size)->void* {
                 auto& self=*static_cast<Impl*>(context);
-                *size=self.file?self.jxlBuffer.size():0;
+                *size=self.out?self.jxlBuffer.size():0;
                 return *size?self.jxlBuffer.data():nullptr;
             };
             output.release_buffer=[](void* context,size_t size) {
                 auto& self=*static_cast<Impl*>(context);
-                self.file.write(reinterpret_cast<const char*>(self.jxlBuffer.data()),std::streamsize(size));
+                self.out.write(reinterpret_cast<const char*>(self.jxlBuffer.data()),std::streamsize(size));
             };
             output.seek=[](void* context,uint64_t position) {
-                static_cast<Impl*>(context)->file.seekp(std::streamoff(position));
+                static_cast<Impl*>(context)->out.seekp(std::streamoff(position));
             };
             output.set_finalized_position=[](void*,uint64_t){};
             jxlCheck(JxlEncoderSetOutputProcessor(jxl.get(),output));
@@ -699,23 +760,30 @@ struct AnimationEncoder::Impl {
                 WebPBytes tagged;
                 require(mux&&WebPMuxSetChunk(mux.get(),"ICCP",&icc,0)==WEBP_MUX_OK&&
                         WebPMuxAssemble(mux.get(),&tagged.data)==WEBP_MUX_OK,"Cannot store WebP animation color profile.");
-                write(file,tagged.data.bytes,tagged.data.size);
-            } else write(file,result.data.bytes,result.data.size);
+                write(out,tagged.data.bytes,tagged.data.size);
+            } else write(out,result.data.bytes,result.data.size);
         } else if(avif) {
             AvifBytes result;
             avifCheck(avifEncoderFinish(avif.get(),&result.data));
-            write(file,result.data.data,result.data.size);
+            write(out,result.data.data,result.data.size);
         } else {
             JxlEncoderCloseInput(jxl.get());
             jxlCheck(JxlEncoderFlushInput(jxl.get()));
         }
-        file.close();
-        require(bool(file),"Cannot close animation output.");
+        out.flush();
+        if(!mem_stream) {
+            file.close();
+            require(bool(file),"Cannot close animation output.");
+        } else {
+            require(bool(out),"Cannot finalize animation output.");
+        }
     }
 };
 
 AnimationEncoder::AnimationEncoder(const std::filesystem::path& path, const AnimationEncoding& encoding, const Options& options)
     : impl_(std::make_unique<Impl>(path,encoding,options)) {}
+AnimationEncoder::AnimationEncoder(std::vector<uint8_t>& out, const AnimationEncoding& encoding, const Options& options)
+    : impl_(std::make_unique<Impl>(out,encoding,options)) {}
 AnimationEncoder::~AnimationEncoder()=default;
 void AnimationEncoder::add(const std::vector<float>& frame,unsigned delay_us) {impl_->add(frame,delay_us?delay_us:impl_->format.delay_us);}
 void AnimationEncoder::add(const std::vector<uint8_t>& frame,unsigned delay_us) {impl_->add(frame,delay_us?delay_us:impl_->format.delay_us);}

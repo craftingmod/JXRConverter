@@ -100,9 +100,17 @@ struct Result {
     bool skipped = false; // Existing output with overwrite disabled; no image work performed.
     bool color_fallback = false; // Auto rendered a non-native gamut through the CMS.
 };
+struct BufferResult {
+    Result result;
+    std::vector<uint8_t> data;
+};
 // Throws std::invalid_argument for invalid controls, std::runtime_error for codec/I/O errors.
 // Options are captured per call. Output is staged beside the destination before publication.
 JXRC_API Result convert(const std::filesystem::path& input, const std::filesystem::path& output, const Options& options = {});
+JXRC_API BufferResult convert_bytes(const uint8_t* input, size_t size, const Options& options = {},
+                                    const std::function<bool()>& cancelled = {});
+JXRC_API BufferResult convert_bytes(const std::vector<uint8_t>& input, const Options& options = {},
+                                    const std::function<bool()>& cancelled = {});
 struct AnimationFrame;
 struct AnimationEncoding;
 // A batch-scoped, thread-confined source. Compatible outputs share immutable
@@ -110,13 +118,16 @@ struct AnimationEncoding;
 class JXRC_API ConversionSession {
 public:
     explicit ConversionSession(const std::filesystem::path& input);
+    explicit ConversionSession(std::vector<uint8_t> input_bytes);
     ~ConversionSession();
     ConversionSession(const ConversionSession&) = delete;
     ConversionSession& operator=(const ConversionSession&) = delete;
     Result convert(const std::filesystem::path& output, const Options& options = {});
+    BufferResult convert_bytes(const Options& options = {}, const std::function<bool()>& cancelled = {});
     // Require an animated input and publish a single file with its timing and play count.
     Result convert_animation(const std::filesystem::path& output, const Options& options = {},
                              const std::function<bool()>& cancelled = {});
+    BufferResult convert_animation_bytes(const Options& options = {}, const std::function<bool()>& cancelled = {});
     // Still inputs retain the requested path. Animations publish numbered stills.
     Result convert_frames(const std::filesystem::path& output, const Options& options,
                           bool rename_conflicts, const std::function<bool()>& cancelled,
@@ -124,7 +135,8 @@ public:
 private:
     friend struct AnimationImageRenderer;
     Result run(const std::filesystem::path&, const Options&, AnimationFrame*, const std::function<bool()>&,
-               const AnimationEncoding* direct_frame = nullptr, ::DecodedAnimationFrame* decoded = nullptr);
+               const AnimationEncoding* direct_frame = nullptr, ::DecodedAnimationFrame* decoded = nullptr,
+               std::vector<uint8_t>* memory_output = nullptr);
     void load(const std::function<bool()>& cancelled);
     void read_frames(const Options&, const std::function<void(::DecodedAnimationFrame&&)>&,
                      const std::function<bool()>& cancelled);

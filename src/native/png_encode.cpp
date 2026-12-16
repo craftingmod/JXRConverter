@@ -63,7 +63,8 @@ PngLightLevels png_light_levels(unsigned w,unsigned h,unsigned depth,unsigned ch
 template<class Row>
 int write_png(unsigned w,unsigned h,unsigned depth,unsigned channels,bool gray,
               const StillSourceColor& color,const char* path,StillEncodeQuality quality,Row fill,bool matching_cicp=false,RenderAnalysis* analysis=nullptr) {
-    if(!w||!h||!fits_working_image(w,h)||(depth!=8&&depth!=16)||!path)return -100;
+    auto* mem_out = active_memory_output();
+    if(!w||!h||!fits_working_image(w,h)||(depth!=8&&depth!=16)||(!path&&!mem_out))return -100;
     std::vector<uint8_t> row(size_t(w)*channels*(depth/8));
     const bool hdr=color.transfer==16||color.transfer==18;
     if(hdr&&color.primaries!=1&&color.primaries!=9&&color.primaries!=12)return -105;
@@ -71,13 +72,24 @@ int write_png(unsigned w,unsigned h,unsigned depth,unsigned channels,bool gray,
     const auto light=cached?*cached:hdr?png_light_levels(w,h,depth,channels,gray,color,row,fill):PngLightLevels{};
     if(analysis&&color.transfer==18&&!cached)analysis->record_hlg(depth,light);
     PngWriter writer;
-    writer.file=open_output_file(path);if(!writer.file)return -101;
+    if(!mem_out) {
+        writer.file=open_output_file(path);if(!writer.file)return -101;
+    }
     writer.png=png_create_write_struct(PNG_LIBPNG_VER_STRING,nullptr,nullptr,nullptr);
     if(!writer.png)return -102;
     writer.info=png_create_info_struct(writer.png);if(!writer.info)return -102;
     auto* png=writer.png;auto* info=writer.info;
     if(setjmp(png_jmpbuf(png)))return -103;
-    png_init_io(png,writer.file);
+    if(mem_out) {
+        png_set_write_fn(png, mem_out,
+            [](png_structp p, png_bytep data, png_size_t len) {
+                auto* vec = static_cast<std::vector<uint8_t>*>(png_get_io_ptr(p));
+                vec->insert(vec->end(), data, data + len);
+            },
+            [](png_structp) {});
+    } else {
+        png_init_io(png,writer.file);
+    }
     const bool alpha=channels==2||channels==4;
     const int type=gray?(alpha?PNG_COLOR_TYPE_GRAY_ALPHA:PNG_COLOR_TYPE_GRAY):(alpha?PNG_COLOR_TYPE_RGBA:PNG_COLOR_TYPE_RGB);
     png_set_IHDR(png,info,w,h,depth,type,PNG_INTERLACE_NONE,PNG_COMPRESSION_TYPE_DEFAULT,PNG_FILTER_TYPE_DEFAULT);
@@ -97,6 +109,7 @@ int write_png(unsigned w,unsigned h,unsigned depth,unsigned channels,bool gray,
     png_write_info(png,info);
     for(unsigned y=0;y<h;++y){fill(y,row.data());png_write_row(png,row.data());}
     png_write_end(png,info);
+    if(mem_out) return 0;
     const bool written=std::ferror(writer.file)==0;
     const bool closed=std::fclose(writer.file)==0;writer.file=nullptr;
     return written&&closed?0:-104;

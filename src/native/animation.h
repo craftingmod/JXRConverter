@@ -60,6 +60,7 @@ JXRC_API void update_gif_frame_controls(const std::filesystem::path&, bool clear
 class JXRC_API AnimationEncoder {
 public:
     AnimationEncoder(const std::filesystem::path&, const AnimationEncoding&, const Options&);
+    AnimationEncoder(std::vector<uint8_t>& out, const AnimationEncoding&, const Options&);
     ~AnimationEncoder();
     void add(const std::vector<float>&, unsigned delay_us = 0);
     void add(const std::vector<uint8_t>&, unsigned delay_us = 0);

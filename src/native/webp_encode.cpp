@@ -61,11 +61,7 @@ void write_webp(unsigned w,unsigned h,const uint8_t* rgba,WebPData icc,
     } container;
     check(WebPMuxAssemble(mux.get(),&container)==WEBP_MUX_OK,"Cannot assemble WebP container");
 
-    FILE* file=open_output_file(path);
-    check(file!=nullptr,"Cannot open WebP output");
-    const bool wrote=std::fwrite(container.bytes,1,container.size,file)==container.size;
-    const bool closed=std::fclose(file)==0;
-    check(wrote && closed,"Cannot write WebP output");
+    check(write_output_bytes(path,container.bytes,container.size),"Cannot write WebP output");
 }
 
 void write_webp_srgb(unsigned w,unsigned h,const uint8_t* rgba,uhdr_color_gamut_t gamut,

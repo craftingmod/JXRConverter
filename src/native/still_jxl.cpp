@@ -27,7 +27,8 @@ struct JxlFileCloser {
 }
 
 static int write_jxl_output(JxlEncoder* encoder, const char* path, std::vector<uint8_t>* codestream = nullptr) {
-    std::unique_ptr<FILE, JxlFileCloser> file(path ? open_output_file(path) : nullptr);
+    if (!codestream) codestream = active_memory_output();
+    std::unique_ptr<FILE, JxlFileCloser> file((path && !codestream) ? open_output_file(path) : nullptr);
     if (!file && !codestream) return -65;
     // Stream encoded bytes directly to disk; no second complete compressed file.
     std::array<uint8_t, 65536> output{};
@@ -51,7 +52,7 @@ static int encode_jxl_pixels(unsigned w, unsigned h, const void* rgba, uhdr_colo
                              std::vector<uint8_t>* codestream = nullptr,
                              jxrc::GainMapJxlMode gain_jxl_mode = jxrc::GainMapJxlMode::automatic) {
     const size_t pixels = static_cast<size_t>(w) * h;
-    if (!rgba || (!path && !codestream) || !pixels) return -60;
+    if (!rgba || (!path && !codestream && !active_memory_output()) || !pixels) return -60;
     const unsigned input_channels = source ? source->channels : 4;
     const bool cmyk = source && source->cmyk;
     const bool alpha = !cmyk && !quality.remove_alpha && (input_channels == 2 || input_channels == 4);

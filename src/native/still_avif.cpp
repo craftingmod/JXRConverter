@@ -87,11 +87,7 @@ int write_avif(avifImage* image, const char* path, StillEncodeQuality quality,co
         
         return -72;
     }
-    FILE* file = open_output_file(path);
-    if (!file) return -73;
-    const bool written = fwrite(output.data.data, 1, output.data.size, file) == output.data.size;
-    const bool closed = fclose(file) == 0;
-    return written && closed ? 0 : -74;
+    return write_output_bytes(path, output.data.data, output.data.size) ? 0 : -74;
 }
 
 avifRGBImage rgb_view(const avifImage* image, uint8_t* pixels, unsigned depth, unsigned bytes_per_channel) {
