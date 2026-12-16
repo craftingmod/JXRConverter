@@ -39,6 +39,17 @@ const animWebp = await yuuka(gifBuffer)
 yuuka.concurrency(2);
 ```
 
+## Low-level Core API (`yuuka/core`)
+
+For direct 1:1 `libjxrc` C ABI access (`inspect`, `preview`, `convert`, `ConversionSession`), import from `yuuka/core`:
+
+```js
+import { inspect, convert, ConversionSession } from 'yuuka/core';
+
+const info = await inspect(inputBuffer);
+const result = await convert(inputBuffer, { mode: 'process', target: 'avif-gainmap', preset: 'high' });
+```
+
 ## Running Tests
 
 ```sh

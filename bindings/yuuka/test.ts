@@ -3,6 +3,13 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import yuuka, { JxrcError } from './dist/index.js';
+import {
+  ConversionSession,
+  convert as coreConvert,
+  inspect as coreInspect,
+  preview as corePreview,
+  type ConvertOptions,
+} from './dist/core.js';
 
 function makeTestBmp(w: number, h: number): Buffer {
   const rowStride = ((w * 3 + 3) >> 2) << 2;
@@ -144,6 +151,41 @@ ac.abort();
 await assert.rejects(
   () => yuuka(bmp).process().png().toBuffer({ signal: ac.signal }),
   (err: unknown) => err instanceof JxrcError && err.code === 'JXRC_ERR_CANCELLED' && err.name === 'AbortError'
+);
+
+// 8. Low-level core API (yuuka/core)
+const coreInfo = await coreInspect(bmp);
+assert.equal(coreInfo.width, 16);
+assert.equal(coreInfo.height, 16);
+
+const corePrev = await corePreview(bmp, { maxEdge: 8 });
+assert.equal(corePrev.width, 8);
+assert.equal(corePrev.rgba.length, 8 * 8 * 4);
+
+const corePng = await coreConvert(bmp, { mode: 'process', target: 'png', preset: 'high' });
+assert.equal(corePng.data.subarray(0, 4).toString('hex'), '89504e47');
+
+const session = await ConversionSession.create(bmp);
+try {
+  const s1 = await session.convert({ mode: 'process', target: 'png' });
+  const s2 = await session.convert({ mode: 'process', target: 'webp' });
+  assert.ok(s1.data.length > 0 && s2.data.length > 0);
+} finally {
+  session.close();
+}
+
+const animSession = await ConversionSession.create(gif);
+try {
+  const animWebp = await animSession.convertAnimation({ target: 'webp' });
+  assert.equal(animWebp.data.subarray(0, 4).toString('ascii'), 'RIFF');
+  assert.equal(animWebp.encoding, 'Animated WebP');
+} finally {
+  animSession.close();
+}
+
+await assert.rejects(
+  () => coreConvert(bmp, { unknownOption: true } as unknown as ConvertOptions),
+  (err: unknown) => err instanceof JxrcError && err.code === 'JXRC_ERR_INVALID_ARG'
 );
 
 console.log(`All yuuka tests passed on ${runtime}!`);

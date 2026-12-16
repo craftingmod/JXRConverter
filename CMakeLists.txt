@@ -150,9 +150,9 @@ if(JXRC_BUILD_NAPI)
     if(NOT JXRC_NODE_INCLUDE_DIR OR NOT EXISTS "${JXRC_NODE_INCLUDE_DIR}/node_api.h")
         message(FATAL_ERROR "JXRC_BUILD_NAPI=ON requires node_api.h. Set JXRC_NODE_INCLUDE_DIR.")
     endif()
-    set(_jxrc_napi_sources bindings/node/jxrc_napi.c)
+    set(_jxrc_napi_sources bindings/yuuka/native/jxrc_napi.c)
     if(MSVC)
-        list(APPEND _jxrc_napi_sources bindings/node/win_delay_load_hook.c)
+        list(APPEND _jxrc_napi_sources bindings/yuuka/native/win_delay_load_hook.c)
     endif()
     add_library(jxrc_napi MODULE ${_jxrc_napi_sources})
     set_target_properties(jxrc_napi PROPERTIES PREFIX "" SUFFIX ".node" C_STANDARD 11)
@@ -166,8 +166,8 @@ if(JXRC_BUILD_NAPI)
         endif()
         set(_jxrc_node_lib "${CMAKE_CURRENT_BINARY_DIR}/node_api.lib")
         add_custom_command(OUTPUT "${_jxrc_node_lib}"
-            COMMAND "${JXRC_MSVC_LIB}" /nologo "/DEF:${PROJECT_SOURCE_DIR}/bindings/node/node_api.def" "/OUT:${_jxrc_node_lib}" /MACHINE:X64
-            DEPENDS "${PROJECT_SOURCE_DIR}/bindings/node/node_api.def"
+            COMMAND "${JXRC_MSVC_LIB}" /nologo "/DEF:${PROJECT_SOURCE_DIR}/bindings/yuuka/native/node_api.def" "/OUT:${_jxrc_node_lib}" /MACHINE:X64
+            DEPENDS "${PROJECT_SOURCE_DIR}/bindings/yuuka/native/node_api.def"
             COMMENT "Generating node_api.lib import library")
         add_custom_target(jxrc_node_api_lib DEPENDS "${_jxrc_node_lib}")
         add_dependencies(jxrc_napi jxrc_node_api_lib)
