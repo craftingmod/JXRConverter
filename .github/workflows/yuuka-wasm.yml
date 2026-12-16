@@ -8,17 +8,46 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7.0.1
+      - name: Restore emsdk
+        id: emsdk
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/emsdk
+          key: emsdk-${{ runner.os }}-${{ runner.arch }}-7.0.5
+      - name: Restore pinned FetchContent sources
+        id: sources
+        uses: actions/cache@v6.1.0
+        with:
+          path: |
+            build-wasm64/_deps/*-src
+            !build-wasm64/_deps/*-src/**/.git
+          key: wasm-sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/Exif.cmake') }}
+      - name: Set compiler cache location
+        shell: bash
+        run: |
+          echo "SCCACHE_DIR=${{ runner.temp }}/sccache" >> "$GITHUB_ENV"
+          echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+          echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
+      - uses: mozilla-actions/sccache-action@v0.0.11
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: wasm-codecs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/Exif.cmake', '.github/workflows/yuuka-wasm.yml') }}
+          restore-keys: wasm-codecs-${{ runner.os }}-${{ runner.arch }}-
       - name: Build and test Memory64 engine
         shell: bash
         run: |
           sudo apt-get update
           sudo apt-get install -y ninja-build
           sdk="$RUNNER_TEMP/emsdk"
-          git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git "$sdk"
-          "$sdk/emsdk" install 7.0.5
+          if [[ "${{ steps.emsdk.outputs.cache-hit }}" != "true" ]]; then
+            git clone --depth 1 --branch 7.0.5 https://github.com/emscripten-core/emsdk.git "$sdk"
+            "$sdk/emsdk" install 7.0.5
+          fi
           "$sdk/emsdk" activate 7.0.5
           source "$sdk/emsdk_env.sh"
-          cmake --preset wasm64
+          cmake --preset wasm64 \
+            -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.sources.outputs.cache-hit == 'true' && 'ON' || 'OFF' }}
           cmake --build --preset wasm64 --parallel 3
           ctest --test-dir build-wasm64 --output-on-failure
           cmake --install build-wasm64 --prefix dist/wasm64 --component Runtime
