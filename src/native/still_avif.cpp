@@ -77,7 +77,7 @@ int write_avif(avifImage* image, const char* path, StillEncodeQuality quality,co
     encoder->codecChoice = AVIF_CODEC_CHOICE_AOM;
     encoder->quality = quality.avif();
     encoder->qualityAlpha = AVIF_QUALITY_LOSSLESS;
-    encoder->qualityGainMap = encoder->quality;
+    encoder->qualityGainMap = quality.avif_gain_map_quality();
     encoder->speed = quality.avif_speed;
     encoder->maxThreads = static_cast<int>(std::min(4u, hdr_pixel_jobs(static_cast<size_t>(image->width) * image->height)));
     encoder->autoTiling = AVIF_TRUE;
@@ -237,10 +237,13 @@ int encode_avif_f16(unsigned w, unsigned h, uint16_t* rgba, uhdr_color_gamut_t g
         // Compute metadata from the full images; libavif then box-filters the
         // map to the requested size using its bundled scaling implementation.
         const unsigned scale = quality.avif_gain_map_scale();
+        const unsigned map_depth = quality.avif_gain_map_depth();
+        const avifPixelFormat map_fmt = quality.gain_map_rgb() ? AVIF_PIXEL_FORMAT_YUV444 : AVIF_PIXEL_FORMAT_YUV400;
+        const bool map_lossless = quality.avif_gain_map_quality() == 100;
         image->gainMap->image = avifImageCreate((w + scale - 1) / scale, (h + scale - 1) / scale,
-                                               depth, AVIF_PIXEL_FORMAT_YUV444);
+                                               map_depth, map_fmt);
         if (!image->gainMap->image) return -71;
-        image->gainMap->image->matrixCoefficients = quality.avif_lossless() ?
+        image->gainMap->image->matrixCoefficients = (map_lossless && map_fmt != AVIF_PIXEL_FORMAT_YUV400) ?
             AVIF_MATRIX_COEFFICIENTS_IDENTITY : AVIF_MATRIX_COEFFICIENTS_BT709;
         image->gainMap->image->yuvRange = AVIF_RANGE_FULL;
         // libavif clamps the LINEAR transfer to [0,1]. Pass 16-bit PQ instead,
@@ -331,10 +334,13 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
     if(gain_map) {
         image->gainMap=avifGainMapCreate();if(!image->gainMap)return -71;
         const unsigned scale=quality.avif_gain_map_scale();
+        const unsigned map_depth=quality.avif_gain_map_depth();
+        const avifPixelFormat map_fmt=quality.gain_map_rgb()?AVIF_PIXEL_FORMAT_YUV444:AVIF_PIXEL_FORMAT_YUV400;
+        const bool map_lossless=quality.avif_gain_map_quality()==100;
         auto* map=image->gainMap;
-        map->image=avifImageCreate((w+scale-1)/scale,(h+scale-1)/scale,depth,AVIF_PIXEL_FORMAT_YUV444);
+        map->image=avifImageCreate((w+scale-1)/scale,(h+scale-1)/scale,map_depth,map_fmt);
         if(!map->image)return -71;
-        map->image->matrixCoefficients=quality.avif_lossless()?AVIF_MATRIX_COEFFICIENTS_IDENTITY:AVIF_MATRIX_COEFFICIENTS_BT709;
+        map->image->matrixCoefficients=(map_lossless&&map_fmt!=AVIF_PIXEL_FORMAT_YUV400)?AVIF_MATRIX_COEFFICIENTS_IDENTITY:AVIF_MATRIX_COEFFICIENTS_BT709;
         map->image->yuvRange=AVIF_RANGE_FULL;
         auto hdr_rgb=rgb_view(image.get(),reinterpret_cast<uint8_t*>(hdr_codes.data()),16,2);
         avifDiagnostics diagnostics{};

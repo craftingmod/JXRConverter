@@ -54,6 +54,7 @@ struct StillEncodeQuality {
     int custom_jxl_effort;
     int avif_speed;
     jxrc::AvifChroma avif_chroma;
+    jxrc::GainMapOptions gain_map;
 
     StillEncodeQuality(int p = 1, float distance = .5f, int quality = 90, int avif_depth = 10,
                        bool downsize_gain_map = false, int effort = 0, int speed = 6,
@@ -89,10 +90,41 @@ struct StillEncodeQuality {
     unsigned jpeg_gain_map_scale() const { return gain_map_scale(); }
     unsigned avif_gain_map_scale() const { return gain_map_scale(); }
     unsigned jxl_gain_map_scale() const { return gain_map_scale(); }
-
-private:
     unsigned gain_map_scale() const {
-        return preset == 4 ? (custom_downsize_gain_map ? 2 : 1) : (preset == 2 || preset == 3) ? 2 : 1;
+        if (gain_map.scale > 0) return gain_map.scale;
+        if (preset == 4) return custom_downsize_gain_map ? 2u : 1u;
+        constexpr unsigned scales[] = {1u, 2u, 2u, 4u};
+        return scales[preset];
+    }
+    bool gain_map_rgb() const { return gain_map.channels != jxrc::GainMapChannels::mono; }
+    unsigned jxl_gain_map_depth() const {
+        if (gain_map.depth > 0) return unsigned(gain_map.depth);
+        if (preset == 0) return 12u;
+        if (preset == 4) return (jxl_distance() == 0.f && gain_map.distance <= 0.f && gain_map.quality == 0) ? 12u : 8u;
+        return 8u;
+    }
+    unsigned avif_gain_map_depth() const {
+        if (gain_map.depth > 0) return unsigned(gain_map.depth);
+        if (preset == 0) return avif_depth();
+        if (preset == 4) return avif_gain_map_quality() == 100 ? avif_depth() : 8u;
+        return 8u;
+    }
+    int jpeg_gain_map_quality() const {
+        if (gain_map.quality > 0) return gain_map.quality;
+        if (preset == 4) return jpeg();
+        constexpr int values[] = {95, 90, 85, 80};
+        return values[preset];
+    }
+    int avif_gain_map_quality() const {
+        if (gain_map.quality > 0) return gain_map.quality;
+        if (preset == 4) return avif();
+        constexpr int values[] = {100, 85, 75, 60};
+        return values[preset];
+    }
+    float jxl_gain_map_preset_distance() const {
+        if (preset == 4) return jxl_distance();
+        constexpr float values[] = {0.f, 1.0f, 2.0f, 3.0f};
+        return values[preset];
     }
 };
 

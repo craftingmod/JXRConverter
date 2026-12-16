@@ -25,6 +25,9 @@ Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, av
   --png-depth 8|16              PNG depth (independent of codec quality presets)
   --no-auto-bit-depth           Use the selected PNG depth rather than source depth
   --downsize-gainmap            Halve gain-map size (selects custom preset)
+  --gain-map "k=v,..."          Gain-map options (scale=1..128, distance=0..15,
+                                quality=1..100, depth=8|10|12, channels=auto|rgb|mono,
+                                jxl-mode=auto|modular|xyb|non-xyb)
   --jpeg-transcoding           Lossless JPEG coefficients to SDR JXL (no pixel edits)
   --threads 0..65535            Per-conversion CPU budget; 0 = automatic
   --keep-exif                   Keep source EXIF where supported
@@ -81,6 +84,56 @@ int integer(const std::string& s) {
 template<class T> T choice(const std::string& s,const std::map<std::string,T>& values) {
     auto it=values.find(s);if(it==values.end())throw std::invalid_argument("Unknown selection: "+s);return it->second;
 }
+void parse_gain_map(const std::string& spec, jxrc::GainMapOptions& gm) {
+    if(spec.empty())throw std::invalid_argument("--gain-map cannot be empty");
+    bool seen_scale=false,seen_distance=false,seen_quality=false,seen_depth=false,seen_channels=false,seen_jxl_mode=false;
+    size_t start=0;
+    while(start<=spec.size()) {
+        const size_t comma=spec.find(',',start);
+        const std::string item=comma==std::string::npos?spec.substr(start):spec.substr(start,comma-start);
+        if(item.empty())throw std::invalid_argument("Empty entry in --gain-map");
+        const size_t eq=item.find('=');
+        if(eq==std::string::npos||eq==0||eq+1>=item.size())
+            throw std::invalid_argument("Invalid --gain-map entry (expected key=value): "+item);
+        const std::string key=item.substr(0,eq);
+        const std::string val=item.substr(eq+1);
+        auto dup=[&](bool& seen) {
+            if(seen)throw std::invalid_argument("Duplicate --gain-map key: "+key);
+            seen=true;
+        };
+        if(key=="scale") {
+            dup(seen_scale);
+            const int v=integer(val);
+            if(v<1||v>128)throw std::invalid_argument("Gain-map scale must be between 1 and 128");
+            gm.scale=static_cast<unsigned>(v);
+        } else if(key=="distance") {
+            dup(seen_distance);
+            const float v=number(val);
+            if(v<0.f||v>15.f)throw std::invalid_argument("Gain-map distance must be between 0 and 15");
+            gm.distance=v;
+        } else if(key=="quality") {
+            dup(seen_quality);
+            const int v=integer(val);
+            if(v<1||v>100)throw std::invalid_argument("Gain-map quality must be between 1 and 100");
+            gm.quality=v;
+        } else if(key=="depth") {
+            dup(seen_depth);
+            const int v=integer(val);
+            if(v!=8&&v!=10&&v!=12)throw std::invalid_argument("Gain-map depth must be 8, 10, or 12");
+            gm.depth=v;
+        } else if(key=="channels") {
+            dup(seen_channels);
+            gm.channels=choice<jxrc::GainMapChannels>(val,{{"auto",jxrc::GainMapChannels::automatic},{"rgb",jxrc::GainMapChannels::rgb},{"mono",jxrc::GainMapChannels::mono}});
+        } else if(key=="jxl-mode") {
+            dup(seen_jxl_mode);
+            gm.jxl_mode=choice<jxrc::GainMapJxlMode>(val,{{"auto",jxrc::GainMapJxlMode::automatic},{"modular",jxrc::GainMapJxlMode::modular},{"xyb",jxrc::GainMapJxlMode::xyb_vardct},{"non-xyb",jxrc::GainMapJxlMode::non_xyb_vardct}});
+        } else {
+            throw std::invalid_argument("Unknown --gain-map key: "+key);
+        }
+        if(comma==std::string::npos)break;
+        start=comma+1;
+    }
+}
 int run(const std::vector<std::string>& argv) {
     const auto argc=argv.size();
     if(argc==2&&argv[1]=="--help"){help();return 0;}
@@ -111,6 +164,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--png-depth")o.quality.png_depth=integer(value());
         else if(arg=="--no-auto-bit-depth")o.quality.auto_bit_depth=false;
         else if(arg=="--downsize-gainmap"){o.quality.downsize_gainmap=true;custom=true;}
+        else if(arg=="--gain-map"){parse_gain_map(value(),o.gain_map);}
         else if(arg=="--jpeg-transcoding")o.jpeg_transcoding=true;
         else if(arg=="--threads"){int n=integer(value());if(n<0)throw std::invalid_argument("threads must be nonnegative");o.threads=unsigned(n);}
         else if(arg=="--transparency-background")o.transparency_background=choice<jxrc::TransparencyBackground>(value(),{{"black",jxrc::TransparencyBackground::black},{"white",jxrc::TransparencyBackground::white},{"white-remove-alpha",jxrc::TransparencyBackground::white_remove_alpha},{"black-remove-alpha",jxrc::TransparencyBackground::black_remove_alpha}});

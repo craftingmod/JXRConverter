@@ -369,7 +369,7 @@ int write_avif_source(avifImage* image,const char* path,StillEncodeQuality quali
     std::unique_ptr<avifEncoder,decltype(&avifEncoderDestroy)> encoder(avifEncoderCreate(),avifEncoderDestroy);
     if(!encoder)return -81;
     encoder->codecChoice=AVIF_CODEC_CHOICE_AOM;encoder->quality=quality.avif();
-    encoder->qualityAlpha=AVIF_QUALITY_LOSSLESS;encoder->qualityGainMap=quality.avif();
+    encoder->qualityAlpha=AVIF_QUALITY_LOSSLESS;encoder->qualityGainMap=quality.avif_gain_map_quality();
     encoder->speed=quality.avif_speed;encoder->maxThreads=std::min(4u,hdr_pixel_jobs(size_t(image->width)*image->height));encoder->autoTiling=AVIF_TRUE;
     avifRWData bytes=AVIF_DATA_EMPTY;
     const auto rc=avifEncoderWrite(encoder.get(),image,&bytes);
@@ -565,7 +565,7 @@ int write_gainmap_jpeg(avifImage* image,const char* path,StillEncodeQuality qual
     std::vector<uint8_t> base,map;
     if(!jpeg_compress(image,quality.jpeg(),true,base))return -86;
     if(!insert_jpeg_exif(base,quality))return -87;
-    if(!original_map && !jpeg_compress(image->gainMap->image,quality.jpeg(),false,map,image))return -86;
+    if(!original_map && !jpeg_compress(image->gainMap->image,quality.jpeg_gain_map_quality(),false,map,image))return -86;
     Uhdr enc(uhdr_create_encoder(),uhdr_release_encoder);if(!enc)return -87;
     uhdr_compressed_image_t b{base.data(),base.size(),base.size(),gamut(image->colorPrimaries),UHDR_CT_SRGB,UHDR_CR_FULL_RANGE};
     uhdr_compressed_image_t g{original_map?const_cast<uint8_t*>(original_map):map.data(),original_map?original_map_size:map.size(),original_map?original_map_size:map.size(),gamut(image->gainMap->altColorPrimaries),UHDR_CT_LINEAR,UHDR_CR_FULL_RANGE};

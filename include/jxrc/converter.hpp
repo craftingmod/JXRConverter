@@ -21,6 +21,20 @@ enum class SdrColorMapping { max_rgb, luminance, per_channel, ictcp };
 enum class SdrToneMapper { reinhard, extended_reinhard, logarithmic, skiv, skiv_custom, skiv_manual, mpcvr };
 enum class Preset { lossless, high, medium, low, custom };
 enum class AvifChroma : uint8_t { automatic, yuv444, yuv420, yuv422 };
+enum class GainMapChannels : uint8_t { automatic, rgb, mono };
+enum class GainMapJxlMode : uint8_t { automatic, modular, xyb_vardct, non_xyb_vardct };
+struct GainMapOptions {
+    unsigned scale = 0;       // 0 = preset default; 1..128 explicit
+    float distance = -1.f;    // <0 = unset; >=0 = JXL only (0..15)
+    int quality = 0;          // 0 = unset; 1..100 (JPEG/AVIF direct; JXL via JxlEncoderDistanceFromQuality)
+    int depth = 0;            // 0 = preset default; 8|10|12 (JPEG only allows 8)
+    GainMapChannels channels = GainMapChannels::automatic;
+    GainMapJxlMode jxl_mode = GainMapJxlMode::automatic;
+    bool explicitly_set() const {
+        return scale != 0 || distance >= 0.f || quality != 0 || depth != 0 ||
+               channels != GainMapChannels::automatic || jxl_mode != GainMapJxlMode::automatic;
+    }
+};
 struct Quality {
     Preset preset = Preset::high;
     float jxl_distance = 0.5f;
@@ -76,6 +90,7 @@ struct Options {
     // Gain-map inputs only: transfer source, repair source, or reconstruct F32.
     // Ordinary SDR/HDR sources keep their normal conversion behavior.
     GainMapReconstruction gain_map_reconstruction = GainMapReconstruction::automatic;
+    GainMapOptions gain_map;
 };
 struct Result {
     unsigned width = 0, height = 0;

@@ -1108,13 +1108,13 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
         uhdr_release_encoder(enc);
         return -6;
     }
-    err = uhdr_enc_set_quality(enc, export_jpeg_quality(quality), UHDR_GAIN_MAP_IMG);
+    err = uhdr_enc_set_quality(enc, quality.jpeg_gain_map_quality(), UHDR_GAIN_MAP_IMG);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_quality gainmap: %s", err.has_detail ? err.detail : "error");
         uhdr_release_encoder(enc);
         return -6;
     }
-    err = uhdr_enc_set_using_multi_channel_gainmap(enc, 1);
+    err = uhdr_enc_set_using_multi_channel_gainmap(enc, quality.gain_map_rgb() ? 1 : 0);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_using_multi_channel_gainmap: %s",
               err.has_detail ? err.detail : "error");

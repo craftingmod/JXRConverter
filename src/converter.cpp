@@ -153,6 +153,31 @@ void validate(const Options& o) {
     }
     if(o.quality.avif_depth!=8&&o.quality.avif_depth!=10&&o.quality.avif_depth!=12)throw std::invalid_argument("AVIF depth must be 8, 10 or 12");
     if(o.quality.png_depth!=8&&o.quality.png_depth!=16)throw std::invalid_argument("PNG depth must be 8 or 16");
+    if(o.gain_map.scale!=0)range(o.gain_map.scale,1,128,"Gain map scale");
+    if(o.gain_map.distance!=-1.f)range(o.gain_map.distance,0,15,"Gain map distance");
+    if(o.gain_map.quality!=0)range(o.gain_map.quality,1,100,"Gain map quality");
+    if(o.gain_map.depth!=0&&o.gain_map.depth!=8&&o.gain_map.depth!=10&&o.gain_map.depth!=12)
+        throw std::invalid_argument("Gain map depth must be 8, 10 or 12");
+    range(static_cast<int>(o.gain_map.channels),0,static_cast<int>(GainMapChannels::mono),"Gain map channels");
+    range(static_cast<int>(o.gain_map.jxl_mode),0,static_cast<int>(GainMapJxlMode::non_xyb_vardct),"Gain map jxl-mode");
+    if(o.gain_map.distance>=0.f&&o.gain_map.quality!=0)
+        throw std::invalid_argument("Gain map distance and quality cannot both be set");
+    if(o.gain_map.explicitly_set()) {
+        if(!gain_target(o.target))
+            throw std::invalid_argument("--gain-map requires a gain-map target (jpeg-gainmap, avif-gainmap, jxl-gainmap)");
+        if(o.mode==Mode::preserve)
+            throw std::invalid_argument("--gain-map cannot be used with --mode preserve; use --mode process");
+        if(o.gain_map.distance>=0.f&&o.target!=Target::jxl_gainmap)
+            throw std::invalid_argument("Gain map distance is only supported for jxl-gainmap");
+        if(o.gain_map.jxl_mode!=GainMapJxlMode::automatic&&o.target!=Target::jxl_gainmap)
+            throw std::invalid_argument("Gain map jxl-mode is only supported for jxl-gainmap");
+        if(o.gain_map.depth!=0&&o.gain_map.depth!=8&&o.target==Target::jpeg_gainmap)
+            throw std::invalid_argument("JPEG gain map only supports 8-bit depth");
+        if(o.quality.downsize_gainmap&&o.gain_map.scale!=0)
+            throw std::invalid_argument("--downsize-gainmap conflicts with --gain-map scale");
+    }
+    if(o.mode==Mode::preserve&&o.quality.downsize_gainmap)
+        throw std::invalid_argument("--downsize-gainmap cannot be used with --mode preserve; use --mode process");
     range(o.threads,0,65535,"threads");
     range(o.exposure,-3,3,"exposure");range(o.max_edge,0,65535,"max edge");
     range(static_cast<int>(o.sdr_tone_mapper),0,static_cast<int>(SdrToneMapper::mpcvr),"SDR tone mapper");range(static_cast<int>(o.sdr_color_mapping),0,static_cast<int>(SdrColorMapping::ictcp),"SDR color mapping");
@@ -524,11 +549,17 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     StillEncodeQuality q(static_cast<int>(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,
                          o.quality.avif_depth,o.quality.downsize_gainmap,o.quality.jxl_effort,
                          o.quality.avif_speed,o.quality.avif_chroma);
+    q.gain_map=o.gain_map;
     q.transparency_background_white=white_background(o);q.remove_alpha=remove_alpha(o);
     q.png_bits=o.quality.png_depth;q.png_auto_bits=o.quality.auto_bit_depth;
     const bool gainmap=!decoded&&cache.source.gainmap;
     // A changed base cannot reuse the original gain map. Reconstruct both
     // renditions for an explicit gain-map target unless the user opted out.
+    if(gainmap && gain_target(o.target) && o.mode==Mode::process && o.gain_map.explicitly_set()) {
+        require(o.gain_map_reconstruction!=GainMapReconstruction::off,
+            "Cannot modify gain map when gain-map reconstruction is off");
+        o.gain_map_reconstruction=GainMapReconstruction::full_image;
+    }
     if(gainmap && gain_target(o.target) && o.mode==Mode::process &&
        o.gain_map_reconstruction==GainMapReconstruction::automatic &&
        (policy.force_render || o.max_edge || o.sdr_tone_map))

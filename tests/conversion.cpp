@@ -10,6 +10,8 @@
 #include <exiv2/exiv2.hpp>
 namespace ultrahdr { unsigned int GetCPUCoreCount(); }
 void gain_map_f32_tests(const std::filesystem::path&);
+void gain_map_policy_tests(const std::filesystem::path&);
+void gain_map_benchmark(const std::filesystem::path&);
 void hdr_input_tests(const std::filesystem::path&);
 #include <jxl/decode.h>
 #include <jxl/decode_cxx.h>
@@ -2294,6 +2296,8 @@ int main(int argc,char** argv) try {
     if(argc==2 && std::string(argv[1])=="--jpeg-inputs") {jpeg_inputs(dir);return 0;}
     if(argc==2 && std::string(argv[1])=="--hdr-inputs") {hdr_input_tests(dir);return 0;}
     if(argc==2 && std::string(argv[1])=="--gainmap-f32") {gain_map_f32_tests(dir);non_gain_full_routes(dir);std::cout<<"Gain-map F32 tests passed\n";return 0;}
+    if(argc==2 && std::string(argv[1])=="--gainmap-policy") {gain_map_policy_tests(dir);std::cout<<"Gain-map policy tests passed\n";return 0;}
+    if(argc==2 && std::string(argv[1])=="--gainmap-bench") {gain_map_benchmark(dir);return 0;}
     if(argc==2 && std::string(argv[1])=="--color-metadata") {output_color_metadata(dir);shared_output_analysis(dir);std::cout<<"Output color metadata tests passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="--exif") {exif_retention(dir);std::cout<<"EXIF retention tests passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="--webp") {webp_outputs(dir);return 0;}
