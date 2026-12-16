@@ -5,11 +5,17 @@ import { parseArgs } from "node:util"
 
 type WasmConverter = {
   readonly version: string
-  convert(input: Uint8Array, options?: Record<string, unknown>): {
+  convert(
+    input: Uint8Array,
+    options?: Record<string, unknown>,
+  ): {
     data: Uint8Array
     info: Record<string, unknown>
   }
-  convertAnimation(input: Uint8Array, options?: Record<string, unknown>): {
+  convertAnimation(
+    input: Uint8Array,
+    options?: Record<string, unknown>,
+  ): {
     data: Uint8Array
     info: Record<string, unknown>
   }
@@ -161,7 +167,9 @@ async function main(): Promise<void> {
       ? converter.convertAnimation(input, options)
       : converter.convert(input, options)
     await writeFile(outputPath, result.data)
-    console.log(`${result.info.width}x${result.info.height} ${result.info.encoding} -> ${outputPath}`)
+    console.log(
+      `${result.info.width}x${result.info.height} ${result.info.encoding} -> ${outputPath}`,
+    )
   } finally {
     converter.close()
   }
