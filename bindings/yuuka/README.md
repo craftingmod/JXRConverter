@@ -1,60 +1,64 @@
-# yuuka
+<h1 align="center">
+<img src="../../assets/icons/hayase_yuuka.avif" width="200" alt="hayase_yuuka">
+<br>Yuuka<br>
+</h1>
 
-`sharp`-style fluent HDR image converter for **Node.js** and **Bun**, powered by `JXRConverter` (`libjxrc` C ABI + thin Node-API wrapper).
+<p align="center">
+  <a href="https://github.com/craftingmod/JXRConverter/actions/workflows/release.yml">
+    <img src="https://github.com/craftingmod/JXRConverter/actions/workflows/release.yml/badge.svg" alt="Release">
+  </a>
+  <a href="https://github.com/craftingmod/JXRConverter/releases">
+    <img src="https://img.shields.io/github/v/release/craftingmod/JXRConverter" alt="Latest Release">
+  </a>
+  <a href="#license">
+    <img src="https://img.shields.io/badge/license-MIT%20%2B%20GPLv3-blue" alt="License: MIT + GPLv3">
+  </a>
+</p>
 
-## Install a CI build
+> *Blue Archive* and the character Hayase Yuuka are © NEXON Games Co., Ltd. / NEXON Korea Corp. / Yostar, Inc. This logo is used for non-commercial fan purposes only (not covered by the project's MIT/GPLv3 license) and has no official affiliation.
 
-Download the `yuuka-image` artifact for your platform from the **yuuka bindings**
-workflow and extract the GitHub artifact ZIP. Install the enclosed tarball directly.
-For example, on Windows x64 with version 0.6.5, run
+**A `sharp`-inspired fluent HDR image converter for Node.js and Bun, powered by [JXRConverter](../../README.md).**
 
-```sh
-npm install ./yuuka-image-0.6.5-win32-x64.tgz
-```
+Yuuka (`yuuka-image`) wraps the native `libjxrc` C ABI with a thin Node-API addon and an asynchronous TypeScript/JavaScript API for server-side image conversion.
 
-The tarball includes the Node-API addon and engine for one platform only.
-Use the matching build for Windows x64, macOS arm64 or Linux x64 (glibc).
+## Highlights
 
-## Quick Start
+- **Fluent Pipeline**: Chainable `yuuka(input)` API supporting `Buffer` and file-path inputs/outputs.
+- **HDR & Color Management**: Float32 linear-light processing, ISO 21496-1 / Ultra HDR Gain Map, PQ, HLG, scRGB, Linear HDR, and HDR-to-SDR tone mapping (SKIV & MPCVR).
+- **Reusable Sessions**: Decode once and fan out multiple outputs via `clone()` on a shared `ConversionSession`.
+- **RAW & Animated Images**: Camera RAW HDR rendering and animated WebP, AVIF, and JPEG XL conversion.
+- **Low-level Access**: Direct 1:1 `libjxrc` C ABI bindings via `yuuka-image/core`.
 
-```js
+See the [conversion matrix](../../docs/conversion-matrix.md) for supported input/output formats.
+
+## Installation
+
+Requires **Node.js 18+** or **Bun**.
+
+> **Note:** `yuuka-image` is not yet published to npm, so installation is still manual. Download the platform-specific `.tgz` / `.tar.gz` package from [Releases](https://github.com/craftingmod/JXRConverter/releases) (or extract the `yuuka-image` artifact from CI) and install it directly:
+>
+> ```bash
+> npm install ./yuuka-image-<version>-<platform>.tgz
+> ```
+
+Each package bundles the Node-API addon and native engine for a single platform: **Windows x64**, **macOS arm64**, or **Linux x64 (glibc)**.
+
+## Usage
+
+```typescript
 import yuuka from "yuuka-image"
 
-// 1. Buffer-to-Buffer conversion
-const { data, info } = await yuuka(inputBuffer)
+const output = await yuuka(inputBuffer)
+  .process()
   .resize(2048)
-  .toneMap({ mapper: "skiv-custom", shoulder: 0.5 })
-  .avif({ preset: "high", hdr: "gainmap", speed: 6 })
-  .toBuffer({ resolveWithObject: true })
-
-// 2. Reuse one decoded ConversionSession across multiple outputs via clone()
-const base = yuuka("input.jxr").process()
-const [avifGainmap, sdrJpeg, thumb] = await Promise.all([
-  base.clone().avif({ hdr: "gainmap", preset: "high" }).toBuffer(),
-  base.clone().toneMap().jpeg({ quality: 90 }).toBuffer(),
-  base.clone().preview({ maxEdge: 384 }),
-])
-base.close()
-
-// 3. Direct File-to-File fast path
-await yuuka("camera.dng")
-  .raw({ hdrMode: "boost", targetNits: 1500 })
-  .avif({ hdr: "gainmap" })
-  .toFile("output.avif")
-
-// 4. Animated conversion
-const animWebp = await yuuka(gifBuffer).animated().webp({ preset: "high" }).toBuffer()
-
-// 5. Global concurrency control
-yuuka.concurrency(2)
+  .avif({ preset: "medium", hdr: "gainmap" })
+  .toBuffer()
 ```
 
-## Low-level Core API (`yuuka-image/core`)
+For direct 1:1 `libjxrc` C ABI access (`inspect`, `preview`, `convert`, `ConversionSession`), import from `yuuka-image/core`:
 
-For direct 1:1 `libjxrc` C ABI access (`inspect`, `preview`, `convert`, `ConversionSession`), import from `yuuka-image/core`.
-
-```js
-import { inspect, convert, ConversionSession } from "yuuka-image/core"
+```typescript
+import { inspect, convert } from "yuuka-image/core"
 
 const info = await inspect(inputBuffer)
 const result = await convert(inputBuffer, {
@@ -64,18 +68,33 @@ const result = await convert(inputBuffer, {
 })
 ```
 
-## Running Tests
+For full runnable examples (multi-output `clone()`, camera RAW, animated conversion, and concurrency control), see [yuuka-image-examples](https://github.com/craftingmod/yuuka-image-examples).
 
-```sh
+## Documentation & Links
+
+- [Runnable examples](https://github.com/craftingmod/yuuka-image-examples)
+- [JXRConverter README](../../README.md)
+- [Conversion matrix](../../docs/conversion-matrix.md)
+- [Dependencies](../../docs/dependencies.md)
+- [Download prebuilt packages](https://github.com/craftingmod/JXRConverter/releases)
+
+## Development
+
+Build the TypeScript bundle and run the Node.js or Bun test suite from the repository root:
+
+```bash
+bun run --cwd bindings/yuuka build
 bun run --cwd bindings/yuuka test
 bun run --cwd bindings/yuuka test:bun
 ```
 
-## LICENSE
-Yuuka's original binding and JavaScript/TypeScript code are licensed under the MIT License, following JXRConverter's original licensing model.
+## License
 
-Distributions containing the combined native engine are licensed under GPLv3 due to GPL-licensed components.
+Yuuka's original binding and JavaScript/TypeScript code are licensed under the [MIT License](../../LICENSE), following JXRConverter's original licensing model. Distributions containing the combined native engine are subject to [GPLv3](../../COPYING) due to GPL-licensed components.
 
-JXRConverter and its third-party dependencies retain their respective copyrights and licenses.
+See [NOTICE](../../NOTICE) for third-party copyright and license information.
 
-See [LICENSE](../../LICENSE), [COPYING](../../COPYING), and [NOTICE](../../NOTICE) for details.
+------
+<sub>
+**Disclaimer:** The character artwork/logo ('hayase_yuuka.avif') is from *Blue Archive* and is copyrighted to NEXON Games Co., Ltd., NEXON Korea Corp., and Yostar, Inc. It is used purely out of personal appreciation for non-commercial purposes and is excluded from this project's MIT/GPLv3 licenses. This project is not affiliated with or endorsed by the copyright holders.
+</sub>

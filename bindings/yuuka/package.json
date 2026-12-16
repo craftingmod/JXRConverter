@@ -25,6 +25,41 @@
     "test:bun": "bun run build && bun test.ts"
   },
   "license": "GPL-3.0-or-later",
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE",
+    "COPYING",
+    "NOTICE",
+    "SOURCE-ACCESS.txt"
+  ],
+  "keywords": [
+    "hdr",
+    "image",
+    "jxr",
+    "jxl",
+    "avif",
+    "webp",
+    "png",
+    "jpeg",
+    "gainmap",
+    "ultrahdr",
+    "raw",
+    "sharp",
+    "converter"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/craftingmod/JXRConverter.git",
+    "directory": "bindings/yuuka"
+  },
+  "homepage": "https://github.com/craftingmod/JXRConverter/tree/main/bindings/yuuka#readme",
+  "bugs": {
+    "url": "https://github.com/craftingmod/JXRConverter/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=18.0.0"
   },

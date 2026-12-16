@@ -49,9 +49,9 @@ function sharedLibName(): string {
 }
 
 function platformPackageName(): string | null {
-  if (process.platform === "win32" && process.arch === "x64") return "@yuuka/win32-x64"
-  if (process.platform === "darwin" && process.arch === "arm64") return "@yuuka/darwin-arm64"
-  if (process.platform === "linux" && process.arch === "x64") return "@yuuka/linux-x64-gnu"
+  if (process.platform === "win32" && process.arch === "x64") return "@yuuka-image/win32-x64"
+  if (process.platform === "darwin" && process.arch === "arm64") return "@yuuka-image/darwin-arm64"
+  if (process.platform === "linux" && process.arch === "x64") return "@yuuka-image/linux-x64-gnu"
   return null
 }
 

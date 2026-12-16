@@ -1,0 +1,238 @@
+name: Publish yuuka-image to npm
+
+on:
+  push:
+    tags:
+      - 'yuuka-v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to publish (defaults to bindings/yuuka/package.json)'
+        type: string
+        required: false
+        default: ''
+      dist_tag:
+        description: 'npm dist-tag (e.g. latest, next)'
+        type: string
+        required: false
+        default: 'latest'
+      dry_run:
+        description: 'Run npm publish --dry-run without publishing'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: npm-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      dist_tag: ${{ steps.meta.outputs.dist_tag }}
+      dry_run: ${{ steps.meta.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - id: meta
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_DIST_TAG: ${{ inputs.dist_tag }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "${{ github.event_name }}" == "push" ]]; then
+            version="${GITHUB_REF_NAME#yuuka-v}"
+            if [[ "$version" == *-* ]]; then
+              dist_tag="next"
+            else
+              dist_tag="latest"
+            fi
+            dry_run="false"
+          else
+            if [[ -n "$INPUT_VERSION" ]]; then
+              version="$INPUT_VERSION"
+            else
+              version=$(node -p 'JSON.parse(require("fs").readFileSync("bindings/yuuka/package.json", "utf8")).version')
+            fi
+            dist_tag="${INPUT_DIST_TAG:-latest}"
+            dry_run="${INPUT_DRY_RUN:-true}"
+          fi
+
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semver version: $version"
+            exit 1
+          fi
+
+          echo "Resolved version=$version dist_tag=$dist_tag dry_run=$dry_run"
+          printf 'version=%s\ndist_tag=%s\ndry_run=%s\n' "$version" "$dist_tag" "$dry_run" >> "$GITHUB_OUTPUT"
+
+  build-platform:
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-26.04
+            container_image: debian:bookworm
+            pkg_suffix: linux-x64-gnu
+          - os: windows-2025
+            container_image: ''
+            pkg_suffix: win32-x64
+          - os: macos-26
+            container_image: ''
+            pkg_suffix: darwin-arm64
+    runs-on: ${{ matrix.os }}
+    container:
+      image: ${{ matrix.container_image }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Bookworm build dependencies
+        if: matrix.container_image != ''
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential ca-certificates cmake curl git nasm ninja-build pkg-config python3 unzip zstd
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26'
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: canary
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bindings/yuuka/bun.lock') }}
+      - name: Build TypeScript bindings
+        working-directory: bindings/yuuka
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Locate Node headers
+        run: |
+          headers="$(dirname "$(dirname "$(command -v node)")")/include/node"
+          if [[ ! -f "$headers/node_api.h" ]]; then
+            version=$(node -v)
+            curl -fsSL --retry 3 "https://nodejs.org/dist/$version/node-$version-headers.tar.gz" |
+              tar -xz "node-$version/include/node"
+            headers="$PWD/node-$version/include/node"
+          fi
+          if [[ "$RUNNER_OS" == Windows ]]; then headers=$(cygpath -m "$headers"); fi
+          echo "NODE_HEADERS=$headers" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/native-setup
+        with:
+          target: yuuka
+      - name: Build shared engine and Node-API addon
+        run: cmake --build build --target jxrc jxrc_napi
+      - name: Pack and verify platform npm package
+        run: bash tools/pack_yuuka_platform.sh --version "${{ needs.prepare.outputs.version }}" --verify
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: npm-platform-${{ matrix.pkg_suffix }}
+          path: build/npm/platforms/*.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  build-meta:
+    needs: prepare
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26'
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: canary
+      - uses: actions/cache@v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bindings/yuuka/bun.lock') }}
+      - name: Build TypeScript bindings
+        working-directory: bindings/yuuka
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Pack meta npm package
+        run: bash tools/pack_yuuka_meta.sh --version "${{ needs.prepare.outputs.version }}"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: npm-meta
+          path: build/npm/meta/*.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [prepare, build-platform, build-meta]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26'
+          registry-url: 'https://registry.npmjs.org'
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: npm-platform-*
+          merge-multiple: true
+          path: dist-npm/platforms
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: npm-meta
+          path: dist-npm/meta
+      - name: Publish packages to npm
+        env:
+          DIST_TAG: ${{ needs.prepare.outputs.dist_tag }}
+          DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          shopt -s nullglob
+          platforms=(dist-npm/platforms/*.tgz)
+          metas=(dist-npm/meta/*.tgz)
+
+          if (( ${#platforms[@]} != 3 || ${#metas[@]} != 1 )); then
+            echo "::error::Expected 3 platform tarballs and 1 meta tarball, found ${#platforms[@]} platform(s) and ${#metas[@]} meta(s)."
+            exit 1
+          fi
+
+          summary="| Package | File | Mode | Dist-Tag |\n|---|---|---|---|\n"
+
+          publish_one() {
+            local tgz=$1
+            local base
+            base=$(basename "$tgz")
+            if [[ "$DRY_RUN" == "true" ]]; then
+              echo "::group::Dry-run publish $base"
+              npm publish "$tgz" --access public --tag "$DIST_TAG" --dry-run
+              echo "::endgroup::"
+              summary+="| $base | \`$base\` | dry-run | \`$DIST_TAG\` |\n"
+            else
+              echo "::group::Publish $base"
+              npm publish "$tgz" --provenance --access public --tag "$DIST_TAG"
+              echo "::endgroup::"
+              summary+="| $base | \`$base\` | published | \`$DIST_TAG\` |\n"
+            fi
+          }
+
+          # Publish platform packages first so optionalDependencies resolve before meta is live.
+          for tgz in "${platforms[@]}"; do
+            publish_one "$tgz"
+          done
+          publish_one "${metas[0]}"
+
+          {
+            echo "## npm Publish Summary (\`v$VERSION\`)"
+            echo ""
+            printf '%b' "$summary"
+          } >> "$GITHUB_STEP_SUMMARY"
