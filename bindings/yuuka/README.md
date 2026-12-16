@@ -71,6 +71,51 @@ const result = await convert(inputBuffer, {
 
 For full runnable examples (multi-output `clone()`, camera RAW, animated conversion, and concurrency control), see [yuuka-image-examples](https://github.com/craftingmod/yuuka-image-examples).
 
+### Web (Wasm)
+
+Run the bundled Memory64 Wasm engine in a browser dedicated Module Worker via `yuuka-image/web`:
+
+```typescript
+import { createWebConverter } from "yuuka-image/web"
+
+const jxrc = createWebConverter({ baseUrl: "/jxrc" })
+
+const info = await jxrc.inspect(inputBytes)
+const { data } = await jxrc.convert(inputBytes, {
+  mode: "process",
+  target: "avif-pq",
+  threads: 4,
+})
+```
+
+Use the built-in helpers to serve the Wasm assets (`index.mjs`, `jxrc.mjs`, `jxrc.wasm`, `worker.mjs`) with the required `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers (`coep` defaults to `"credentialless"` and can be set to `"require-corp"`):
+
+**Vite (`vite.config.ts`)**
+
+```typescript
+import { defineConfig } from "vite"
+import { jxrcPlugin } from "yuuka-image/vite"
+
+export default defineConfig({
+  plugins: [jxrcPlugin({ basePath: "/jxrc", coep: "credentialless" })],
+})
+```
+
+**Bun (`Bun.serve`)**
+
+```typescript
+import { createJxrcHandler } from "yuuka-image/bun"
+
+const jxrc = createJxrcHandler({ basePath: "/jxrc", coep: "credentialless" })
+
+Bun.serve({
+  port: 3000,
+  fetch: jxrc.wrapFetch(() => new Response(Bun.file("./dist/index.html"))),
+})
+```
+
+> Browser execution requires Memory64, SIMD128, Wasm exception handling, and `SharedArrayBuffer` (cross-origin isolation). See [docs/wasm.md](../../docs/wasm.md) for details.
+
 ## Documentation & Links
 
 - [Runnable examples](https://github.com/craftingmod/yuuka-image-examples)
