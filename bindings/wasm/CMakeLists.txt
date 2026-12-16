@@ -1,19 +1,24 @@
 add_executable(jxrc_wasm engine.cpp)
 target_link_libraries(jxrc_wasm PRIVATE jxrc)
 set_target_properties(jxrc_wasm PROPERTIES OUTPUT_NAME jxrc SUFFIX ".mjs")
+if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set(jxrc_wasm_max_memory 8GB)
+else()
+    set(jxrc_wasm_max_memory 4GB)
+endif()
 target_link_options(jxrc_wasm PRIVATE
     --no-entry
     -sMODULARIZE=1
     -sENVIRONMENT=web,worker,node
     -sALLOW_MEMORY_GROWTH=1
     -sINITIAL_MEMORY=64MB
-    -sMAXIMUM_MEMORY=8GB
+    -sMAXIMUM_MEMORY=${jxrc_wasm_max_memory}
     -sSTACK_SIZE=4MB
     -sDEFAULT_PTHREAD_STACK_SIZE=2MB
     -sPTHREAD_POOL_SIZE=12
     -sPTHREAD_POOL_SIZE_STRICT=2
     -sEXPORTED_RUNTIME_METHODS=HEAPU8,UTF8ToString,PThread
-    -sEXPORTED_FUNCTIONS=_malloc,_free,_jxrc_c_abi_version,_jxrc_c_version,_jxrc_inspect_bytes,_jxrc_preview_bytes,_jxrc_convert_bytes,_jxrc_free_result,_jxrc_session_create_bytes,_jxrc_session_convert_bytes,_jxrc_session_convert_animation_bytes,_jxrc_session_destroy)
+    -sEXPORTED_FUNCTIONS=_malloc,_free,_jxrc_wasm_pointer_size,_jxrc_c_abi_version,_jxrc_c_version,_jxrc_inspect_bytes,_jxrc_preview_bytes,_jxrc_convert_bytes,_jxrc_free_result,_jxrc_session_create_bytes,_jxrc_session_convert_bytes,_jxrc_session_convert_animation_bytes,_jxrc_session_destroy)
 
 configure_file(index.mjs index.mjs COPYONLY)
 configure_file(index.d.ts index.d.ts COPYONLY)

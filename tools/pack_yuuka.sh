@@ -2,8 +2,8 @@
 set -euo pipefail
 
 root=$PWD
-if [[ ! -f bindings/yuuka/wasm/dist/wasm64/jxrc.wasm ]]; then
-  echo "Install the wasm64 runtime (docs/wasm.md) and rebuild Yuuka Wasm before packaging." >&2
+if [[ ! -f bindings/yuuka/wasm/dist/wasm32/jxrc.wasm ]]; then
+  echo "Install the wasm32 runtime (docs/wasm.md) and rebuild Yuuka Wasm before packaging." >&2
   exit 1
 fi
 platform=$(node -p 'process.platform')

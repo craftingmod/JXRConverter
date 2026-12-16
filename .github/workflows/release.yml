@@ -52,7 +52,7 @@ jobs:
                   if [[ "$workflow" == "yuuka" ]]; then
                     local wasm_id
                     wasm_id=$(jq -r '
-                      [.[].artifacts[] | select(.expired == false and .name == "wasm64-package")]
+                      [.[].artifacts[] | select(.expired == false and (.name == "wasm32-package" or .name == "wasm64-package"))]
                       | first | .id // empty' <<< "$artifacts")
                     if [[ -n "$wasm_id" ]]; then
                       printf 'wasm_found=true\nwasm_artifact=%s\n' "$wasm_id" >> "$GITHUB_OUTPUT"
@@ -147,7 +147,7 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         if: needs.resolve.outputs.wasm_found != 'true'
         with:
-          name: wasm64-package
+          name: wasm32-package
           path: assets
       - name: Checksums
         working-directory: assets

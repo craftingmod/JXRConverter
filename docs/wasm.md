@@ -1,6 +1,6 @@
 # WebAssembly
 
-The `wasm64` preset builds a standalone ES module for the JXRConverter byte API.
+The `wasm64` and `wasm32` presets build a standalone ES module for the JXRConverter byte API.
 It uses the same static codecs and C++ processing pipeline as the native engine.
 It does not load the Yuuka Node-API addon or build the desktop GUI or CLI.
 The [Yuuka package](../bindings/yuuka/README.md#backend-selection) uses `@yuuka-image/wasm` as its automatic fallback on Node.js. For high-level browser usage (including a `sharp`-style chaining API for React, plus Vite and `Bun.serve` hosting helpers), see the [`@yuuka-image/wasm` README](../bindings/yuuka/wasm/README.md).
@@ -18,11 +18,13 @@ ctest --test-dir build-wasm64 --output-on-failure
 cmake --install build-wasm64 --prefix dist/wasm64 --component Runtime
 ```
 
+For a 32-bit WebAssembly build (up to 4 GiB memory, no Memory64 requirement), replace `wasm64` with `wasm32` (`build-wasm32`, `dist/wasm32`).
+
 The first configure downloads the pinned sources. Use a separate build directory
 from any native build. CTest runs the SDK's Node.js with the HDR JPEG XR sample
 from the pinned jpegxr dependency. The Runtime install includes dependency notices.
 On hosts with enough memory, run `JXRC_TEST_MEMORY64=1 ctest --test-dir build-wasm64 -V`
-to also decode a preview with both input and output above the 4 GiB boundary.
+to also decode a preview with both input and output above the 4 GiB boundary (`wasm64` only).
 
 ## Convert in Node.js
 
@@ -65,11 +67,64 @@ Reuse the instance for sequential conversions. Each instance starts 12 workers
 to accommodate the persistent pixel pool and codec threads. The `threads` option
 controls the per-conversion budget, not the number of preloaded workers.
 
+### CLI example
+
+To use the Wasm build as a portable CLI with Node.js (without native binaries), save a wrapper script such as `jxrconvert-wasm.mjs`:
+
+```js
+import { readFile, writeFile } from "node:fs/promises"
+import { parseArgs } from "node:util"
+import { createConverter } from "./dist/wasm32/index.mjs"
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    target: { type: "string", default: "avif-pq" },
+    mode: { type: "string", default: "process" },
+    preset: { type: "string", default: "high" },
+    threads: { type: "string", default: "0" },
+    "max-edge": { type: "string" },
+    "sdr-tone-map": { type: "boolean", default: false },
+  },
+})
+
+const [inputPath, outputPath] = positionals
+if (!inputPath || !outputPath) {
+  console.error("Usage: node jxrconvert-wasm.mjs INPUT OUTPUT [--target avif-pq] [--mode process] [--preset high] [--threads 0] [--max-edge N] [--sdr-tone-map]")
+  process.exit(2)
+}
+
+const converter = await createConverter()
+try {
+  const input = await readFile(inputPath)
+  const options = {
+    target: values.target,
+    mode: values.mode,
+    preset: values.preset,
+    threads: Number(values.threads),
+    sdrToneMap: values["sdr-tone-map"],
+    ...(values["max-edge"] ? { maxEdge: Number(values["max-edge"]) } : {}),
+  }
+  const { data, info } = converter.convert(input, options)
+  await writeFile(outputPath, data)
+  console.log(`${info.width}x${info.height} ${info.encoding} -> ${outputPath}`)
+} finally {
+  converter.close()
+}
+```
+
+Run it with Node.js (`wasm32` works on standard Node.js; use `./dist/wasm64/index.mjs` if you need >4 GiB memory):
+
+```sh
+node jxrconvert-wasm.mjs capture.jxr capture.avif --target avif-pq --mode process
+```
+
 ## Deployment
 
-The build requires native Memory64, SIMD128, Wasm exception handling and
-shared memory. There is no wasm32 or single-thread fallback. The heap starts
-at 64 MiB and can grow to 8 GiB subject to the host's limits. Allow additional
+The `wasm64` build requires native Memory64, SIMD128, Wasm exception handling and
+shared memory; `wasm32` requires SIMD128, Wasm exception handling and shared memory
+without Memory64. There is no single-thread fallback. The heap starts
+at 64 MiB and can grow to 8 GiB on `wasm64` (4 GiB on `wasm32`), subject to the host's limits. Allow additional
 space for JS input, output and intermediate pixel buffers.
 
 Calls are synchronous after initialization. In browsers, import the module from

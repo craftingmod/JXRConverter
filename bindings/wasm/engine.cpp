@@ -1,17 +1,25 @@
 #include "jxrc/jxrc_c.h"
+#include <cstddef>
 #include <emscripten/emscripten.h>
 
-static_assert(sizeof(void*) == 8 && sizeof(size_t) == 8, "Memory64 is required");
+static_assert((sizeof(void*) == 4 && sizeof(size_t) == 4) ||
+                  (sizeof(void*) == 8 && sizeof(size_t) == 8),
+              "32-bit or 64-bit WebAssembly is required");
 #if !defined(__wasm_simd128__) || !defined(__EMSCRIPTEN_PTHREADS__)
 #error "JXRConverter requires SIMD128 and pthreads"
 #endif
 
-// The JS bridge reads these four wasm64 fields directly.
-static_assert(sizeof(jxrc_buffer_result_t) == 32);
+// The JS bridge reads these four pointer-sized fields directly.
+constexpr size_t kPtrSize = sizeof(void*);
+static_assert(sizeof(jxrc_buffer_result_t) == 4 * kPtrSize);
 static_assert(offsetof(jxrc_buffer_result_t, data) == 0);
-static_assert(offsetof(jxrc_buffer_result_t, size) == 8);
-static_assert(offsetof(jxrc_buffer_result_t, meta_json) == 16);
-static_assert(offsetof(jxrc_buffer_result_t, error) == 24);
+static_assert(offsetof(jxrc_buffer_result_t, size) == kPtrSize);
+static_assert(offsetof(jxrc_buffer_result_t, meta_json) == 2 * kPtrSize);
+static_assert(offsetof(jxrc_buffer_result_t, error) == 3 * kPtrSize);
+
+extern "C" EMSCRIPTEN_KEEPALIVE int jxrc_wasm_pointer_size() {
+    return static_cast<int>(kPtrSize);
+}
 
 extern "C" EMSCRIPTEN_KEEPALIVE jxrc_status_t jxrc_wasm_animation(
     const uint8_t* bytes, size_t size, const char* options, jxrc_buffer_result_t* out) {

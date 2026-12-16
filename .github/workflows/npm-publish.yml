@@ -115,8 +115,8 @@ jobs:
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bindings/yuuka/bun.lock') }}
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: wasm64-runtime
-          path: dist/wasm64
+          name: wasm32-runtime
+          path: dist/wasm32
       - name: Build TypeScript bindings
         working-directory: bindings/yuuka
         run: |
@@ -161,8 +161,8 @@ jobs:
           bun-version: canary
       - uses: actions/download-artifact@v8.0.2
         with:
-          name: wasm64-runtime
-          path: dist/wasm64
+          name: wasm32-runtime
+          path: dist/wasm32
       - name: Build Wasm TypeScript bindings
         working-directory: bindings/yuuka/wasm
         run: |

@@ -47,6 +47,9 @@ export function resolveWasmDir(wasmDir?: string): string {
   if (wasmDir) return path.resolve(wasmDir)
 
   const candidates = [
+    fileURLToPath(new URL("./wasm32", import.meta.url)),
+    fileURLToPath(new URL("../dist/wasm32", import.meta.url)),
+    fileURLToPath(new URL("../../../../dist/wasm32", import.meta.url)),
     fileURLToPath(new URL("./wasm64", import.meta.url)),
     fileURLToPath(new URL("../dist/wasm64", import.meta.url)),
     fileURLToPath(new URL("../../../../dist/wasm64", import.meta.url)),

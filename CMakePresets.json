@@ -15,12 +15,32 @@
         "CMAKE_C_FLAGS": "-m64 -msimd128 -pthread -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0",
         "CMAKE_CXX_FLAGS": "-m64 -msimd128 -pthread -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0"
       }
+    },
+    {
+      "name": "wasm32",
+      "displayName": "WebAssembly 32-bit, SIMD128 and pthreads",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-wasm32",
+      "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "JXRC_SHARED_ENGINE": "OFF",
+        "JXRC_BUILD_TESTS": "ON",
+        "EMSCRIPTEN_SYSTEM_PROCESSOR": "wasm32",
+        "CMAKE_C_FLAGS": "-msimd128 -pthread -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0",
+        "CMAKE_CXX_FLAGS": "-msimd128 -pthread -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0"
+      }
     }
   ],
   "buildPresets": [
     {
       "name": "wasm64",
       "configurePreset": "wasm64",
+      "targets": ["jxrc_wasm"]
+    },
+    {
+      "name": "wasm32",
+      "configurePreset": "wasm32",
       "targets": ["jxrc_wasm"]
     }
   ]

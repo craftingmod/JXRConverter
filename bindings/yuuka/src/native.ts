@@ -134,6 +134,9 @@ async function selectBackend() {
     const entry = findFirstExisting(
       [
         resolveWasmPackageEntry(),
+        join(__dirname, "wasm32", "index.mjs"),
+        localBuild && join(repoRoot, "dist", "wasm32", "index.mjs"),
+        localBuild && join(repoRoot, "build-wasm32", "bindings", "wasm", "index.mjs"),
         join(__dirname, "wasm64", "index.mjs"),
         localBuild && join(repoRoot, "dist", "wasm64", "index.mjs"),
         localBuild && join(repoRoot, "build-wasm64", "bindings", "wasm", "index.mjs"),

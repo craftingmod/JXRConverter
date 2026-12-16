@@ -1,14 +1,17 @@
 {
   "name": "@yuuka-image/wasm",
   "version": "0.0.6-jxr065",
-  "description": "WebAssembly (Memory64) HDR image conversion engine and web/Vite/Bun helpers for JXRConverter",
+  "description": "WebAssembly HDR image conversion engine, CLI, and web/Vite/Bun helpers for JXRConverter",
   "type": "module",
-  "main": "./dist/wasm64/index.mjs",
-  "types": "./dist/wasm64/index.d.ts",
+  "main": "./dist/wasm32/index.mjs",
+  "types": "./dist/wasm32/index.d.ts",
+  "bin": {
+    "jxrconvert": "./dist/cli.js"
+  },
   "exports": {
     ".": {
-      "types": "./dist/wasm64/index.d.ts",
-      "import": "./dist/wasm64/index.mjs"
+      "types": "./dist/wasm32/index.d.ts",
+      "import": "./dist/wasm32/index.mjs"
     },
     "./web": {
       "types": "./dist/web.d.ts",
@@ -22,14 +25,14 @@
       "types": "./dist/bun.d.ts",
       "import": "./dist/bun.js"
     },
-    "./worker.mjs": "./dist/wasm64/worker.mjs",
-    "./jxrc.wasm": "./dist/wasm64/jxrc.wasm"
+    "./worker.mjs": "./dist/wasm32/worker.mjs",
+    "./jxrc.wasm": "./dist/wasm32/jxrc.wasm"
   },
   "scripts": {
     "format": "bun fmt",
     "format:check": "bun fmt --check",
     "lint": "bun lint",
-    "build": "bun run --cwd ../core build && bun build --outdir dist --target node --dts --splitting src/web.ts src/vite.ts src/bun.ts && bun stage-wasm.mjs",
+    "build": "bun run --cwd ../core build && bun build --outdir dist --target node --dts --splitting src/web.ts src/vite.ts src/bun.ts src/cli.ts && bun stage-wasm.mjs",
     "typecheck": "bun check"
   },
   "license": "GPL-3.0-or-later",

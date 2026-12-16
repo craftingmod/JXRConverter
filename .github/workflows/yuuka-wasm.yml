@@ -19,8 +19,8 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: |
-            build-wasm64/_deps/*-src
-            !build-wasm64/_deps/*-src/**/.git
+            build-wasm32/_deps/*-src
+            !build-wasm32/_deps/*-src/**/.git
           key: wasm-sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/Exif.cmake') }}
       - name: Set compiler cache location
         shell: bash
@@ -34,7 +34,7 @@ jobs:
           path: ${{ runner.temp }}/sccache
           key: wasm-codecs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/Exif.cmake', '.github/workflows/yuuka-wasm.yml') }}
           restore-keys: wasm-codecs-${{ runner.os }}-${{ runner.arch }}-
-      - name: Build and test Memory64 engine
+      - name: Build and test Wasm32 engine
         shell: bash
         run: |
           sudo apt-get update
@@ -46,22 +46,22 @@ jobs:
           fi
           "$sdk/emsdk" activate 7.0.5
           source "$sdk/emsdk_env.sh"
-          cmake --preset wasm64 \
+          cmake --preset wasm32 \
             -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.sources.outputs.cache-hit == 'true' && 'ON' || 'OFF' }}
-          cmake --build --preset wasm64 --parallel 3
-          ctest --test-dir build-wasm64 --output-on-failure
-          cmake --install build-wasm64 --prefix dist/wasm64 --component Runtime
-          (cd build-wasm64 && cpack -C Release)
+          cmake --build --preset wasm32 --parallel 3
+          ctest --test-dir build-wasm32 --output-on-failure
+          cmake --install build-wasm32 --prefix dist/wasm32 --component Runtime
+          (cd build-wasm32 && cpack -C Release)
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: wasm64-runtime
-          path: dist/wasm64
+          name: wasm32-runtime
+          path: dist/wasm32
           if-no-files-found: error
           retention-days: 7
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: wasm64-package
-          path: build-wasm64/JXRConverter-*-wasm.tar.gz
+          name: wasm32-package
+          path: build-wasm32/JXRConverter-*-wasm.tar.gz
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
