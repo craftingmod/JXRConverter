@@ -124,8 +124,11 @@ string(REPLACE "${jxrc_uhdr_cpu}" "unsigned int GetCPUCoreCount() { return jxrc_
 if(jxrc_uhdr_patched STREQUAL jxrc_uhdr_source)
     message(FATAL_ERROR "Ultra HDR CPU-budget adaptation no longer matches the pinned source")
 endif()
-# Ultra HDR’s XMP writer cannot express per-channel or alternate-space maps.
-# Keep both packets for compatible maps, and emit ISO only for the others.
+# Android Ultra HDR v1.1 recommends writing both ISO 21496-1 and Ultra HDR XMP
+# for maximum compatibility; decoders prefer ISO 21496-1 when both exist.
+# Ultra HDR's XMP writer only supports scalar fields in base space, so bypass
+# its unsupported-feature guards and feed it a scalarized fallback copy while
+# ISO 21496-1 keeps the exact per-channel and alternate-space metadata.
 string(FIND "${jxrc_uhdr_patched}" "uhdr_error_info_t JpegR::appendGainMap(" jxrc_append_begin)
 string(FIND "${jxrc_uhdr_patched}" "uhdr_error_info_t JpegR::getJPEGRInfo(" jxrc_append_end)
 if(jxrc_append_begin LESS 0 OR jxrc_append_end LESS 0)
@@ -135,8 +138,9 @@ math(EXPR jxrc_append_length "${jxrc_append_end}-${jxrc_append_begin}")
 string(SUBSTRING "${jxrc_uhdr_patched}" 0 ${jxrc_append_begin} jxrc_append_prefix)
 string(SUBSTRING "${jxrc_uhdr_patched}" ${jxrc_append_begin} ${jxrc_append_length} jxrc_append_body)
 string(SUBSTRING "${jxrc_uhdr_patched}" ${jxrc_append_end} -1 jxrc_append_suffix)
-string(REPLACE "kWriteXmpMetadata" "writeXmpMetadata" jxrc_append_body "${jxrc_append_body}")
-string(REPLACE "uhdr_compressed_image_t* dest) {" "uhdr_compressed_image_t* dest) {\n  const bool writeXmpMetadata = kWriteXmpMetadata && metadata->use_base_cg && metadata->are_all_channels_identical();" jxrc_append_body "${jxrc_append_body}")
+string(REPLACE "if (kWriteXmpMetadata && !metadata->use_base_cg)" "if (false && !metadata->use_base_cg)" jxrc_append_body "${jxrc_append_body}")
+string(REPLACE "if (kWriteXmpMetadata && !metadata->are_all_channels_identical())" "if (false && !metadata->are_all_channels_identical())" jxrc_append_body "${jxrc_append_body}")
+string(REPLACE "xmp_secondary = generateXmpForSecondaryImage(*metadata);" "uhdr_gainmap_metadata_ext_t xmp_metadata = *metadata;\n    if (!xmp_metadata.are_all_channels_identical()) {\n      const float min_boost = (std::min)({xmp_metadata.min_content_boost[0], xmp_metadata.min_content_boost[1], xmp_metadata.min_content_boost[2]});\n      const float max_boost = (std::max)({xmp_metadata.max_content_boost[0], xmp_metadata.max_content_boost[1], xmp_metadata.max_content_boost[2]});\n      const float gamma_avg = (xmp_metadata.gamma[0] + xmp_metadata.gamma[1] + xmp_metadata.gamma[2]) / 3.0f;\n      const float offset_sdr_avg = (xmp_metadata.offset_sdr[0] + xmp_metadata.offset_sdr[1] + xmp_metadata.offset_sdr[2]) / 3.0f;\n      const float offset_hdr_avg = (xmp_metadata.offset_hdr[0] + xmp_metadata.offset_hdr[1] + xmp_metadata.offset_hdr[2]) / 3.0f;\n      std::fill_n(xmp_metadata.min_content_boost, 3, min_boost);\n      std::fill_n(xmp_metadata.max_content_boost, 3, max_boost);\n      std::fill_n(xmp_metadata.gamma, 3, gamma_avg);\n      std::fill_n(xmp_metadata.offset_sdr, 3, offset_sdr_avg);\n      std::fill_n(xmp_metadata.offset_hdr, 3, offset_hdr_avg);\n    }\n    xmp_secondary = generateXmpForSecondaryImage(xmp_metadata);" jxrc_append_body "${jxrc_append_body}")
 set(jxrc_uhdr_patched "${jxrc_append_prefix}${jxrc_append_body}${jxrc_append_suffix}")
 set(jxrc_uhdr_patched "#include \"${CMAKE_CURRENT_LIST_DIR}/../src/native/hdr_parallel.h\"\n${jxrc_uhdr_patched}")
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/jxrc_uhdr_jpegr.cpp" CONTENT "${jxrc_uhdr_patched}" @ONLY)

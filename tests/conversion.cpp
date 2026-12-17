@@ -2355,13 +2355,17 @@ int main(int argc,char** argv) try {
         check(bytes(preserved)==bytes(processed),"Automatic source base/gain map was processed");
         automatic.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;automatic.exposure=1;check(!jxrc::convert(input,dir/(name+"-exposure"),automatic).gainmap,"Exposure bypassed pixel processing");
     }
-    // Per-channel ISO metadata must survive AVIF -> JPEG; Ultra HDR's XMP
-    // writer cannot represent it, so this output must use its ISO packet.
+    // Per-channel ISO metadata must survive AVIF -> JPEG while also emitting
+    // Ultra HDR XMP fallback for maximum compatibility; decoders prefer ISO.
     {
         auto avif=bytes(dir/"fixture6");std::unique_ptr<avifDecoder,decltype(&avifDecoderDestroy)> decoder(avifDecoderCreate(),avifDecoderDestroy);
         check(decoder&&avifDecoderSetIOMemory(decoder.get(),avif.data(),avif.size())==AVIF_RESULT_OK&&avifDecoderParse(decoder.get())==AVIF_RESULT_OK,"Multichannel source parse");
         const auto* map=decoder->image->gainMap;check(map,"Missing multichannel source map");
-        auto jpeg=bytes(dir/"fixture6-0-auto");std::unique_ptr<uhdr_codec_private_t,decltype(&uhdr_release_decoder)> output(uhdr_create_decoder(),uhdr_release_decoder);
+        auto jpeg=bytes(dir/"fixture6-0-auto");
+        const auto has_marker=[&](const std::string& marker){return std::search(jpeg.begin(),jpeg.end(),marker.begin(),marker.end())!=jpeg.end();};
+        check(has_marker("urn:iso:std:iso:ts:21496:-1"),"Multichannel JPEG missing ISO 21496-1 metadata");
+        check(has_marker("http://ns.adobe.com/xap/1.0/")&&has_marker("hdrgm:Version"),"Multichannel JPEG missing Ultra HDR XMP metadata");
+        std::unique_ptr<uhdr_codec_private_t,decltype(&uhdr_release_decoder)> output(uhdr_create_decoder(),uhdr_release_decoder);
         uhdr_compressed_image_t compressed{jpeg.data(),jpeg.size(),jpeg.size(),UHDR_CG_UNSPECIFIED,UHDR_CT_UNSPECIFIED,UHDR_CR_FULL_RANGE};
         check(output&&uhdr_dec_set_image(output.get(),&compressed).error_code==UHDR_CODEC_OK&&uhdr_dec_probe(output.get()).error_code==UHDR_CODEC_OK,"Multichannel JPEG map parse");
         const auto* metadata=uhdr_dec_get_gainmap_metadata(output.get());check(metadata,"Multichannel JPEG metadata lost");
