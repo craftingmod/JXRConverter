@@ -71,6 +71,25 @@ const result = await convert(inputBuffer, {
 
 For full runnable examples (multi-output `clone()`, camera RAW, animated conversion, and concurrency control), see [yuuka-image-examples](https://github.com/craftingmod/yuuka-image-examples).
 
+### CLI (Wasm)
+
+Run the standalone Wasm CLI directly with `npx` (no native platform binaries required):
+
+```bash
+npx @yuuka-image/wasm input.jxr output.avif --target avif-gainmap --preset medium
+# or with -p:
+npx -p @yuuka-image/wasm jxrconvert input.jxr output.avif --target avif-gainmap --preset medium
+```
+
+Or install globally to use `jxrconvert` directly:
+
+```bash
+npm install -g @yuuka-image/wasm
+jxrconvert input.jxr output.avif --target avif-gainmap --preset medium
+```
+
+Run `npx @yuuka-image/wasm --help` (or `jxrconvert --help`) for all options (`--mode`, `--quality`, `--max-edge`, `--sdr-tone-map`, `--animated`, etc.).
+
 ### Web (Wasm)
 
 Install the standalone `@yuuka-image/wasm` package (no native platform binaries) and use the same `sharp`-style chaining API in a browser dedicated Module Worker via `@yuuka-image/wasm/web`:
