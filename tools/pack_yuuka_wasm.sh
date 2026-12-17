@@ -86,24 +86,25 @@ if [[ "$verify" == "true" ]]; then
   cd "$stage/consumer"
   echo '{"private":true,"type":"module"}' > package.json
   npm install --offline --no-audit --no-fund "$abs_out_dir/$archive"
-  node --input-type=module -e '
-    import assert from "node:assert/strict"
-    import { createConverter } from "@yuuka-image/wasm"
-    import { jxrcPlugin } from "@yuuka-image/wasm/vite"
-    import { createJxrcHandler } from "@yuuka-image/wasm/bun"
-    import { createWebConverter } from "@yuuka-image/wasm/web"
+  cat > verify.mjs <<'EOF'
+import assert from "node:assert/strict"
+import { createConverter } from "@yuuka-image/wasm"
+import { jxrcPlugin } from "@yuuka-image/wasm/vite"
+import { createJxrcHandler } from "@yuuka-image/wasm/bun"
+import { createWebConverter } from "@yuuka-image/wasm/web"
 
-    assert.equal(typeof createConverter, "function")
-    assert.equal(typeof createWebConverter, "function")
-    assert.equal(jxrcPlugin().name, "yuuka-image-jxrc")
-    assert.equal(createJxrcHandler().coep, "credentialless")
+assert.equal(typeof createConverter, "function")
+assert.equal(typeof createWebConverter, "function")
+assert.equal(jxrcPlugin().name, "yuuka-image-jxrc")
+assert.equal(createJxrcHandler().coep, "credentialless")
 
-    const converter = await createConverter()
-    try {
-      assert.equal(converter.abiVersion, 1)
-    } finally {
-      converter.close()
-    }
-  '
+const converter = await createConverter()
+try {
+  assert.equal(converter.abiVersion, 1)
+} finally {
+  converter.close()
+}
+EOF
+  node verify.mjs
   ./node_modules/.bin/jxrconvert --version
 fi
