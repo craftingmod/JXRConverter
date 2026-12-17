@@ -29,6 +29,7 @@ Add `--overwrite` to replace an existing file only after conversion succeeds.
 | HLG HDR | `jxl-hlg`, `avif-hlg`, `png-hlg` |
 
 Explicit PQ and HLG targets and still-image `jxl-gainmap` require `--mode process`.
+See [gain-map encoding](#gain-map-encoding) for option overrides and preset defaults.
 To keep an existing transfer function, use a compatible standard target in preservation mode.
 For example, `--target png` can retain PQ or HLG.
 
@@ -180,6 +181,57 @@ The following options work with any quality preset:
 | `--avif-speed 0..10` | Set encoder speed for still and animated AVIF (default `6`, `0` is slowest; libaom treats `9` and `10` identically). |
 | `--avif-chroma 444\|420\|422` | Set color sampling for still and animated AVIF. Omit to keep defaults (`4:4:4` for animation, original sampling for preserved still AVIF). Lossless AVIF only accepts `444`. Monochrome, alpha, and gain-map planes keep their own sampling. |
 | `--threads N` | Set the codec CPU budget per conversion (`0` for automatic selection). |
+
+### Gain-map encoding
+
+Use `--gain-map "key=value,key=value"` with `--mode process` and one of
+`--target jpeg-gainmap`, `--target avif-gainmap`, or `--target jxl-gainmap`.
+Each setting overrides the selected preset for the gain map. Omitted settings
+use the defaults below, and `--gain-map` can be combined with any quality preset.
+If the input already has a gain map, these overrides trigger full HDR
+reconstruction before generating a new map. Leave reconstruction on `auto`
+or select `full` for that input.
+
+| Setting | Effect |
+|---|---|
+| `scale=1..128` | Divide both gain-map dimensions by this factor. Use `1` for full size or `2` for half width and height. Choose either `scale` or `--downsize-gainmap`. |
+| `quality=1..100` | Set gain-map quality for JPEG or AVIF. JXL converts this value to a distance. |
+| `depth=8\|10\|12` | Set gain-map bit depth. JPEG supports only `8`. |
+| `channels=auto\|rgb\|mono` | Use a multichannel map with `auto` (the default) or `rgb`. Use `mono` for a single channel. |
+| `distance=0..15` | Set JXL gain-map distance directly. Lower values favor fidelity, and `0` encodes the map losslessly. Specify either `distance` or `quality`. |
+| `jxl-mode=auto\|modular\|xyb\|non-xyb` | Set the JXL gain-map coding mode. Distance `0` always uses Modular. For positive distances, `auto` uses XYB VarDCT. |
+
+#### Gain-map preset defaults
+
+These defaults apply when generating a new map. Scale applies to all three
+formats, and all presets default to `channels=auto` and `jxl-mode=auto`.
+
+| Preset | Scale | JPEG quality / depth | AVIF quality / depth | JXL distance / depth |
+|---|---:|---|---|---|
+| `lossless` | 1 | 95 / 8-bit | 100 / base depth | 0 / 12-bit |
+| `high` (default) | 2 | 90 / 8-bit | 85 / 8-bit | 1.0 / 8-bit |
+| `medium` | 2 | 85 / 8-bit | 75 / 8-bit | 2.0 / 8-bit |
+| `low` | 4 | 80 / 8-bit | 60 / 8-bit | 3.0 / 8-bit |
+| `custom` with default settings | 1 | 90 / 8-bit | 90 / 8-bit | 0.5 / 8-bit |
+
+With `custom`, the gain map inherits `--quality` for JPEG and AVIF or
+`--jxl-distance` for JXL unless you set a gain-map quality or distance.
+`--downsize-gainmap` sets the scale to `2`. When gain-map `depth` is omitted,
+AVIF uses the resolved base depth at gain-map quality `100`. JXL defaults to
+12-bit depth when the base distance is `0`, the gain-map distance is omitted or
+set to `0`, and gain-map `quality` is omitted.
+
+For example, `--gain-map "scale=2"` with the default `high` preset gives an
+8-bit AVIF gain map at quality `85`. To set just the AVIF gain map to the
+`medium` values, use `--gain-map "scale=2,quality=75,depth=8"`.
+To match the `medium` SDR base settings as well, set quality `85` and a
+maximum base depth of 10 bits.
+
+```sh
+build/jxrconvert input.jxr output.avif --mode process --target avif-gainmap \
+  --preset custom --quality 85 --avif-depth 10 \
+  --gain-map "scale=2,quality=75,depth=8"
+```
 
 ### Transparency
 
