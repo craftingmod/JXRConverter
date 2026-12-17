@@ -6,7 +6,8 @@
   "main": "./dist/wasm32/index.mjs",
   "types": "./dist/wasm32/index.d.ts",
   "bin": {
-    "jxrconvert": "./dist/cli.js"
+    "jxrconvert": "./dist/cli.js",
+    "yuuka-image": "./dist/cli.js"
   },
   "exports": {
     ".": {

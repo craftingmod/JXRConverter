@@ -81,11 +81,13 @@ npx @yuuka-image/wasm input.jxr output.avif --target avif-gainmap --preset mediu
 npx -p @yuuka-image/wasm jxrconvert input.jxr output.avif --target avif-gainmap --preset medium
 ```
 
-Or install globally to use `jxrconvert` directly:
+Or install globally to use `jxrconvert` (or `yuuka-image`) directly:
 
 ```bash
 npm install -g @yuuka-image/wasm
 jxrconvert input.jxr output.avif --target avif-gainmap --preset medium
+# or:
+yuuka-image input.jxr output.avif --target avif-gainmap --preset medium
 ```
 
 Run `npx @yuuka-image/wasm --help` (or `jxrconvert --help`) for all options (`--mode`, `--quality`, `--max-edge`, `--sdr-tone-map`, `--animated`, etc.).
