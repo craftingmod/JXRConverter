@@ -21,6 +21,11 @@ on:
         type: boolean
         required: false
         default: true
+      include_macos:
+        description: 'Include macOS (darwin-arm64) build and publish'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
@@ -39,6 +44,7 @@ jobs:
       version: ${{ steps.meta.outputs.version }}
       dist_tag: ${{ steps.meta.outputs.dist_tag }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
+      include_macos: ${{ steps.meta.outputs.include_macos }}
     steps:
       - uses: actions/checkout@v7.0.1
       - id: meta
@@ -47,6 +53,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_DIST_TAG: ${{ inputs.dist_tag }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_INCLUDE_MACOS: ${{ inputs.include_macos }}
         run: |
           if [[ "${{ github.event_name }}" == "push" ]]; then
             version="${GITHUB_REF_NAME#yuuka-v}"
@@ -56,6 +63,7 @@ jobs:
               dist_tag="latest"
             fi
             dry_run="false"
+            include_macos="true"
           else
             if [[ -n "$INPUT_VERSION" ]]; then
               version="$INPUT_VERSION"
@@ -64,6 +72,7 @@ jobs:
             fi
             dist_tag="${INPUT_DIST_TAG:-latest}"
             dry_run="${INPUT_DRY_RUN:-true}"
+            include_macos="${INPUT_INCLUDE_MACOS:-true}"
           fi
 
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
@@ -71,11 +80,12 @@ jobs:
             exit 1
           fi
 
-          echo "Resolved version=$version dist_tag=$dist_tag dry_run=$dry_run"
-          printf 'version=%s\ndist_tag=%s\ndry_run=%s\n' "$version" "$dist_tag" "$dry_run" >> "$GITHUB_OUTPUT"
+          echo "Resolved version=$version dist_tag=$dist_tag dry_run=$dry_run include_macos=$include_macos"
+          printf 'version=%s\ndist_tag=%s\ndry_run=%s\ninclude_macos=%s\n' "$version" "$dist_tag" "$dry_run" "$include_macos" >> "$GITHUB_OUTPUT"
 
   build-platform:
     needs: [prepare, wasm]
+    if: ${{ matrix.os != 'macos-26' || needs.prepare.outputs.include_macos == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -241,14 +251,20 @@ jobs:
           DIST_TAG: ${{ needs.prepare.outputs.dist_tag }}
           DRY_RUN: ${{ needs.prepare.outputs.dry_run }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          INCLUDE_MACOS: ${{ needs.prepare.outputs.include_macos }}
         run: |
           shopt -s nullglob
           platforms=(dist-npm/platforms/*.tgz)
           wasms=(dist-npm/wasm/*.tgz)
           metas=(dist-npm/meta/*.tgz)
 
-          if (( ${#platforms[@]} != 3 || ${#wasms[@]} != 1 || ${#metas[@]} != 1 )); then
-            echo "::error::Expected 3 platform tarballs, 1 wasm tarball, and 1 meta tarball, found ${#platforms[@]} platform(s), ${#wasms[@]} wasm(s), and ${#metas[@]} meta(s)."
+          expected_platforms=3
+          if [[ "$INCLUDE_MACOS" != "true" ]]; then
+            expected_platforms=2
+          fi
+
+          if (( ${#platforms[@]} != expected_platforms || ${#wasms[@]} != 1 || ${#metas[@]} != 1 )); then
+            echo "::error::Expected $expected_platforms platform tarballs, 1 wasm tarball, and 1 meta tarball, found ${#platforms[@]} platform(s), ${#wasms[@]} wasm(s), and ${#metas[@]} meta(s)."
             exit 1
           fi
 
