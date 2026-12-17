@@ -3,7 +3,7 @@ name: Publish yuuka-image to npm
 on:
   push:
     tags:
-      - 'yuuka-v*'
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
@@ -45,6 +45,7 @@ jobs:
       dist_tag: ${{ steps.meta.outputs.dist_tag }}
       dry_run: ${{ steps.meta.outputs.dry_run }}
       include_macos: ${{ steps.meta.outputs.include_macos }}
+      platform_matrix: ${{ steps.meta.outputs.platform_matrix }}
     steps:
       - uses: actions/checkout@v7.0.1
       - id: meta
@@ -56,7 +57,7 @@ jobs:
           INPUT_INCLUDE_MACOS: ${{ inputs.include_macos }}
         run: |
           if [[ "${{ github.event_name }}" == "push" ]]; then
-            version="${GITHUB_REF_NAME#yuuka-v}"
+            version="${GITHUB_REF_NAME#v}"
             if [[ "$version" == *-* ]]; then
               dist_tag="next"
             else
@@ -80,25 +81,25 @@ jobs:
             exit 1
           fi
 
+          platform_matrix=$(INCLUDE_MACOS="$include_macos" node -e '
+            const include = [
+              { os: "ubuntu-26.04", container_image: "mirror.gcr.io/library/debian:bookworm", pkg_suffix: "linux-x64-gnu" },
+              { os: "windows-2025", container_image: "", pkg_suffix: "win32-x64" },
+            ];
+            if (process.env.INCLUDE_MACOS === "true") {
+              include.push({ os: "macos-26", container_image: "", pkg_suffix: "darwin-arm64" });
+            }
+            console.log(JSON.stringify({ include }));
+          ')
+
           echo "Resolved version=$version dist_tag=$dist_tag dry_run=$dry_run include_macos=$include_macos"
-          printf 'version=%s\ndist_tag=%s\ndry_run=%s\ninclude_macos=%s\n' "$version" "$dist_tag" "$dry_run" "$include_macos" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\ndist_tag=%s\ndry_run=%s\ninclude_macos=%s\nplatform_matrix=%s\n' "$version" "$dist_tag" "$dry_run" "$include_macos" "$platform_matrix" >> "$GITHUB_OUTPUT"
 
   build-platform:
     needs: [prepare, wasm]
-    if: ${{ matrix.os != 'macos-26' || needs.prepare.outputs.include_macos == 'true' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-26.04
-            container_image: mirror.gcr.io/library/debian:bookworm
-            pkg_suffix: linux-x64-gnu
-          - os: windows-2025
-            container_image: ''
-            pkg_suffix: win32-x64
-          - os: macos-26
-            container_image: ''
-            pkg_suffix: darwin-arm64
+      matrix: ${{ fromJson(needs.prepare.outputs.platform_matrix) }}
     runs-on: ${{ matrix.os }}
     container:
       image: ${{ matrix.container_image }}
