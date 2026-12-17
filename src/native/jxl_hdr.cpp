@@ -32,14 +32,18 @@
 #include <jxl/color_encoding.h>
 #include <jxl/decode.h>
 #include <jxl/decode_cxx.h>
+#include <jxl/gain_map.h>
 #include <jxl/resizable_parallel_runner_cxx.h>
 
+#include <avif/avif.h>
+#include "gain_map.h"
 #include "hdr_encode.h"
 #include "hdr_parallel.h"
 #include "linear_color_profile.h"
 #include "reader_pixels.h"
 #include "skcms.h"
 #include "ultrahdr_api.h"
+#include "ultrahdr/gainmapmetadata.h"
 #include "ultrahdr/icc.h"
 
 #ifdef ALOGE
@@ -189,6 +193,170 @@ bool is_linear_working_encoding(const JxlColorEncoding& src, uhdr_color_gamut_t 
         (src.primaries == JXL_PRIMARIES_2100 && cg == UHDR_CG_BT_2100);
 }
 
+struct ParsedJxlGainMap {
+    std::vector<uint8_t> box;
+    JxlGainMapBundle bundle{};
+    ultrahdr::uhdr_gainmap_metadata_frac meta{};
+};
+
+bool extract_jxl_gain_map_box(const uint8_t* data, size_t size, std::vector<uint8_t>& box) {
+    box.clear();
+    if (!data || size < 12 || std::memcmp(data, "\0\0\0\x0cJXL \r\n\x87\n", 12)) return false;
+    auto dec = JxlDecoderMake(nullptr);
+    if (!dec || JxlDecoderSetDecompressBoxes(dec.get(), JXL_TRUE) != JXL_DEC_SUCCESS ||
+        JxlDecoderSubscribeEvents(dec.get(), JXL_DEC_BOX | JXL_DEC_BOX_COMPLETE) != JXL_DEC_SUCCESS) {
+        return false;
+    }
+    JxlDecoderSetInput(dec.get(), data, size);
+    JxlDecoderCloseInput(dec.get());
+    bool collecting = false;
+    for (;;) {
+        const auto status = JxlDecoderProcessInput(dec.get());
+        if (status == JXL_DEC_BOX) {
+            JxlBoxType type{};
+            if (JxlDecoderGetBoxType(dec.get(), type, JXL_TRUE) == JXL_DEC_SUCCESS && !std::memcmp(type, "jhgm", 4)) {
+                box.resize(64u * 1024u);
+                collecting = JxlDecoderSetBoxBuffer(dec.get(), box.data(), box.size()) == JXL_DEC_SUCCESS;
+            }
+        } else if (status == JXL_DEC_BOX_NEED_MORE_OUTPUT && collecting) {
+            const size_t used = box.size() - JxlDecoderReleaseBoxBuffer(dec.get());
+            if (box.size() >= 64u * 1024u * 1024u) {
+                box.clear();
+                return false;
+            }
+            box.resize(box.size() * 2u);
+            collecting = JxlDecoderSetBoxBuffer(dec.get(), box.data() + used, box.size() - used) == JXL_DEC_SUCCESS;
+            if (!collecting) {
+                box.clear();
+                return false;
+            }
+        } else if (status == JXL_DEC_BOX_COMPLETE && collecting) {
+            box.resize(box.size() - JxlDecoderReleaseBoxBuffer(dec.get()));
+            return !box.empty();
+        } else if (status == JXL_DEC_SUCCESS || status == JXL_DEC_ERROR || status == JXL_DEC_NEED_MORE_INPUT) {
+            break;
+        }
+    }
+    box.clear();
+    return false;
+}
+
+bool parse_jxl_gain_map(const uint8_t* data, size_t size, ParsedJxlGainMap& parsed) {
+    if (!extract_jxl_gain_map_box(data, size, parsed.box)) return false;
+    size_t bytes_read = 0;
+    if (!JxlGainMapReadBundle(&parsed.bundle, parsed.box.data(), parsed.box.size(), &bytes_read) ||
+        bytes_read > parsed.box.size()) {
+        return false;
+    }
+    if (!parsed.bundle.gain_map || parsed.bundle.gain_map_size < 2 ||
+        !parsed.bundle.gain_map_metadata || parsed.bundle.gain_map_metadata_size == 0) {
+        return false;
+    }
+    std::vector<uint8_t> meta_bytes(parsed.bundle.gain_map_metadata,
+                                    parsed.bundle.gain_map_metadata + parsed.bundle.gain_map_metadata_size);
+    if (ultrahdr::uhdr_gainmap_metadata_frac::decodeGainmapMetadata(meta_bytes, &parsed.meta).error_code != UHDR_CODEC_OK) {
+        return false;
+    }
+    const auto& m = parsed.meta;
+    if (m.baseHdrHeadroomD == 0 || m.alternateHdrHeadroomD == 0) return false;
+    for (unsigned c = 0; c < 3; ++c) {
+        if (m.gainMapMinD[c] == 0 || m.gainMapMaxD[c] == 0 || m.gainMapGammaD[c] == 0 ||
+            m.gainMapGammaN[c] == 0 || m.baseOffsetD[c] == 0 || m.alternateOffsetD[c] == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void populate_avif_gain_map_metadata(const ParsedJxlGainMap& parsed, avifGainMap* gm, int base_primaries) {
+    const auto& m = parsed.meta;
+    gm->useBaseColorSpace = m.useBaseColorSpace ? AVIF_TRUE : AVIF_FALSE;
+    gm->baseHdrHeadroom = {m.baseHdrHeadroomN, m.baseHdrHeadroomD};
+    gm->alternateHdrHeadroom = {m.alternateHdrHeadroomN, m.alternateHdrHeadroomD};
+    for (unsigned c = 0; c < 3; ++c) {
+        gm->gainMapMin[c] = {m.gainMapMinN[c], m.gainMapMinD[c]};
+        gm->gainMapMax[c] = {m.gainMapMaxN[c], m.gainMapMaxD[c]};
+        gm->gainMapGamma[c] = {m.gainMapGammaN[c], m.gainMapGammaD[c]};
+        gm->baseOffset[c] = {m.baseOffsetN[c], m.baseOffsetD[c]};
+        gm->alternateOffset[c] = {m.alternateOffsetN[c], m.alternateOffsetD[c]};
+    }
+    gm->altColorPrimaries = static_cast<avifColorPrimaries>(base_primaries);
+    gm->altTransferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_PQ;
+    if (parsed.bundle.has_color_encoding) {
+        const auto& ce = parsed.bundle.color_encoding;
+        if (ce.primaries == JXL_PRIMARIES_2100) gm->altColorPrimaries = AVIF_COLOR_PRIMARIES_BT2020;
+        else if (ce.primaries == JXL_PRIMARIES_P3) {
+            gm->altColorPrimaries = ce.white_point == JXL_WHITE_POINT_DCI
+                ? AVIF_COLOR_PRIMARIES_SMPTE431 : AVIF_COLOR_PRIMARIES_SMPTE432;
+        } else if (ce.primaries == JXL_PRIMARIES_SRGB) {
+            gm->altColorPrimaries = AVIF_COLOR_PRIMARIES_BT709;
+        }
+        if (ce.transfer_function == JXL_TRANSFER_FUNCTION_PQ) {
+            gm->altTransferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_PQ;
+        } else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_HLG) {
+            gm->altTransferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_HLG;
+        } else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_LINEAR) {
+            gm->altTransferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_LINEAR;
+        } else if (ce.transfer_function == JXL_TRANSFER_FUNCTION_SRGB) {
+            gm->altTransferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_SRGB;
+        }
+    }
+    gm->altMatrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT709;
+    gm->altYUVRange = AVIF_RANGE_FULL;
+    gm->altDepth = 10;
+    gm->altPlaneCount = 3;
+}
+
+bool decode_jxl_gain_map_codestream(const uint8_t* cs, size_t cs_size, std::vector<float>& codes,
+                                    unsigned& gw, unsigned& gh, unsigned& bits, bool& gray) {
+    codes.clear();
+    gw = gh = bits = 0;
+    gray = false;
+    if (!cs || cs_size < 2) return false;
+    auto dec = JxlDecoderMake(nullptr);
+    if (!dec || JxlDecoderSubscribeEvents(dec.get(), JXL_DEC_BASIC_INFO | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS) {
+        return false;
+    }
+    JxlDecoderSetInput(dec.get(), cs, cs_size);
+    JxlDecoderCloseInput(dec.get());
+    JxlBasicInfo info{};
+    JxlPixelFormat fmt{};
+    std::vector<float> buf;
+    for (;;) {
+        const auto status = JxlDecoderProcessInput(dec.get());
+        if (status == JXL_DEC_BASIC_INFO) {
+            if (JxlDecoderGetBasicInfo(dec.get(), &info) != JXL_DEC_SUCCESS ||
+                info.xsize == 0 || info.ysize == 0 || !fits_working_image(info.xsize, info.ysize) ||
+                info.have_animation || (info.num_color_channels != 1 && info.num_color_channels != 3)) {
+                return false;
+            }
+            gw = info.xsize;
+            gh = info.ysize;
+            bits = info.bits_per_sample;
+            gray = info.num_color_channels == 1;
+            fmt = {info.num_color_channels, JXL_TYPE_FLOAT, JXL_NATIVE_ENDIAN, 0};
+            buf.resize(size_t(gw) * gh * info.num_color_channels);
+        } else if (status == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
+            if (JxlDecoderSetImageOutBuffer(dec.get(), &fmt, buf.data(), buf.size() * sizeof(float)) != JXL_DEC_SUCCESS) {
+                return false;
+            }
+        } else if (status == JXL_DEC_FULL_IMAGE) {
+            for (float& v : buf) v = std::isfinite(v) ? std::clamp(v, 0.f, 1.f) : 0.f;
+            if (gray) {
+                codes.resize(size_t(gw) * gh * 3);
+                for (size_t i = 0; i < size_t(gw) * gh; ++i) {
+                    codes[i * 3] = codes[i * 3 + 1] = codes[i * 3 + 2] = buf[i];
+                }
+            } else {
+                codes = std::move(buf);
+            }
+            return true;
+        } else if (status == JXL_DEC_ERROR || status == JXL_DEC_NEED_MORE_INPUT || status == JXL_DEC_SUCCESS) {
+            return false;
+        }
+    }
+}
+
 /**
  * Decode JXL → straight-alpha linear RGBA half (1.0 ≈ 203-nit SDR white).
  * [composite_alpha_on_black] is true only for JPEG/UHDR destinations.
@@ -201,13 +369,19 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
                              bool composite_alpha_on_black = true, unsigned thumbnail_edge = 0,
                              bool export_bt2020 = false, std::vector<uint8_t>* out_exif = nullptr, int* out_source_depth = nullptr,
                              const AnimationFrameReader* frames = nullptr,
-                             const std::function<bool()>& cancelled = {}) {
+                             const std::function<bool()>& cancelled = {},
+                             std::vector<float>* out_sdr = nullptr,
+                             bool ignore_gain_map = false) {
     if (out_source_depth) *out_source_depth = 0;
     if (out_exif) out_exif->clear();
+    if (out_sdr) out_sdr->clear();
     if (out_cg) *out_cg = UHDR_CG_BT_709;
     if (out_force_hdr) *out_force_hdr = false;
     if (out_transfer_cicp) *out_transfer_cicp = 0;
     if (!data || len == 0) return -1;
+
+    ParsedJxlGainMap parsed_gain{};
+    const bool has_gain = !frames && !ignore_gain_map && parse_jxl_gain_map(data, len, parsed_gain);
 
     auto runner = JxlResizableParallelRunnerMake(nullptr);
     auto dec = JxlDecoderMake(nullptr);
@@ -224,14 +398,15 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
     }
     (void)JxlDecoderSetUnpremultiplyAlpha(dec.get(), JXL_TRUE);
 
+    const bool progressive_thumb = thumbnail_edge > 0 && !has_gain;
     const int events = JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE |
         (frames ? JXL_DEC_FRAME : 0) |
-        (thumbnail_edge > 0 ? JXL_DEC_FRAME_PROGRESSION : 0);
+        (progressive_thumb ? JXL_DEC_FRAME_PROGRESSION : 0);
     if (JxlDecoderSubscribeEvents(dec.get(), events) !=
         JXL_DEC_SUCCESS) {
         return -4;
     }
-    if (thumbnail_edge > 0 &&
+    if (progressive_thumb &&
         JxlDecoderSetProgressiveDetail(dec.get(), kLastPasses) != JXL_DEC_SUCCESS) return -4;
     JxlDecoderSetParallelRunner(dec.get(), JxlResizableParallelRunner, runner.get());
 
@@ -361,9 +536,10 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
         // Floating-point linear sRGB can carry WCG through signed RGB, just like
         // scRGB JXR. Convert before converted_sample clips negative channels. JXL's
         // own intensity_target remains authoritative; do not apply JXR's 80-nit scale.
-        const bool to_bt2020 = export_bt2020 && info.exponent_bits_per_sample > 0 &&
+        const bool apply_gain = has_gain && !info.have_animation;
+        const bool to_bt2020 = !apply_gain && export_bt2020 && info.exponent_bits_per_sample > 0 &&
             cg == UHDR_CG_BT_709 && have_src && is_linear_working_encoding(src_encoding, cg);
-        const auto output_gamut=to_bt2020?UHDR_CG_BT_2100:cg;
+        uhdr_color_gamut_t output_gamut = to_bt2020 ? UHDR_CG_BT_2100 : cg;
         if(out_cg)*out_cg=output_gamut;
 
         // BasicInfo.intensity_target: libjxl default for SDR is **255** nits — NOT HDR.
@@ -371,22 +547,35 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
         const bool intensity_hdr = std::isfinite(intensity) && intensity >= 400.f;
         const bool scrgb = info.exponent_bits_per_sample>0 && have_src &&
             src_encoding.transfer_function==JXL_TRANSFER_FUNCTION_LINEAR && src_encoding.primaries==JXL_PRIMARIES_SRGB && intensity==80.f;
-        const bool declared_hdr = is_pq || is_hlg || intensity_hdr || scrgb;
-        if (out_force_hdr) *out_force_hdr = declared_hdr;
-        if (out_transfer_cicp) {
-            if (is_pq) {
-                *out_transfer_cicp = 16;  // SMPTE ST 2084 PQ (CICP)
-            } else if (is_hlg) {
-                *out_transfer_cicp = 18;  // ARIB STD-B67 HLG
-            } else {
-                *out_transfer_cicp = 0;
-            }
-        }
-
-        // CMS output is normalized linear RGB. Preserve absolute HDR headroom using
-        // the codestream intensity target; SDR's common 255-nit metadata stays 1.0.
+        bool declared_hdr = is_pq || is_hlg || intensity_hdr || scrgb;
         float scale = 1.f;
-        if (declared_hdr) {
+        std::vector<float> sdr_linear;
+        if (apply_gain) {
+            std::vector<float> gain_codes;
+            unsigned gw = 0, gh = 0, gbits = 0;
+            bool ggray = false;
+            if (!decode_jxl_gain_map_codestream(parsed_gain.bundle.gain_map, parsed_gain.bundle.gain_map_size,
+                                                gain_codes, gw, gh, gbits, ggray)) {
+                return -14;
+            }
+            const int base_cp = cg == UHDR_CG_BT_2100 ? 9 : cg == UHDR_CG_DISPLAY_P3 ? 12 : 1;
+            avifGainMap gm{};
+            populate_avif_gain_map_metadata(parsed_gain, &gm, base_cp);
+            std::vector<float> hdr_linear;
+            std::vector<float>* sdr_ptr = nullptr;
+            if constexpr (std::is_same_v<Sample, float>) {
+                if (out_sdr) sdr_ptr = &sdr_linear;
+            }
+            if (!reconstruct_gain_map_linear_f32(pixels, w, h, cg, &gm, gain_codes, gw, gh,
+                                                 hdr_linear, output_gamut, sdr_ptr)) {
+                return -14;
+            }
+            pixels = std::move(hdr_linear);
+            cg = output_gamut;
+            if (out_cg) *out_cg = output_gamut;
+            declared_hdr = true;
+            scale = 1.f;
+        } else if (declared_hdr) {
             // Both the decoder CMS and the explicit original-profile HDR CMS return
             // linear values relative to intensity_target, not 203-nit SDR white.
             float peak_nits = hdr_cms ? cms_intensity : intensity;
@@ -396,6 +585,16 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
             if (is_pq) scale = peak_nits / kSdrWhiteNits;
             else if constexpr(std::is_same_v<Sample,float>)scale=scrgb?80.f/kSdrWhiteNits:std::max(peak_nits/kSdrWhiteNits,1.f);
             else scale=scrgb?80.f/kSdrWhiteNits:std::clamp(peak_nits/kSdrWhiteNits,1.f,kMaxLinear);
+        }
+        if (out_force_hdr) *out_force_hdr = declared_hdr;
+        if (out_transfer_cicp) {
+            if (is_pq) {
+                *out_transfer_cicp = 16;  // SMPTE ST 2084 PQ (CICP)
+            } else if (is_hlg) {
+                *out_transfer_cicp = 18;  // ARIB STD-B67 HLG
+            } else {
+                *out_transfer_cicp = 0;
+            }
         }
 
         const auto converted_sample = [&](size_t i, float* sample) {
@@ -472,7 +671,15 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
             });
         }
 
+        const unsigned orig_w = w, orig_h = h;
         orient_image(out_rgba,w,h,orientation);
+        if constexpr (std::is_same_v<Sample, float>) {
+            if (out_sdr && !sdr_linear.empty()) {
+                unsigned sw = orig_w, sh = orig_h;
+                orient_image(sdr_linear, sw, sh, orientation);
+                *out_sdr = std::move(sdr_linear);
+            }
+        }
 
         ALOGI("JXL CMS %ux%u cg=%d pq=%d hlg=%d original=%d intensity=%.1f scale=%.3f hdr=%d "
               "composite=%d",
@@ -520,8 +727,30 @@ int decode_jxl_to_linear_f16(const uint8_t* data,size_t size,std::vector<uint16_
 }
 
 int decode_jxl_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,
-    uhdr_color_gamut_t* gamut,bool* hdr,int* transfer,bool bt2020,std::vector<uint8_t>* exif) {
-    return decode_jxl_impl(data,size,rgba,w,h,gamut,hdr,transfer,false,0,bt2020,exif,nullptr);
+    uhdr_color_gamut_t* gamut,bool* hdr,int* transfer,bool bt2020,std::vector<uint8_t>* exif,std::vector<float>* sdr) {
+    return decode_jxl_impl(data,size,rgba,w,h,gamut,hdr,transfer,false,0,bt2020,exif,nullptr,nullptr,{},sdr,false);
+}
+
+bool has_jxl_gain_map(const uint8_t* data,size_t size) {
+    ParsedJxlGainMap parsed{};
+    return parse_jxl_gain_map(data,size,parsed);
+}
+
+int decode_jxl_base_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,
+                                  uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif) {
+    return decode_jxl_impl(data,size,rgba,w,h,gamut,nullptr,nullptr,false,0,false,exif,nullptr,nullptr,{},nullptr,true);
+}
+
+bool decode_jxl_gain_map_for_export(const uint8_t* data,size_t size,avifGainMap* dst,
+                                    std::vector<float>& codes,unsigned& gw,unsigned& gh,
+                                    unsigned& bits,bool& gray,int base_primaries) {
+    if(!dst)return false;
+    ParsedJxlGainMap parsed{};
+    if(!parse_jxl_gain_map(data,size,parsed))return false;
+    if(!decode_jxl_gain_map_codestream(parsed.bundle.gain_map,parsed.bundle.gain_map_size,codes,gw,gh,bits,gray))
+        return false;
+    populate_avif_gain_map_metadata(parsed,dst,base_primaries);
+    return true;
 }
 
 // libjxl applies the codestream orientation itself. Some metadata editors

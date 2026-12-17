@@ -104,6 +104,11 @@ ImageInfo inspect_bytes(const std::vector<uint8_t>& bytes) {
                 break;
             }else if(status==JXL_DEC_ERROR||status==JXL_DEC_NEED_MORE_INPUT||status==JXL_DEC_SUCCESS)break;
         }
+        if(!out.animated&&has_jxl_gain_map(bytes.data(),bytes.size())) {
+            out.gainmap=true;
+            out.transfer="Gain map";
+            out.hdr=true;
+        }
         if(jxl_exif_orientation(bytes.data(),bytes.size())>=5)std::swap(out.width,out.height);
     } else if(bytes.size()>=4&&bytes[0]=='I'&&bytes[1]=='I'&&bytes[2]==0xbc&&bytes[3]==1) {
         out=inspect_jxr(bytes.data(),bytes.size());

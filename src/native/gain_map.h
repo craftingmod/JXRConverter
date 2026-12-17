@@ -17,6 +17,14 @@ bool decode_gain_map_f32(const avifGainMap*,std::vector<float>& rgb,unsigned& wi
 bool reconstruct_gain_map_f32(const avifImage*,std::vector<float>& rgba,uhdr_color_gamut_t& gamut,
                               std::vector<float>* sdr=nullptr,const std::vector<float>* gain_codes=nullptr);
 
+// Reconstruct from an already-linearized RGBA F32 base in base_gamut (1.0 = 203 nits).
+// gain->image may be null; gain_codes supplies native-resolution RGB gain codes in [0, 1].
+bool reconstruct_gain_map_linear_f32(std::vector<float>& base_linear,unsigned w,unsigned h,
+                                     uhdr_color_gamut_t base_gamut,const avifGainMap* gain,
+                                     const std::vector<float>& gain_codes,unsigned gw,unsigned gh,
+                                     std::vector<float>& rgba,uhdr_color_gamut_t& gamut,
+                                     std::vector<float>* sdr=nullptr);
+
 // Decode a JPEG Ultra HDR base and map into the same integer source container
 // used by HEIF and AVIF. No HDR reconstruction or F16 conversion occurs here.
 std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_jpeg_gain_map(const uint8_t*,size_t);

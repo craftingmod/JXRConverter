@@ -268,11 +268,14 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
             check(bundle.has_color_encoding&&bundle.color_encoding.transfer_function==JXL_TRANSFER_FUNCTION_PQ&&
                   bundle.color_encoding.primaries==JXL_PRIMARIES_P3,"JXL alternate rendition color signaling");
             const auto map=decode_jxl_gain(bundle,16,12);
-            std::vector<float> decodedBase;
-            bool isHdr=true;
-            check(decode_jxl_to_linear_f32(encoded.data(),encoded.size(),decodedBase,w,h,&gamut,&isHdr,&transfer,
-                                           false,nullptr)==0&&w==16&&h==12&&!isHdr&&
+            std::vector<float> decodedBase, decodedHdr, decodedSdr;
+            bool isHdr=false;
+            check(decode_jxl_base_to_linear_f32(encoded.data(),encoded.size(),decodedBase,w,h,&gamut,
+                                                nullptr)==0&&w==16&&h==12&&
                   gamut==UHDR_CG_DISPLAY_P3,"SDR fallback decode");
+            check(decode_jxl_to_linear_f32(encoded.data(),encoded.size(),decodedHdr,w,h,&gamut,&isHdr,&transfer,
+                                           false,nullptr,&decodedSdr)==0&&w==16&&h==12&&isHdr&&
+                  gamut==UHDR_CG_DISPLAY_P3&&decodedSdr.size()==decodedBase.size(),"JXL gain-map HDR decode");
             const auto* meta=bundle.gain_map_metadata;
             check(bundle.gain_map_metadata_size==141&&be32(meta)==0&&meta[4]==0xc0&&be32(meta+5)==0,
                   "ISO 21496-1 JXL gain-map metadata");
@@ -285,7 +288,9 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
                 const float alternateOffset=float(be32(channel+32))/be32(channel+36);
                 const float gain=std::exp2(lo+(hi-lo)*map[i*3+c]/65535.f);
                 near(decodedBase[i*4+c],originalSdr[i*4+c],.002f,"JXL gain map discarded the original SDR base");
+                near(decodedSdr[i*4+c],originalSdr[i*4+c],.002f,"JXL gain map paired SDR mismatch");
                 near((decodedBase[i*4+c]+offset)*gain-alternateOffset,hdr[i*4+c],.002f,"JXL map failed HDR reconstruction");
+                near(decodedHdr[i*4+c],hdr[i*4+c],.002f,"JXL gain-map decoder HDR mismatch");
             }
             auto reduced=options;
             reduced.quality.preset=jxrc::Preset::medium;
@@ -295,8 +300,8 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
             const auto smallerBytes=read(smaller);
             decode_jxl_gain(jxl_gain_bundle(smallerBytes),8,6,8);
             std::vector<float> toneMapped;
-            check(decode_jxl_to_linear_f32(smallerBytes.data(),smallerBytes.size(),toneMapped,w,h,&gamut,&isHdr,&transfer,
-                                           false,nullptr)==0&&toneMapped!=decodedBase,"JXL tone-mapped base");
+            check(decode_jxl_base_to_linear_f32(smallerBytes.data(),smallerBytes.size(),toneMapped,w,h,&gamut,
+                                                nullptr)==0&&toneMapped!=decodedBase,"JXL tone-mapped base");
         }
         if(target==jxrc::Target::avif_gainmap) {
             const auto encoded=read(shared);std::vector<float> rendered,paired;
@@ -343,6 +348,97 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
             jxrc::convert(jpeg,output,baseOptions);
             check(jxrc::inspect(output).bits==8,"Off/Auto changed the original base depth");
         }
+    }
+    // JXL Gainmap input regression: inspect, process (full), preserve, base-only, preview.
+    {
+        const auto jxlGainSource=dir/"gain-shared-12.jxl";
+        {
+            jxrc::Options gen;gen.mode=jxrc::Mode::process;gen.target=jxrc::Target::jxl_gainmap;
+            gen.quality.preset=jxrc::Preset::lossless;gen.sdr_tone_map=true;gen.overwrite=true;
+            jxrc::convert(ordinaryHdr,jxlGainSource,gen);
+        }
+        const auto jxlInfo=jxrc::inspect(jxlGainSource);
+        check(jxlInfo.gainmap&&jxlInfo.hdr&&jxlInfo.transfer=="Gain map","JXL gain-map inspection failed");
+
+        auto jxlBytes=read(jxlGainSource);
+        auto controlBytes=jxlBytes;
+        bool patched=false;
+        for(size_t i=0;i+4<=controlBytes.size();++i) {
+            if(!std::memcmp(controlBytes.data()+i,"jhgm",4)) {
+                std::memcpy(controlBytes.data()+i,"test",4);
+                patched=true;
+                break;
+            }
+        }
+        check(patched,"Failed to locate jhgm box in test JXL");
+        const auto controlInfo=jxrc::inspect_bytes(controlBytes);
+        check(!controlInfo.gainmap&&!controlInfo.hdr,"Control JXL should not report gainmap");
+
+        jxrc::Options proc;proc.mode=jxrc::Mode::process;proc.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;
+        proc.sdr_tone_map=true;proc.overwrite=true;
+        proc.target=jxrc::Target::jpeg_gainmap;
+        const auto outJpg=dir/"jxl-in-full.jpg";
+        jxrc::convert(jxlGainSource,outJpg,proc);
+        const auto jpgOutBytes=read(outJpg);
+        const auto ctrlJpg=jxrc::convert_bytes(controlBytes,proc);
+        check(jpgOutBytes!=ctrlJpg.data,"JXL gainmap input produced identical JPEG output to control");
+        {
+            auto jimg=decode_jpeg_gain_map(jpgOutBytes.data(),jpgOutBytes.size());
+            std::vector<float> rec;unsigned rw=0,rh=0;uhdr_color_gamut_t rcg=UHDR_CG_BT_709;
+            check(bool(jimg)&&reconstruct_gain_map_f32(jimg.get(),rec,rcg),"Reconstruct JPEG from JXL gainmap");
+            float peak=0.f;for(size_t i=0;i<rec.size();i+=4)peak=std::max({peak,rec[i],rec[i+1],rec[i+2]});
+            check(peak>3.0f,"JXL gainmap -> JPEG lost HDR headroom");
+        }
+
+        proc.target=jxrc::Target::avif_gainmap;
+        const auto outAvif=dir/"jxl-in-full.avif";
+        jxrc::convert(jxlGainSource,outAvif,proc);
+        {
+            const auto avifOutBytes=read(outAvif);
+            std::vector<float> rec;unsigned rw=0,rh=0;int hg=0,tr=0;uhdr_color_gamut_t rcg=UHDR_CG_BT_709;
+            check(decode_avif_to_linear_f32(avifOutBytes.data(),avifOutBytes.size(),rec,rw,rh,&hg,&tr,&rcg,nullptr)==0&&hg,
+                  "Decode AVIF from JXL gainmap");
+            float peak=0.f;for(size_t i=0;i<rec.size();i+=4)peak=std::max({peak,rec[i],rec[i+1],rec[i+2]});
+            check(peak>3.0f,"JXL gainmap -> AVIF lost HDR headroom");
+        }
+
+        proc.target=jxrc::Target::jxl_pq;proc.sdr_tone_map=false;
+        const auto outPq=dir/"jxl-in-pq.jxl";
+        jxrc::convert(jxlGainSource,outPq,proc);
+        {
+            const auto pqBytes=read(outPq);
+            std::vector<float> rec;unsigned rw=0,rh=0;bool ihdr=false;int tr=0;uhdr_color_gamut_t rcg=UHDR_CG_BT_709;
+            check(decode_jxl_to_linear_f32(pqBytes.data(),pqBytes.size(),rec,rw,rh,&rcg,&ihdr,&tr,false,nullptr)==0&&ihdr,
+                  "Decode PQ JXL from JXL gainmap");
+            float peak=0.f;for(size_t i=0;i<rec.size();i+=4)peak=std::max({peak,rec[i],rec[i+1],rec[i+2]});
+            check(peak>3.0f,"JXL gainmap -> PQ JXL lost HDR headroom");
+        }
+
+        jxrc::Options pres;pres.mode=jxrc::Mode::preserve;pres.overwrite=true;
+        pres.target=jxrc::Target::jpeg_gainmap;
+        const auto presJpg=dir/"jxl-in-preserve.jpg";
+        const auto presJpgRes=jxrc::convert(jxlGainSource,presJpg,pres);
+        check(presJpgRes.gainmap,"Preserve JXL gainmap -> JPEG did not report gainmap");
+        {
+            const auto b=read(presJpg);
+            auto jimg=decode_jpeg_gain_map(b.data(),b.size());
+            std::vector<float> rec;unsigned rw=0,rh=0;uhdr_color_gamut_t rcg=UHDR_CG_BT_709;
+            check(bool(jimg)&&reconstruct_gain_map_f32(jimg.get(),rec,rcg),"Reconstruct preserved JPEG from JXL gainmap");
+            float peak=0.f;for(size_t i=0;i<rec.size();i+=4)peak=std::max({peak,rec[i],rec[i+1],rec[i+2]});
+            check(peak>3.0f,"Preserved JXL gainmap -> JPEG lost HDR headroom");
+        }
+
+        pres.target=jxrc::Target::avif_gainmap;
+        const auto presAvif=dir/"jxl-in-preserve.avif";
+        const auto presAvifRes=jxrc::convert(jxlGainSource,presAvif,pres);
+        check(presAvifRes.gainmap,"Preserve JXL gainmap -> AVIF did not report gainmap");
+
+        jxrc::Options baseEdit;baseEdit.mode=jxrc::Mode::process;baseEdit.target=jxrc::Target::jpeg;
+        baseEdit.exposure=0.5f;baseEdit.overwrite=true;
+        jxrc::convert(jxlGainSource,dir/"jxl-in-base-only.jpg",baseEdit);
+
+        const auto pv=jxrc::preview(jxlGainSource,64);
+        check(pv.width>0&&pv.height>0&&pv.rgba.size()==size_t(pv.width)*pv.height*4,"JXL gainmap preview failed");
     }
 }
 
@@ -501,8 +597,7 @@ void gain_map_benchmark(const std::filesystem::path& dir) {
         if (target == jxrc::Target::jxl_gainmap) {
             const auto bundle = jxl_gain_bundle(bytes);
             gm_bytes = bundle.gain_map_size;
-            bool is_hdr = false; int tr = 0;
-            check(decode_jxl_to_linear_f32(bytes.data(), bytes.size(), rec, rw, rh, &cg, &is_hdr, &tr, false, nullptr) == 0, "Decode JXL base");
+            check(decode_jxl_base_to_linear_f32(bytes.data(), bytes.size(), rec, rw, rh, &cg, nullptr) == 0, "Decode JXL base");
             // Reconstruct HDR from JXL jhgm bundle
             auto avif_base = rgb(rw, rh, 8, 12, 13, rec);
             // Actually decode_jxl_to_linear_f32 returns linear; encode/reconstruct using avifGainMap
@@ -775,9 +870,8 @@ void gain_map_policy_tests(const std::filesystem::path& dir) {
         unsigned bw1 = 0, bh1 = 0, bw2 = 0, bh2 = 0;
         uhdr_color_gamut_t cg1{}, cg2{};
         if (target == jxrc::Target::jxl_gainmap) {
-            bool ih1 = false, ih2 = false; int tr1 = 0, tr2 = 0;
-            check(decode_jxl_to_linear_f32(b1.data(), b1.size(), base1, bw1, bh1, &cg1, &ih1, &tr1, false, nullptr) == 0, "Decode JXL base 1");
-            check(decode_jxl_to_linear_f32(b2.data(), b2.size(), base2, bw2, bh2, &cg2, &ih2, &tr2, false, nullptr) == 0, "Decode JXL base 2");
+            check(decode_jxl_base_to_linear_f32(b1.data(), b1.size(), base1, bw1, bh1, &cg1, nullptr) == 0, "Decode JXL base 1");
+            check(decode_jxl_base_to_linear_f32(b2.data(), b2.size(), base2, bw2, bh2, &cg2, nullptr) == 0, "Decode JXL base 2");
         } else {
             const int kind = target == jxrc::Target::avif_gainmap ? 1 : 0;
             check(decode_gain_map_base_f32(b1.data(), b1.size(), kind, base1, bw1, bh1, &cg1, nullptr) == 0, "Decode base 1");
@@ -804,8 +898,7 @@ void gain_map_policy_tests(const std::filesystem::path& dir) {
             } else {
                 check(bundle.gain_map_metadata_size == 141, "JXL RGB gain map must emit 141-byte ISO metadata");
             }
-            bool is_hdr = false; int tr = 0;
-            check(decode_jxl_to_linear_f32(bytes.data(), bytes.size(), rec, rw, rh, &cg, &is_hdr, &tr, false, nullptr) == 0, "Reg JXL base");
+            check(decode_jxl_base_to_linear_f32(bytes.data(), bytes.size(), rec, rw, rh, &cg, nullptr) == 0, "Reg JXL base");
             auto dec = JxlDecoderMake(nullptr);
             check(dec && JxlDecoderSubscribeEvents(dec.get(), JXL_DEC_BASIC_INFO | JXL_DEC_FULL_IMAGE) == JXL_DEC_SUCCESS &&
                   JxlDecoderSetInput(dec.get(), bundle.gain_map, bundle.gain_map_size) == JXL_DEC_SUCCESS, "Reg JXL gm dec");

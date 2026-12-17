@@ -543,6 +543,7 @@ int decode_gain_map_base_f32(const uint8_t* data,size_t size,int kind,std::vecto
                             uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif) {
     int gain=0,transfer=0;
     if(kind==1)return decode_avif_impl(data,size,rgba,w,h,&gain,&transfer,gamut,0,exif,nullptr,true);
+    if(kind==3)return decode_jxl_base_to_linear_f32(data,size,rgba,w,h,gamut,exif);
     auto image=kind==0?decode_jpeg_gain_map(data,size):decode_heif_avif(data,size,0);
     if(!image)return -6;
     if(exif){exif->clear();if(image->exif.size)exif->assign(image->exif.data,image->exif.data+image->exif.size);}

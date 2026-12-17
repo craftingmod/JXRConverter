@@ -18,6 +18,7 @@
 #include <jxl/resizable_parallel_runner_cxx.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <cstdio>
 #include <memory>
@@ -279,7 +280,8 @@ Image jxl_image(const uint8_t* data,size_t size,int target,StillEncodeQuality qu
         output_info[0]=info.xsize;output_info[1]=info.ysize;output_info[2]=0;output_info[3]=t;
         return Image(nullptr,avifImageDestroy);
     }
-    if(target==0) {
+    const bool gain_map = (target == 0 || target == 2) && !info.have_animation && has_jxl_gain_map(data, size);
+    if(target==0 && !gain_map) {
         StillSourceColor source;source.bits=info.bits_per_sample>8?16:8;
         source.cmyk=cmyk;source.gray=info.num_color_channels==1;
         source.primaries=p;source.transfer=t;source.icc=icc.data();source.icc_size=icc.size();
@@ -290,10 +292,47 @@ Image jxl_image(const uint8_t* data,size_t size,int target,StillEncodeQuality qu
         return Image(nullptr,avifImageDestroy);
     }
     const bool gray=icc.size()>=20 && !std::memcmp(icc.data()+16,"GRAY",4);
-    auto image=from_rgb(info.xsize,info.ysize,pixels.data(),info.bits_per_sample>8,avif_source_depth(info.bits_per_sample,quality),p,t,quality,false,gray);
+    const unsigned base_depth=target==0?8u:avif_source_depth(info.bits_per_sample,quality);
+    auto image=from_rgb(info.xsize,info.ysize,pixels.data(),info.bits_per_sample>8,base_depth,p,t,quality,false,gray);
     if(image && !icc.empty() && avifImageSetProfileICC(image.get(),icc.data(),icc.size())!=AVIF_RESULT_OK)image.reset();
     // libjxl already applied orientation to the pixels.
     if(image && image->exif.size)avifRWDataFree(&image->exif);
+    if(image && gain_map) {
+        auto* gm = avifGainMapCreate();
+        if(!gm)return Image(nullptr,avifImageDestroy);
+        image->gainMap = gm;
+        std::vector<float> gain_codes;
+        unsigned gw = 0, gh = 0, gain_bits = 0;
+        bool gain_gray = false;
+        if(!decode_jxl_gain_map_for_export(data,size,gm,gain_codes,gw,gh,gain_bits,gain_gray,p))
+            return Image(nullptr,avifImageDestroy);
+        const bool gain_sixteen = target == 2 && gain_bits > 8;
+        const size_t map_pixels = size_t(gw) * gh;
+        std::vector<uint8_t> gain_rgba(map_pixels * 4 * (gain_sixteen ? 2 : 1));
+        if(gain_sixteen) {
+            for(size_t i = 0; i < map_pixels; ++i) {
+                uint16_t rgba16[4]{
+                    static_cast<uint16_t>(std::lround(gain_codes[i * 3] * 65535.f)),
+                    static_cast<uint16_t>(std::lround(gain_codes[i * 3 + 1] * 65535.f)),
+                    static_cast<uint16_t>(std::lround(gain_codes[i * 3 + 2] * 65535.f)),
+                    65535u
+                };
+                std::memcpy(gain_rgba.data() + i * 8, rgba16, 8);
+            }
+        } else {
+            for(size_t i = 0; i < map_pixels; ++i) {
+                gain_rgba[i * 4 + 0] = static_cast<uint8_t>(std::lround(gain_codes[i * 3] * 255.f));
+                gain_rgba[i * 4 + 1] = static_cast<uint8_t>(std::lround(gain_codes[i * 3 + 1] * 255.f));
+                gain_rgba[i * 4 + 2] = static_cast<uint8_t>(std::lround(gain_codes[i * 3 + 2] * 255.f));
+                gain_rgba[i * 4 + 3] = 255u;
+            }
+        }
+        if(orient != 1) orient_image(gain_rgba, gw, gh, orient, gain_sixteen ? 8 : 4);
+        const unsigned map_depth = gain_sixteen ? avif_source_depth(gain_bits, quality) : 8u;
+        auto map = from_rgb(gw, gh, gain_rgba.data(), gain_sixteen, map_depth, 2, 2, quality, true, gain_gray);
+        if(!map)return Image(nullptr,avifImageDestroy);
+        gm->image = map.release();
+    }
     return image;
 }
 

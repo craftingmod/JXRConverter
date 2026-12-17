@@ -10,7 +10,7 @@ decode to linear-light float32 pixels, except where a direct path applies.
 | Input class | Common file formats | What the app reads |
 |---|---|---|
 | SDR raster | JPEG, PNG, WebP, TIFF, BMP, GIF, SDR AVIF/HEIF, SDR JXL | Ordinary SDR pixels and color profile/transfer metadata. Raster layouts are subject to the decoder limits in [port status](port-status.md). |
-| Gain-map HDR | Ultra HDR JPEG, gain-map AVIF, Apple/ProXDR HEIC | SDR base plus auxiliary gain map. Plain JPEG/AVIF export can retain both directly when exposure is 0 EV and resizing is off. |
+| Gain-map HDR | Ultra HDR JPEG, gain-map AVIF, gain-map JXL, Apple/ProXDR HEIC | SDR base plus auxiliary gain map. Plain JPEG/AVIF export can retain both directly when exposure is 0 EV and resizing is off. |
 | PQ/HLG HDR | PQ/HLG AVIF/HEIC, HDR PNG, PQ/HLG JXL | HDR transfer and primaries; processing linearizes into float32. HDR PNG supports full-range cICP PQ/HLG in BT.709, BT.2020 or Display P3. |
 | Linear HDR | OpenEXR (`.exr`), Radiance (`.hdr/.rgbe/.xyze/.pic`), PFM, floating-point/LogLuv TIFF, linear JXL/AVIF/HEIC; scRGB JPEG XR (JXR) | Linear-light samples, including extended-range values. JXR processing is supported; source-preserving JXR export is limited to linear JXL. |
 | scRGB | scRGB JXL and scRGB JXR | Linear BT.709/scRGB values, including negative and above-white channels where present. scRGB output is JXL only. |
@@ -116,7 +116,7 @@ Legend: **Direct** = eligible source/container path; **Render** = decode/process
 | Input ↓ / Output → | SDR JPEG / AVIF / JXL | Gain-map JPEG / AVIF | Linear JXL | scRGB JXL | PQ JXL / AVIF |
 |---|---|---|---|---|---|
 | SDR raster / SDR JPEG, AVIF, HEIF, JXL | Direct where supported; otherwise render | Render* | Render | Render | Render |
-| Gain-map JPEG / AVIF / HEIC | JPEG/AVIF: direct at 0 EV, no resize; otherwise render. JXL preservation rejects gain maps | JPEG/AVIF: direct at 0 EV, no resize; otherwise render | Render | Render | Render |
+| Gain-map JPEG / AVIF / HEIC / JXL | JPEG/AVIF: direct at 0 EV, no resize; otherwise render. JXL preservation rejects gain maps | JPEG/AVIF: direct at 0 EV, no resize; otherwise render | Render | Render | Render |
 | PQ/HLG AVIF, PNG, JXL | Preserve source transfer where the selected preserve target allows it; processed SDR clips | Render | Render | Render | Render; PQ targets convert transfer to PQ |
 | Linear JXL | Render or source-preserve to JXL | Render | JXL direct when eligible; otherwise render | Render | Render |
 | scRGB JXL / JXR | Render | Render | Render (JXR preserve is not available) | scRGB JXL can be direct; JXR scRGB is rendered | Render |
