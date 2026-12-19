@@ -179,6 +179,7 @@ The following options work with any quality preset:
 
 | Option | Effect |
 |---|---|
+| `--no-jxl-xyb` | Keep embedded ICC profiles in lossy JXL source exports instead of converting matching sRGB/Display P3 ICC profiles to structured metadata and XYB coding. |
 | `--avif-speed 0..10` | Set encoder speed for still and animated AVIF (default `6`, `0` is slowest; libaom treats `9` and `10` identically). |
 | `--avif-chroma 444\|420\|422` | Set color sampling for still and animated AVIF. Omit to keep defaults (`4:4:4` for animation, original sampling for preserved still AVIF). Lossless AVIF only accepts `444`. Monochrome, alpha, and gain-map planes keep their own sampling. |
 | `--threads N` | Set the codec CPU budget per conversion (`0` for automatic selection). |

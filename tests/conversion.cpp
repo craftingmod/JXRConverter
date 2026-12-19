@@ -577,6 +577,30 @@ static void srgb_clamping(const fs::path& dir) {
     check(encode_still_export_f32(referencePixels.data(),16,16,0,0,referencePath.string().c_str(),StillEncodeQuality(0))==0,"Reference sRGB JPEG");
     const auto referenceJpeg=bytes(referencePath),referenceIcc=source_jpeg_icc(referenceJpeg.data(),referenceJpeg.size());
     check(!referenceIcc.empty(),"Reference sRGB ICC missing");
+    for(int gamut:{0,1,2}) {
+        const auto input=dir/("xyb-"+std::to_string(gamut)+".jpg");
+        check(encode_still_export_f32(referencePixels.data(),16,16,gamut,0,input.string().c_str(),StillEncodeQuality(0))==0,"XYB JPEG fixture");
+        jxrc::ConversionSession session(input);
+        for(bool enabled:{true,false}) {
+            jxrc::Options options;options.mode=jxrc::Mode::process;options.target=jxrc::Target::jxl;
+            options.quality.jxl_xyb=enabled;
+            const auto output=dir/(input.stem().string()+(enabled?"-on.jxl":"-off.jxl"));
+            session.convert(output,options);
+            const auto data=bytes(output);auto decoder=JxlDecoderMake(nullptr);
+            JxlDecoderSubscribeEvents(decoder.get(),JXL_DEC_BASIC_INFO|JXL_DEC_COLOR_ENCODING);
+            JxlDecoderSetInput(decoder.get(),data.data(),data.size());JxlDecoderCloseInput(decoder.get());
+            JxlBasicInfo info{};
+            check(JxlDecoderProcessInput(decoder.get())==JXL_DEC_BASIC_INFO&&JxlDecoderGetBasicInfo(decoder.get(),&info)==JXL_DEC_SUCCESS,"XYB basic info");
+            const bool xyb=enabled&&gamut!=2;
+            check(bool(info.uses_original_profile)==!xyb,"Unexpected JXL XYB profile selection");
+            if(xyb) {
+                JxlColorEncoding color{};
+                check(JxlDecoderProcessInput(decoder.get())==JXL_DEC_COLOR_ENCODING&&
+                    JxlDecoderGetColorAsEncodedProfile(decoder.get(),JXL_COLOR_PROFILE_TARGET_ORIGINAL,&color)==JXL_DEC_SUCCESS&&
+                    color.primaries==(gamut==0?JXL_PRIMARIES_SRGB:JXL_PRIMARIES_P3)&&color.transfer_function==JXL_TRANSFER_FUNCTION_SRGB,"XYB changed source color");
+            }
+        }
+    }
     auto has709=[&](const fs::path& path){
         const auto info=jxrc::inspect(path);
         if(info.format=="JPEG"){const auto data=bytes(path);return source_jpeg_icc(data.data(),data.size())==referenceIcc;}
@@ -2540,6 +2564,7 @@ int main(int argc,char** argv) try {
     // for an ICC size also succeeds when libjxl synthesizes a replacement.
     const auto jpegBytes=bytes(jpeg),sourceIcc=source_jpeg_icc(jpegBytes.data(),jpegBytes.size());
     check(!sourceIcc.empty(),"SDR JPEG fixture missing ICC");
+    o.quality.jxl_xyb=false;
     for(auto preset:{jxrc::Preset::lossless,jxrc::Preset::high,jxrc::Preset::medium,jxrc::Preset::low,jxrc::Preset::custom}) {
         o.quality.preset=preset;
         const auto output=dir/("jpeg-icc-"+std::to_string(int(preset))+".jxl");jxrc::convert(jpeg,output,o);

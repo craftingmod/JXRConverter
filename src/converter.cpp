@@ -651,6 +651,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                          o.quality.avif_speed,o.quality.avif_chroma);
     q.gain_map=o.gain_map;
     q.transparency_background_white=white_background(o);q.remove_alpha=remove_alpha(o);
+    q.jxl_xyb=o.quality.jxl_xyb;
     q.png_bits=o.quality.png_depth;q.png_auto_bits=o.quality.auto_bit_depth;
     const bool gainmap=!decoded&&cache.source.gainmap;
     // A changed base cannot reuse the original gain map. Reconstruct both

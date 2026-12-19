@@ -46,6 +46,7 @@ struct Quality {
     uint8_t jxl_effort = 0; // Custom effort 1–10. Zero uses the default for the encoding mode.
     int avif_speed = 6; // AVIF encoder speed, independent of preset.
     AvifChroma avif_chroma = AvifChroma::automatic;
+    bool jxl_xyb = true; // Allow equivalent sRGB and Display P3 ICC profiles to use lossy XYB.
 };
 enum class RawHdrMode { source, boost, custom };
 struct RawControls {
