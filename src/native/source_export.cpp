@@ -155,6 +155,7 @@ int jpeg_to_integer(const void* data,size_t size,int target,const char* path,Sti
     auto raster=decode_jpeg(static_cast<const uint8_t*>(data),size,false,true);
     if(raster.cmyk && (target==3 || target==kWebpSourceTarget || (target==1 && raster.icc.empty())))
         raster=decode_jpeg(static_cast<const uint8_t*>(data),size);
+    if (target == 1) quality.release_input = [&raster] { std::vector<uint8_t>().swap(raster.pixels); };
     return convert_regular_source(raster,target,path,quality,keep_exif,info);
 }
 
@@ -256,6 +257,7 @@ Image jxl_image(const uint8_t* data,size_t size,int target,StillEncodeQuality qu
         if(((t==16 || t==18) && (p==1 || p==9 || p==12)) ||
            (t==8 && p==1 && info.intensity_target==80.f))source.icc_size=0;
         quality.exif=exif.data();quality.exif_size=exif.size();
+        quality.release_input = [&pixels] { std::vector<uint8_t>().swap(pixels); };
         const int result=encode_jxl_source(info.xsize,info.ysize,pixels.data(),info.bits_per_sample>8,source,output,quality);
         encoded_result=result==0?1:result;
         output_info[0]=info.xsize;output_info[1]=info.ysize;output_info[2]=0;output_info[3]=t;output_info[4]=static_cast<int>(std::ceil(info.intensity_target));
@@ -673,6 +675,7 @@ int write_source(avifImage* image,int target,const char* path,StillEncodeQuality
         if(color.transfer==0||color.transfer==2)color.transfer=13;
     }
     if(target==kWebpSourceTarget)return encode_webp_source(image->width,image->height,rgb.data(),sixteen,color,path,quality);
+    if (target == 1) quality.release_input = [&rgb] { std::vector<uint8_t>().swap(rgb); };
     const int rc=target==3?encode_png_source(image->width,image->height,rgb.data(),sixteen,color,path,quality):
         encode_jxl_source(image->width,image->height,rgb.data(),sixteen,color,path,quality);
     return rc==0?1:rc;
@@ -759,6 +762,15 @@ int convert_source(const uint8_t* data, size_t size, int kind, int target,
         if(avifDecoderNextImage(decoder.get())!=AVIF_RESULT_OK)return -93;
         decoded_image=decoder->image;
         if(decoded_image->exif.size)exif.assign(decoded_image->exif.data,decoded_image->exif.data+decoded_image->exif.size);
+        if (target == 2) {
+            // Keep only the decoded planes while the AV1 encoder is running.
+            image.reset(avifImageCreateEmpty());
+            if (!image || avifImageCopy(image.get(), decoded_image, AVIF_PLANES_ALL) != AVIF_RESULT_OK) return -80;
+            // libavif 1.4 omits the alternate range when copying a gain map.
+            if (image->gainMap) image->gainMap->altYUVRange = decoded_image->gainMap->altYUVRange;
+            decoded_image = nullptr;
+            decoder.reset();
+        }
     } else if(kind==0) {
         jpeg.reset(uhdr_create_decoder());if(!jpeg)return -80;
         uhdr_compressed_image_t source{const_cast<uint8_t*>(data),size_t(size),size_t(size),UHDR_CG_UNSPECIFIED,UHDR_CT_UNSPECIFIED,UHDR_CR_FULL_RANGE};

@@ -256,7 +256,7 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
         if(ordinaryReference.empty())ordinaryReference=read(output);else check(read(output)==ordinaryReference,"Gain-map policy changed a non-gain-map HDR source");
     }
     jxrc::ConversionSession session(source);jxrc::Options options;options.mode=jxrc::Mode::process;options.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;options.quality.preset=jxrc::Preset::lossless;
-    for(auto target:{jxrc::Target::jxl_linear,jxrc::Target::avif_gainmap,jxrc::Target::jxl_gainmap,jxrc::Target::jxl_pq,jxrc::Target::png_hdr,jxrc::Target::png_hlg,jxrc::Target::jxl_hlg,jxrc::Target::avif_hlg}) {
+    for(auto target:{jxrc::Target::jxl_linear,jxrc::Target::avif_gainmap,jxrc::Target::jxl_gainmap,jxrc::Target::jxl_pq,jxrc::Target::png_hdr,jxrc::Target::png_hlg,jxrc::Target::jxl_hlg,jxrc::Target::avif_hlg,jxrc::Target::jpeg_gainmap,jxrc::Target::jxl_scrgb}) {
         options.target=target;const auto shared=dir/("gain-shared-"+std::to_string(int(target))),independent=dir/("gain-independent-"+std::to_string(int(target)));
         const auto result=session.convert(shared,options);jxrc::convert(source,independent,options);
         check(read(shared)==read(independent),"Gain-map multi-output F32 cache changed output");

@@ -1479,7 +1479,8 @@ int encode_still_export_f32(const float* src,unsigned w,unsigned h,int gamut,int
         }
         half[i*4+3]=float_to_half(1.f);if(sdr_base)base[i*4+3]=255;
     }
-    return encode_linear_rgba_f16_to_uhdr(w,h,half.data(),path,cg,0.f,true,sdr_base?base.data():nullptr,quality);
+    if (quality.release_input) quality.release_input();
+    return encode_linear_rgba_f16_to_uhdr(w,h,half.data(),path,cg,0.f,true,base.empty()?nullptr:base.data(),quality);
 }
 
 // Area filtering in linear light. RGB is premultiplied only while filtering;

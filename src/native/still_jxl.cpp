@@ -221,6 +221,7 @@ static int encode_jxl_sdr(unsigned w,unsigned h,const Sample* rgba,uhdr_color_ga
             value=i%4==3?std::clamp(value,0.f,1.f):srgb_oetf(value);
             output[i]=static_cast<typename std::decay_t<decltype(output)>::value_type>(std::lround(value*maximum));
         }
+        if (quality.release_input) quality.release_input();
     };
     if(sixteen) {
         std::vector<uint16_t> encoded(samples);pack(encoded,65535);
@@ -300,6 +301,7 @@ int encode_jxl_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t cg
                 encoded[i*4+3]=uint16_t(std::lround(a*65535.f));
             }
         });
+        if (quality.release_input) quality.release_input();
         return encode_jxl_pixels(w,h,JxlPixels(encoded),cg,path,quality,JXL_TYPE_UINT16,JXL_TRANSFER_FUNCTION_HLG,1000.f);
     }
     if(!hdr&&!pq)return encode_jxl_sdr(w,h,rgba,cg,path,quality);
@@ -356,6 +358,7 @@ int encode_jxl_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t cg
         pq_intensity=std::clamp(analysis->peak()*kSdrWhiteNits,1.f,kMaxNits);
     }
     const float intensity=pq?pq_intensity:hdr?peak*kSdrWhiteNits:kSdrWhiteNits;
+    if (quality.release_input) quality.release_input();
     if(packed) {
         return encode_jxl_pixels(w,h,JxlPixels(encoded16),cg,path,quality,pq?JXL_TYPE_UINT16:JXL_TYPE_FLOAT16,
             pq?JXL_TRANSFER_FUNCTION_PQ:JXL_TRANSFER_FUNCTION_LINEAR,intensity);
@@ -374,7 +377,9 @@ int encode_jxl_u8(unsigned w, unsigned h, const uint8_t* rgba, uhdr_color_gamut_
 // No RGB conversion or distance setting is involved.
 int encode_jxl_source(unsigned w, unsigned h, const void* rgba, bool sixteen,
                       const StillSourceColor& color, const char* path, StillEncodeQuality quality) {
-    return encode_jxl_pixels(w, h, rgba, UHDR_CG_BT_709, path, quality,
+    JxlPixels input(rgba);
+    input.release = std::move(quality.release_input);
+    return encode_jxl_pixels(w, h, std::move(input), UHDR_CG_BT_709, path, quality,
         color.exponent_bits ? (color.bits <= 16 ? JXL_TYPE_FLOAT16 : JXL_TYPE_FLOAT) : sixteen ? JXL_TYPE_UINT16 : JXL_TYPE_UINT8,
         static_cast<JxlTransferFunction>(color.transfer),
         color.intensity_target > 0.f ? color.intensity_target : color.transfer == 16 ? 10000.f : color.transfer == 18 ? 1000.f : kSdrWhiteNits, &color);
@@ -408,8 +413,7 @@ static float bounded_linear(float value, float maximum) {
 
 template<class Sample>
 int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t gamut,
-                            const char* path, StillEncodeQuality quality, const float* sdr_base,
-                            const std::function<void()>& release_render) {
+                            const char* path, StillEncodeQuality quality, const float* sdr_base) {
     constexpr float sample_max = std::numeric_limits<Sample>::max();
     constexpr auto base_type = sizeof(Sample) == 1 ? JXL_TYPE_UINT8 : JXL_TYPE_UINT16;
     const size_t pixels = size_t(w) * h;
@@ -535,7 +539,7 @@ int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_col
     // Both quantized planes are complete and all pixel workers have joined.
     // Neither libjxl encode needs the F32 source, SDR base or their analysis.
     quality.analysis=nullptr;
-    release_render();
+    if (quality.release_input) quality.release_input();
     const float gm_distance = quality.gain_map.distance >= 0.f ? quality.gain_map.distance
         : (quality.gain_map.quality > 0 ? JxlEncoderDistanceFromQuality(float(quality.gain_map.quality))
                                         : quality.jxl_gain_map_preset_distance());
@@ -585,9 +589,8 @@ int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_col
 } // namespace
 
 int encode_jxl_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t gamut,
-                        const char* path, StillEncodeQuality quality, const float* sdr_base,
-                        const std::function<void()>& release_render) {
+                        const char* path, StillEncodeQuality quality, const float* sdr_base) {
     if (!rgba || !path || !fits_working_image(w,h)) return -60;
-    if (quality.source_bits > 8) return encode_jxl_with_gain_map<uint16_t>(w, h, rgba, gamut, path, quality, sdr_base, release_render);
-    return encode_jxl_with_gain_map<uint8_t>(w, h, rgba, gamut, path, quality, sdr_base, release_render);
+    if (quality.source_bits > 8) return encode_jxl_with_gain_map<uint16_t>(w, h, rgba, gamut, path, quality, sdr_base);
+    return encode_jxl_with_gain_map<uint8_t>(w, h, rgba, gamut, path, quality, sdr_base);
 }

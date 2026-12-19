@@ -922,6 +922,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         const float* export_pixels=sdr_target&&o.sdr_tone_map&&!cache.mapped_sdr.empty()?cache.mapped_sdr.data():linear.data();
         const float* export_base=gain_output&&o.sdr_tone_map&&!cache.mapped_sdr.empty()?cache.mapped_sdr.data():sdr_base.empty()?nullptr:sdr_base.data();
         const int cg=gamut==UHDR_CG_BT_2100?2:gamut==UHDR_CG_DISPLAY_P3?1:0;
+        const bool single_use = decoded || !cache.reuse_render;
+        if (single_use) q.release_input = [&cache] { cache.discard_render(); };
         int rc;
         if(cache.scrgb) {
             StillSourceColor color;color.bits=cache.half_jxr?16:32;color.exponent_bits=cache.half_jxr?5:8;
@@ -934,8 +936,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         } else if(scrgb_output(o)) {
             // Working pixels use 203 nits per unit. scRGB uses 80 nits and
             // BT.709 primaries; retain signed/extended samples and straight alpha.
-            // Encode a copy so other targets can reuse the prepared render.
-            auto scrgb=linear;
+            // Only reusable sessions need a copy of the unmodified render.
+            auto scrgb = single_use ? std::move(linear) : linear;
+            if (single_use) cache.discard_render();
+            q.release_input = [&scrgb] { std::vector<float>().swap(scrgb); };
             for(size_t i=0;i<scrgb.size();i+=4) {
                 float& r=scrgb[i];float& g=scrgb[i+1];float& b=scrgb[i+2];
                 if(gamut==UHDR_CG_BT_2100)linear_bt2020_to_bt709(r,g,b);
@@ -951,11 +955,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         } else if(o.target==Target::webp) {
             rc=encode_webp_f32(w,h,export_pixels,gamut,path.c_str(),q);
         } else if(o.target==Target::jxl_gainmap) {
-            // Split animation frames are never reused. For stills, preserve
-            // the render by default so later outputs can share its analysis.
-            rc=encode_jxl_gain_map(w,h,linear.data(),gamut,path.c_str(),q,export_base,[&] {
-                if(decoded || !cache.reuse_render)cache.discard_render();
-            });
+            rc=encode_jxl_gain_map(w,h,linear.data(),gamut,path.c_str(),q,export_base);
         } else if(o.target==Target::jxl_hlg) {
             rc=encode_jxl_f32(w,h,linear.data(),gamut,true,path.c_str(),q,false,true);
         } else if(o.target==Target::avif_hlg) {

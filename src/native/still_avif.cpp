@@ -327,6 +327,12 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
         peaks[job]=peak;averages[job]=sum;
     });
     if(collect)analysis->record_pq(statistics);
+    // Gain-map computation only reads the packed base and HDR codes. Retire
+    // the float pair before libavif allocates its full-resolution scratch.
+    if (gain_map && quality.release_input) {
+        quality.release_input();
+        analysis = nullptr;
+    }
     avifContentLightLevelInformationBox clli{};
     clli.maxCLL=static_cast<uint16_t>(std::lround(*std::max_element(peaks.begin(),peaks.end())*kSdrWhiteNits));
     clli.maxPALL=static_cast<uint16_t>(std::lround(std::accumulate(averages.begin(),averages.end(),0.0)/pixels*kSdrWhiteNits));
@@ -355,6 +361,7 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
     }
     // Finish measuring the quantized RGB before AV1 allocates its working buffers.
     if(!prepare_color_metadata(image.get(),base_rgb,analysis))return -77;
+    if (!gain_map && quality.release_input) quality.release_input();
     std::vector<uint16_t>().swap(hdr_codes);
     std::vector<uint16_t>().swap(encoded);
     std::vector<uint8_t>().swap(encoded8);

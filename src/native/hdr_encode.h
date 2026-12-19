@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 
@@ -38,6 +39,8 @@ struct StillEncodeQuality {
     bool remove_alpha = false;
     int gain_map_reconstruction = 1; // jxrc::GainMapReconstruction: Off / Auto / Full.
     RenderAnalysis* analysis = nullptr; // Optional metadata cache for the borrowed F32 render.
+    // Synchronous encoders can retire one-shot input once all pixel reads finish.
+    std::function<void()> release_input;
     // Borrowed TIFF EXIF for this synchronous encode; never owns image pixels.
     const uint8_t* exif = nullptr;
     size_t exif_size = 0;
@@ -430,8 +433,7 @@ int pack_linear_f16_for_direct(std::vector<uint16_t>& rgba, unsigned w, unsigned
 int encode_jxl_f16(unsigned w, unsigned h, uint16_t* rgba, uhdr_color_gamut_t cg,
                    bool hdr, const char* path, StillEncodeQuality quality = 1, bool pq = false);
 int encode_jxl_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t gamut,
-                        const char* path, StillEncodeQuality quality, const float* sdr_base,
-                        const std::function<void()>& release_render);
+                        const char* path, StillEncodeQuality quality, const float* sdr_base);
 
 /** Straight-alpha linear F32 → JXL: SDR uint8/uint16; PQ/HLG uint16; linear HDR float32 or requested half. */
 int encode_jxl_f32(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t cg,
