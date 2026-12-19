@@ -311,10 +311,13 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
         ALOGE("avifRGBImageAllocatePixels: %s", avifResultToString(r));
         return -8;
     }
+    struct RgbPixels {
+        avifRGBImage& image;
+        ~RgbPixels() { avifRGBImageFreePixels(&image); }
+    } pixels_owner{rgb};
     r = avifImageYUVToRGB(image, &rgb);
     if (r != AVIF_RESULT_OK) {
         ALOGE("avifImageYUVToRGB: %s", avifResultToString(r));
-        avifRGBImageFreePixels(&rgb);
         return -9;
     }
 
@@ -337,7 +340,6 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
                 out_rgba.data() + static_cast<size_t>(y) * w * 4,
                 working_format<Sample>(), skcms_AlphaFormat_Unpremul, &destination, w);
         }
-        avifRGBImageFreePixels(&rgb);
         if (!ok) {
             ALOGE("AVIF ICC conversion failed");
             return -13;
@@ -401,7 +403,6 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
                 &source, out_rgba.data(), working_format<Sample>(), skcms_AlphaFormat_Unpremul,
                 &destination, pixels);
         if (!ok) {
-            avifRGBImageFreePixels(&rgb);
             return -14;
         }
         cg = UHDR_CG_BT_2100;
@@ -412,7 +413,6 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
           (int)tc, (int)primaries, is_pq ? 1 : 0, is_hlg ? 1 : 0, (int)cg,
           need_bt2020_to_709 ? 1 : 0, out_has_gainmap ? *out_has_gainmap : 0);
 
-    avifRGBImageFreePixels(&rgb);
     return 0;
 }
 

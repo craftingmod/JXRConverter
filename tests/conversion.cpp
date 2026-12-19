@@ -1154,6 +1154,14 @@ static void webp_outputs(const fs::path& dir) {
     o.target=jxrc::Target::png;o.quality.auto_bit_depth=false;o.quality.png_depth=8;
     const auto reference=dir/"webp-tone-reference.png";session.convert(reference,o);
     check(load(reference).pixels==after.pixels,"WebP and PNG SDR quantization differ");
+    for(auto mapper:{jxrc::SdrToneMapper::mpcvr,jxrc::SdrToneMapper::extended_reinhard}) {
+        o.sdr_tone_mapper=mapper;
+        for(bool enabled:{true,false,true}) {
+            o.sdr_tone_map=enabled;
+            check(session.convert_bytes(o).data==jxrc::ConversionSession(hdr).convert_bytes(o).data,
+                  "Replacing or disabling the cached tone map changed the output");
+        }
+    }
 }
 
 static void png_outputs(const fs::path& dir) {
@@ -1658,6 +1666,17 @@ static void heif_source_color(const fs::path& dir) {
 }
 static void heif_gainmaps(const fs::path& dir,const fs::path& jpeg_gain) {
     heif_source_color(dir);
+    {
+        jxrc::ConversionSession session(jpeg_gain);
+        jxrc::Options options;
+        options.mode=jxrc::Mode::process;
+        options.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;
+        for(auto target:{jxrc::Target::jpeg,jxrc::Target::jpeg_gainmap,jxrc::Target::jpeg}) {
+            options.target=target;
+            check(session.convert_bytes(options).data==jxrc::ConversionSession(jpeg_gain).convert_bytes(options).data,
+                  "Switching gain-map output changed the reconstructed base");
+        }
+    }
     const auto sdr=dir/"sdr.heic",apple=dir/"apple.heic",oppo=dir/"oppo.heic";write(sdr,heic_sdr_fixture);write(apple,heic_apple_fixture);
     check(is_heif_input(heic_sdr_fixture.data(),heic_sdr_fixture.size()),"HEIC brand detection");
     auto info=jxrc::inspect(sdr);check(info.width==2&&info.height==2&&!info.hdr&&info.bits==8,"HEIC source inspection");

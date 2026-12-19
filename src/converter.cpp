@@ -218,6 +218,23 @@ struct ConversionSession::Impl {
     ImageInfo source;
     std::optional<uhdr_color_gamut_t> destination;
     Options previous;
+
+    // Reuse the previous allocation but keep an incomplete edit out of the cache.
+    std::vector<float> copy_for_tone_mapping() {
+        std::vector<float> pixels;
+        pixels.swap(mapped_sdr);
+        pixels=linear;
+        return pixels;
+    }
+
+    void discard_render() {
+        ready=false;
+        analysis=RenderAnalysis{};
+        std::vector<float>().swap(linear);
+        std::vector<float>().swap(sdr_base);
+        std::vector<float>().swap(mapped_sdr);
+        std::vector<uint8_t>().swap(exif);
+    }
 };
 namespace {
 bool remove_alpha(const Options& o) {return o.transparency_background==TransparencyBackground::white_remove_alpha||o.transparency_background==TransparencyBackground::black_remove_alpha;}
@@ -589,7 +606,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     load(cancelled);
     const auto& bytes=cache.bytes;
     const int format=decoded?6:cache.format;
-    if(decoded)cache.ready=false;
+    if(decoded)cache.discard_render();
+    if(!o.sdr_tone_map)std::vector<float>().swap(cache.mapped_sdr);
     std::optional<RegularImage> raster_storage;
     auto* regular=decoded?&decoded->image:nullptr;
     const auto load_regular=[&] {
@@ -765,8 +783,17 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         }
         auto& linear=cache.linear;auto& sdr_base=cache.sdr_base;auto& exif=cache.exif;
         auto& w=cache.w;auto& h=cache.h;auto& gamut=cache.gamut;
-        if(!cache.ready || cache.destination!=policy.destination || processing_key(cache.previous,format)!=processing_key(o,format)) {
-            cache.ready=false;cache.scrgb=false;linear.clear();sdr_base.clear();cache.mapped_sdr.clear();cache.mapped_shoulder=cache.mapped_range=-1.f;exif.clear();w=h=0;gamut=UHDR_CG_BT_709;
+        // Only gain-map encoders consume the paired SDR rendition. A later
+        // request for that plane must rebuild a render decoded without it.
+        const bool need_base=full_gainmap&&gain_target(o.target);
+        if(!cache.ready || (need_base&&sdr_base.empty()) || cache.destination!=policy.destination || processing_key(cache.previous,format)!=processing_key(o,format)) {
+            cache.discard_render();
+            struct DiscardIncomplete {
+                Impl& cache;
+                ~DiscardIncomplete(){if(!cache.ready)cache.discard_render();}
+            } cleanup{cache};
+            cache.scrgb=false;w=h=0;gamut=UHDR_CG_BT_709;
+            auto* paired_base=need_base?&sdr_base:nullptr;
             bool hdr=false;int gain=0,transfer=0,rc=0;unsigned raster_orientation=1;
             // Exposure must precede filtering. Paired gain-map planes must stay aligned.
             const unsigned resize_edge=o.exposure||gainmap?0:o.max_edge;
@@ -782,11 +809,11 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(regular) {
                     w=regular->width;h=regular->height;
                     regular_to_linear(*regular,linear,gamut);
-                } else jpeg_linear(bytes,linear,w,h,gamut,hdr,0,&sdr_base);
+                } else jpeg_linear(bytes,linear,w,h,gamut,hdr,0,paired_base);
             }
-            else if(format==1)rc=decode_avif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gain,&transfer,&gamut,o.keep_exif?&exif:nullptr,&sdr_base,resize_edge);
-            else if(format==7)rc=decode_heif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,o.keep_exif?&exif:nullptr,&sdr_base,resize_edge);
-            else if(format==3)rc=decode_jxl_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,&hdr,&transfer,(cache.source.scrgb?convert_gamut(o):(o.extended_bt2020&&!o.srgb_clamp)),o.keep_exif?&exif:nullptr,&sdr_base,resize_edge);
+            else if(format==1)rc=decode_avif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gain,&transfer,&gamut,o.keep_exif?&exif:nullptr,paired_base,resize_edge);
+            else if(format==7)rc=decode_heif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,o.keep_exif?&exif:nullptr,paired_base,resize_edge);
+            else if(format==3)rc=decode_jxl_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,&hdr,&transfer,(cache.source.scrgb?convert_gamut(o):(o.extended_bt2020&&!o.srgb_clamp)),o.keep_exif?&exif:nullptr,paired_base,resize_edge);
             else if(format==4) {
                 if(!policy.force_render && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !o.max_edge && (!convert_gamut(o) || o.mode==Mode::preserve))
                     cache.scrgb=decode_jxr_scrgb(bytes.data(),bytes.size(),linear,w,h,cache.half_jxr);
@@ -808,6 +835,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 rc=decode_raw_f32(bytes.data(),bytes.size(),o.raw,hdr_target(o.target),o.max_edge,linear,sdr_base,w,h,cg);
                 gamut=cg==2?UHDR_CG_BT_2100:cg==1?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_709;
             }
+            // The owned raster is no longer needed once the linear pixels exist.
+            raster_storage.reset();
             require(rc==0&&w&&h&&fits_working_image(w,h)&&
                     linear.size()==size_t(w)*h*4,
                     "Image decode failed (codec "+std::to_string(rc)+")");
@@ -855,14 +884,15 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         q.exif=output_exif.data();q.exif_size=output_exif.size();
         // A reconstructed base + gain map has F32 precision, regardless of
         // either encoded plane's depth. Quantize it at the selected export depth.
-        q.source_bits=full_gainmap||policy.hdr_precision||format==5?32:decoded?regular->bits:cache.source.bits;
+        q.source_bits=full_gainmap||policy.hdr_precision||format==5?32:decoded?decoded->image.bits:cache.source.bits;
         q.analysis=&cache.analysis;
         const bool gain_output=gain_target(o.target);
         if(o.sdr_tone_map&&(sdr_target||gain_output)&&!cache.scrgb) {
             const float peak=cache.analysis.peak();
             if(mpcvr&&peak>1.f) {
                 if(cache.mapped_sdr.empty()||cache.mapped_mapper!=o.sdr_tone_mapper) {
-                    cache.mapped_sdr=tone_map_mpcvr_base(linear,gamut,double(peak)*kSdrWhiteNits);
+                    auto mapped=cache.copy_for_tone_mapping();
+                    cache.mapped_sdr=tone_map_mpcvr_base(std::move(mapped),gamut,double(peak)*kSdrWhiteNits);
                     cache.mapped_mapper=o.sdr_tone_mapper;
                 }
             } else if(peak>1.f||tonal_edits) {
@@ -872,10 +902,12 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                     std::min(peak*kSdrWhiteNits,float(o.sdr_hdr_range_nits));
                 if(cache.mapped_sdr.empty()||cache.mapped_shoulder!=o.sdr_shoulder||cache.mapped_range!=range||cache.mapped_mapper!=o.sdr_tone_mapper||cache.mapped_color_mapping!=o.sdr_color_mapping||cache.mapped_zones!=zones||cache.mapped_auto_range!=o.sdr_auto_hdr_range||cache.mapped_cap!=o.sdr_hdr_range_nits||cache.mapped_auto_curve!=o.sdr_auto_tone_curve) {
                     const int cg=gamut==UHDR_CG_BT_2100?2:gamut==UHDR_CG_DISPLAY_P3?1:0;
-                    cache.mapped_sdr=map_sdr_pixels(linear,cg,range,o);
+                    auto mapped=cache.copy_for_tone_mapping();
+                    map_sdr_pixels_inplace(mapped,cg,range,o);
+                    cache.mapped_sdr=std::move(mapped);
                     cache.mapped_shoulder=o.sdr_shoulder;cache.mapped_range=range;cache.mapped_mapper=o.sdr_tone_mapper;cache.mapped_color_mapping=o.sdr_color_mapping;cache.mapped_zones=zones;cache.mapped_auto_range=o.sdr_auto_hdr_range;cache.mapped_cap=o.sdr_hdr_range_nits;cache.mapped_auto_curve=o.sdr_auto_tone_curve;
                 }
-            } else cache.mapped_sdr.clear();
+            } else std::vector<float>().swap(cache.mapped_sdr);
         }
         if(frame) {
             frame->width=w;frame->height=h;

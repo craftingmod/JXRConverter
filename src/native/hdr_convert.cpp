@@ -434,6 +434,10 @@ bool decode_jxr_from_memory(const uint8_t* data, size_t len, std::vector<Sample>
         }
     };
 
+    struct DecoderCleanup {
+        decltype(release_all)& release;
+        ~DecoderCleanup() { release(); }
+    } cleanup{release_all};
     ERR err = PKCreateFactory(&factory, PK_SDK_VERSION);
     if (Failed(err) || !factory) {
         ALOGE("PKCreateFactory failed: %d", err);
@@ -442,25 +446,21 @@ bool decode_jxr_from_memory(const uint8_t* data, size_t len, std::vector<Sample>
     err = PKCreateCodecFactory(&codecFactory, WMP_SDK_VERSION);
     if (Failed(err) || !codecFactory) {
         ALOGE("PKCreateCodecFactory failed: %d", err);
-        release_all();
         return false;
     }
     err = factory->CreateStreamFromMemory(&stream, const_cast<uint8_t*>(data), len);
     if (Failed(err) || !stream) {
         ALOGE("CreateStreamFromMemory failed: %d", err);
-        release_all();
         return false;
     }
     err = PKImageDecode_Create_WMP(&decoder);
     if (Failed(err) || !decoder) {
         ALOGE("PKImageDecode_Create_WMP failed: %d", err);
-        release_all();
         return false;
     }
     err = decoder->Initialize(decoder, stream);
     if (Failed(err)) {
         ALOGE("decoder Initialize failed: %d", err);
-        release_all();
         return false;
     }
     /* Stream owned by decoder after Initialize (hdr branch). */
@@ -475,7 +475,6 @@ bool decode_jxr_from_memory(const uint8_t* data, size_t len, std::vector<Sample>
     const auto width=decoder->WMP.wmiI.cWidth,height=decoder->WMP.wmiI.cHeight;
     if (!fits_working_image(width,height)) {
         ALOGE("JPEG XR dimensions out of range");
-        release_all();
         return false;
     }
 
@@ -483,7 +482,6 @@ bool decode_jxr_from_memory(const uint8_t* data, size_t len, std::vector<Sample>
     err = decoder->GetPixelFormat(decoder, &guid);
     if (Failed(err)) {
         ALOGE("GetPixelFormat failed: %d", err);
-        release_all();
         return false;
     }
     JxrPix pix = classify_guid(guid);
@@ -500,7 +498,6 @@ bool decode_jxr_from_memory(const uint8_t* data, size_t len, std::vector<Sample>
     }
     if (pix == JxrPix::Unsupported) {
         log_unsupported_guid(guid);
-        release_all();
         return false;
     }
 
@@ -525,7 +522,6 @@ bool decode_jxr_from_memory(const uint8_t* data, size_t len, std::vector<Sample>
      * produces vertical stripe garbage). Integer SDR expands below with sRGB EOTF. */
     if (!setup_full_frame(decoder, &guid, thumbnail_edge)) {
         ALOGE("setup_full_frame failed");
-        release_all();
         return false;
     }
 
@@ -556,7 +552,6 @@ bool decode_jxr_from_memory(const uint8_t* data, size_t len, std::vector<Sample>
     if (PixelFormatLookup(&pi, LOOKUP_FORWARD) != WMP_errSuccess || pi.cbitUnit == 0 ||
         (pi.cbitUnit % 8) != 0) {
         ALOGE("bad cbitUnit");
-        release_all();
         return false;
     }
     const U32 bytes_per_pixel = pi.cbitUnit / 8u;
@@ -572,7 +567,6 @@ bool decode_jxr_from_memory(const uint8_t* data, size_t len, std::vector<Sample>
     err = decoder->Copy(decoder, &rect, raw.data(), static_cast<U32>(stride));
     if (Failed(err)) {
         ALOGE("Copy failed: %d", err);
-        release_all();
         return false;
     }
 
@@ -887,14 +881,15 @@ struct JpegMemory {
     ~JpegMemory() { std::free(data); }
 };
 
-void write_export_exif(j_compress_ptr encoder, const StillEncodeQuality& quality) {
-    if (!quality.exif_size) return;
+std::vector<uint8_t> jpeg_exif_payload(const StillEncodeQuality& quality) {
+    if (!quality.exif_size) return {};
     std::vector<uint8_t> payload{'E', 'x', 'i', 'f', 0, 0};
     payload.insert(payload.end(), quality.exif, quality.exif + quality.exif_size);
-    jpeg_write_marker(encoder, JPEG_APP0 + 1, payload.data(), static_cast<unsigned>(payload.size()));
+    return payload;
 }
 
-int encode_srgb_jpeg_u8(unsigned w, unsigned h, const uint8_t* rgba, const char* out_path,
+template<class Sample>
+int encode_srgb_jpeg(unsigned w, unsigned h, const Sample* rgba, const char* out_path,
                         uhdr_color_gamut_t cg, StillEncodeQuality quality = 1, JpegMemory* memory = nullptr);
 
 
@@ -936,12 +931,6 @@ int encode_baseline_sdr_jpeg(unsigned w, unsigned h, const uint16_t* rgba, const
         }
     });
 
-    FILE* fp = mem_out ? nullptr : open_output_file(out_path);
-    if (!mem_out && !fp) {
-        ALOGE("fopen baseline JPEG failed: %s", out_path ? out_path : "");
-        return -31;
-    }
-
     // APP2 payload includes the ICC_PROFILE identifier. The curve is sRGB;
     // the profile primaries match the samples.
     std::shared_ptr<ultrahdr::DataStruct> icc =
@@ -968,6 +957,13 @@ int encode_baseline_sdr_jpeg(unsigned w, unsigned h, const uint16_t* rgba, const
             rgb[i * 3 + 2] = linear_to_srgb_u8(b);
         }
         icc = ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB, UHDR_CG_BT_709);
+    }
+
+    const auto exif = jpeg_exif_payload(quality);
+    FILE* fp = mem_out ? nullptr : open_output_file(out_path);
+    if (!mem_out && !fp) {
+        ALOGE("fopen baseline JPEG failed: %s", out_path ? out_path : "");
+        return -31;
     }
 
     jpeg_compress_struct cinfo{};
@@ -998,7 +994,7 @@ int encode_baseline_sdr_jpeg(unsigned w, unsigned h, const uint16_t* rgba, const
     cinfo.comp_info[2].h_samp_factor = 1;
     cinfo.comp_info[2].v_samp_factor = 1;
     jpeg_start_compress(&cinfo, TRUE);
-    write_export_exif(&cinfo, quality);
+    if (!exif.empty()) jpeg_write_marker(&cinfo, JPEG_APP0 + 1, exif.data(), static_cast<unsigned>(exif.size()));
     if (icc && icc->getData() && icc->getLength() > 0) {
         // Same as libultrahdr JpegEncoderHelper: APP2 + ICC_PROFILE payload.
         const auto len = static_cast<unsigned int>(icc->getLength());
@@ -1083,7 +1079,9 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
         return encode_baseline_sdr_jpeg(w, h, rgba, out_path, cg, quality);
     }
 
-    uhdr_codec_private_t* enc = uhdr_create_encoder();
+    std::unique_ptr<uhdr_codec_private_t, decltype(&uhdr_release_encoder)> owner(
+        uhdr_create_encoder(), uhdr_release_encoder);
+    auto* enc = owner.get();
     if (!enc) {
         ALOGE("uhdr_create_encoder failed");
         return -1;
@@ -1102,7 +1100,6 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
     uhdr_error_info_t err = uhdr_enc_set_raw_image(enc, &img, UHDR_HDR_IMG);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_raw_image: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -2;
     }
 
@@ -1111,32 +1108,28 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
         payload.insert(payload.end(),quality.exif,quality.exif+quality.exif_size);
         uhdr_mem_block_t metadata{};metadata.data=payload.data();metadata.data_sz=metadata.capacity=payload.size();
         err=uhdr_enc_set_exif_data(enc,&metadata);
-        if(err.error_code!=UHDR_CODEC_OK){uhdr_release_encoder(enc);return -6;}
+        if(err.error_code!=UHDR_CODEC_OK)return -6;
     }
     // Quality: base + multi-channel gain map (libultrahdr default is 95/95).
     err = uhdr_enc_set_quality(enc, export_jpeg_quality(quality), UHDR_BASE_IMG);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_quality base: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -6;
     }
     err = uhdr_enc_set_quality(enc, quality.jpeg_gain_map_quality(), UHDR_GAIN_MAP_IMG);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_quality gainmap: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -6;
     }
     err = uhdr_enc_set_using_multi_channel_gainmap(enc, quality.gain_map_rgb() ? 1 : 0);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_using_multi_channel_gainmap: %s",
               err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -6;
     }
     err = uhdr_enc_set_gainmap_gamma(enc, 1.0f);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_gainmap_gamma: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -6;
     }
     // Keep the primary rendition at full size. Mid/Low and the custom downsize
@@ -1144,19 +1137,16 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
     err = uhdr_enc_set_gainmap_scale_factor(enc, quality.jpeg_gain_map_scale());
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_gainmap_scale_factor: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -6;
     }
     err = uhdr_enc_set_preset(enc, UHDR_USAGE_BEST_QUALITY);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_preset: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -6;
     }
     err = uhdr_enc_set_output_format(enc, UHDR_CODEC_JPG);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_output_format: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -6;
     }
 
@@ -1164,7 +1154,6 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
     err = uhdr_enc_set_min_max_content_boost(enc, 1.0f, content_peak);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_min_max_content_boost: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -7;
     }
     // Sets displayRatioForFullHdr / hdr_capacity_max ≈ peak_nits / 203.
@@ -1172,7 +1161,6 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_target_display_peak_brightness: %s",
               err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -7;
     }
 
@@ -1203,16 +1191,14 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
     err = uhdr_enc_set_raw_image(enc, &sdr_img, UHDR_SDR_IMG);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_raw_image sdr: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -8;
     }
 
     // API-2: keep the raw SDR plane for gain-map computation and provide the
     // already encoded 4:4:4 rendition for assembly, avoiding internal 4:2:0 encode.
     JpegMemory base_jpeg;
-    const int rc = encode_srgb_jpeg_u8(w, h, sdr_base, nullptr, cg, quality, &base_jpeg);
+    const int rc = encode_srgb_jpeg(w, h, sdr_base, nullptr, cg, quality, &base_jpeg);
     if (rc != 0) {
-        uhdr_release_encoder(enc);
         return rc;
     }
     uhdr_compressed_image_t base_img{};
@@ -1225,7 +1211,6 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
     err = uhdr_enc_set_compressed_image(enc, &base_img, UHDR_SDR_IMG);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_enc_set_compressed_image: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -9;
     }
 
@@ -1235,23 +1220,19 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
     err = uhdr_encode(enc);
     if (err.error_code != UHDR_CODEC_OK) {
         ALOGE("uhdr_encode: %s", err.has_detail ? err.detail : "error");
-        uhdr_release_encoder(enc);
         return -3;
     }
     uhdr_compressed_image_t* stream = uhdr_get_encoded_stream(enc);
     if (!stream || !stream->data || stream->data_sz == 0) {
         ALOGE("uhdr_get_encoded_stream empty");
-        uhdr_release_encoder(enc);
         return -4;
     }
     if (!write_file(out_path, stream->data, stream->data_sz)) {
         ALOGE("write Ultra HDR failed: %s", out_path);
-        uhdr_release_encoder(enc);
         return -5;
     }
     ALOGI("Wrote Ultra HDR %ux%u peak=%.2f cg=%d → %s (%zu bytes)", w, h, content_peak, (int)cg,
           out_path, stream->data_sz);
-    uhdr_release_encoder(enc);
     return 0;
 }
 
@@ -1328,10 +1309,19 @@ void unpremultiply_u8(uint8_t* rgba, size_t pixels) {
     });
 }
 
-int encode_srgb_jpeg_u8(unsigned w, unsigned h, const uint8_t* rgba, const char* out_path,
+template<class Sample>
+int encode_srgb_jpeg(unsigned w, unsigned h, const Sample* rgba, const char* out_path,
                         uhdr_color_gamut_t cg, StillEncodeQuality quality, JpegMemory* memory) {
     auto* mem_out = memory ? nullptr : active_memory_output();
     if (!rgba || (!out_path && !memory && !mem_out) || w == 0 || h == 0) return -40;
+    // Construct non-trivial state before libjpeg's longjmp error boundary.
+    const auto exif = jpeg_exif_payload(quality);
+    auto icc = ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB, cg);
+    if (!icc || !icc->getData() || !icc->getLength()) return -43;
+    if (icc->getLength() > 65533u) return -44;
+    const auto len = static_cast<unsigned int>(icc->getLength());
+    std::vector<uint8_t> converted;
+    if constexpr (std::is_same_v<Sample,float>) converted.resize(size_t(w) * 4);
     FILE* fp = (memory || mem_out) ? nullptr : open_output_file(out_path);
     if (!memory && !mem_out && !fp) return -41;
     jpeg_compress_struct cinfo{};
@@ -1362,22 +1352,23 @@ int encode_srgb_jpeg_u8(unsigned w, unsigned h, const uint8_t* rgba, const char*
     cinfo.comp_info[2].h_samp_factor = 1;
     cinfo.comp_info[2].v_samp_factor = 1;
     jpeg_start_compress(&cinfo, TRUE);
-    write_export_exif(&cinfo, quality);
-    auto icc = ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB, cg);
-    if (!icc || !icc->getData() || icc->getLength() == 0) {
-        jpeg_destroy_compress(&cinfo);
-        if (fp) fclose(fp);
-        return -43;
-    }
-    const auto len = static_cast<unsigned int>(icc->getLength());
-    if (len > 65533u) {
-        jpeg_destroy_compress(&cinfo);
-        if (fp) fclose(fp);
-        return -44;
-    }
+    if (!exif.empty()) jpeg_write_marker(&cinfo, JPEG_APP0 + 1, exif.data(), static_cast<unsigned>(exif.size()));
     jpeg_write_marker(&cinfo, JPEG_APP0 + 2, static_cast<const JOCTET*>(icc->getData()), len);
     while (cinfo.next_scanline < cinfo.image_height) {
-        JSAMPROW row = const_cast<uint8_t*>(rgba) + static_cast<size_t>(cinfo.next_scanline) * w * 4;
+        const auto* src = rgba + size_t(cinfo.next_scanline) * w * 4;
+        JSAMPROW row;
+        if constexpr (std::is_same_v<Sample,float>) {
+            const float background = quality.transparency_background_white ? 1.f : 0.f;
+            row = converted.data();
+            for (unsigned x = 0; x < w; ++x, src += 4) {
+                const float alpha = std::isfinite(src[3]) ? std::clamp(src[3], 0.f, 1.f) : 0.f;
+                for (unsigned c = 0; c < 3; ++c)
+                    row[x*4+c] = linear_to_srgb_u8((alpha > 0.f ? src[c]*alpha : 0.f) + background*(1.f-alpha));
+                row[x*4+3] = 255;
+            }
+        } else {
+            row = const_cast<uint8_t*>(src);
+        }
         jpeg_write_scanlines(&cinfo, &row, 1);
     }
     jpeg_finish_compress(&cinfo);
@@ -1455,7 +1446,7 @@ int encode_still_export(const uint8_t* src, size_t src_len, unsigned w, unsigned
         }
         return encode_jxl_f16(w, h, linear.data(), cg, true, out_path, quality, mode == kExportJxlPq);
     }
-    return encode_srgb_jpeg_u8(w, h, rgba, out_path, cg, quality);
+    return encode_srgb_jpeg(w, h, rgba, out_path, cg, quality);
 }
 
 
@@ -1475,15 +1466,7 @@ int encode_still_export_f32(const float* src,unsigned w,unsigned h,int gamut,int
         return encode_jxl_f32(w,h,src,cg,mode!=kExportJxl,path,quality,mode==kExportJxlPq);
     if(mode>=kExportAvif&&mode<=kExportAvifGainMap)
         return encode_avif_f32(w,h,src,cg,mode-kExportAvif,path,quality,sdr_base);
-    if(mode==kExportJpeg) {
-        std::vector<uint8_t> rgba(pixels*4);
-        for(size_t i=0;i<pixels;++i) {
-            const float alpha=std::isfinite(src[i*4+3])?std::clamp(src[i*4+3],0.f,1.f):0.f;
-            for(unsigned c=0;c<3;++c)rgba[i*4+c]=linear_to_srgb_u8((alpha>0.f?src[i*4+c]*alpha:0.f)+background*(1.f-alpha));
-            rgba[i*4+3]=255;
-        }
-        return encode_srgb_jpeg_u8(w,h,rgba.data(),path,cg,quality);
-    }
+    if(mode==kExportJpeg)return encode_srgb_jpeg(w,h,src,path,cg,quality);
     // Ultra HDR's public codec accepts linear half, not float32. Narrow only at
     // this external boundary; its JPEG base is necessarily 8-bit.
     std::vector<uint16_t> half(pixels*4);std::vector<uint8_t> base(sdr_base?pixels*4:0);
