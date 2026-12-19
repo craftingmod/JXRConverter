@@ -102,6 +102,7 @@ RegularImage decode_png(const uint8_t* data,size_t size,bool metadata_only=false
                   "Unsupported PNG CICP encoding (requires supported primaries and full-range RGB)");
             saw_cicp=true;
         }
+        if(!std::memcmp(p+4,"IEND",4))break;
         at+=size_t(n)+12;
     }
     PngInput input{data,size};std::vector<png_bytep> rows;

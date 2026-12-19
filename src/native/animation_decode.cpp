@@ -210,7 +210,7 @@ struct PngChunk {
 };
 template<class Function>
 void png_chunks(const uint8_t* data,size_t size,const Function& consume) {
-    for(size_t at=8;size-at>=12;) {
+    for(size_t at=8;size>=at&&size-at>=12;) {
         const PngChunk chunk{data+at+4,be32(data+at)};
         require(chunk.size<=size-at-12&&chunk.size<=0x7fffffffu,"Truncated PNG chunk");
         if(!consume(chunk))return;
