@@ -1,6 +1,6 @@
 {
   "name": "yuuka-image",
-  "version": "0.0.13-jxr065",
+  "version": "0.0.14-jxr065",
   "description": "Sharp-style fluent HDR image converter for Node.js and Bun powered by JXRConverter",
   "type": "module",
   "main": "./dist/index.js",
