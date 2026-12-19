@@ -1743,8 +1743,8 @@ static void non_gain_full_routes(const fs::path& dir) {
         check(!jxrc::inspect(input).gainmap,"Non-gain-map routing fixture has a gain map");
         jxrc::Options options;options.mode=jxrc::Mode::process;options.target=jxrc::Target::jxl;
         options.quality.preset=jxrc::Preset::lossless;
-        const auto baseline=dir/(input.stem().string()+"-auto.jxl");
-        const auto full=dir/(input.stem().string()+"-full.jxl");
+        const auto baseline=dir/(input.filename().string()+"-auto.jxl");
+        const auto full=dir/(input.filename().string()+"-full.jxl");
         jxrc::convert(input,baseline,options);
         options.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;
         jxrc::convert(input,full,options);
