@@ -173,7 +173,7 @@ int avif_decode_threads() {
 
 /**
  * Shrink YUV to the reader/thumb long edge before gain-map apply and YUV→RGB.
- * dav1d has already reconstructed the full frame. [max_edge] 0 keeps it.
+ * The AV1 decoder has already reconstructed the full frame. [max_edge] 0 keeps it.
  * @return false when the image was left unusable.
  */
 bool scale_avif_to_max_edge(avifImage* image, unsigned max_edge) {
@@ -437,8 +437,10 @@ int decode_avif_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_r
     dec->ignoreXMP = AVIF_TRUE;
     // Default decode skips the gain-map item. ISO 21496-1 AVIF needs those pixels.
     dec->imageContentToDecode = base_only?AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA:AVIF_IMAGE_CONTENT_ALL;
-    // dav1d API 7 uses this as the tile-thread pool (one still, so frame delay stays 1).
-    dec->maxThreads = max_edge && std::is_same_v<Sample,float> ? std::min(2,avif_decode_threads()) : avif_decode_threads();
+    // With more than one thread libaom's row-parallel decoder allocates
+    // coefficient buffers for every source superblock, even for tiny outputs.
+    // Limit only AV1 decoding for resized exports. RGB conversion has its own budget.
+    dec->maxThreads = max_edge && std::is_same_v<Sample,float> ? 1 : avif_decode_threads();
     avifResult r = avifDecoderSetIOMemory(dec, data, len);
     if (r != AVIF_RESULT_OK) {
         ALOGE("avifDecoderSetIOMemory: %s", avifResultToString(r));
