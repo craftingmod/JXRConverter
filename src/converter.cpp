@@ -200,6 +200,7 @@ void validate(const Options& o) {
 struct ConversionSession::Impl {
     std::filesystem::path input;
     bool from_memory = false;
+    bool reuse_render = true;
     std::vector<uint8_t> bytes,exif;
     std::vector<float> linear,sdr_base;
     std::vector<float> mapped_sdr;
@@ -284,16 +285,20 @@ ConversionSession::ConversionSession(std::vector<uint8_t> input_bytes):impl_(new
     impl_->bytes=std::move(input_bytes);
 }
 ConversionSession::~ConversionSession()=default;
+void ConversionSession::set_render_reuse(bool enabled) { impl_->reuse_render=enabled; }
 Result convert(const std::filesystem::path& input,const std::filesystem::path& output,const Options& o) {
-    return ConversionSession(input).convert(output,o);
+    ConversionSession session(input);
+    session.set_render_reuse(false);
+    return session.convert(output,o);
 }
 BufferResult convert_bytes(const uint8_t* input,size_t size,const Options& o,const std::function<bool()>& cancelled) {
     require(input&&size>0&&size<=512u*1024*1024,"Input must be 1 byte to 512 MiB");
-    return ConversionSession(std::vector<uint8_t>(input,input+size)).convert_bytes(o,cancelled);
+    ConversionSession session(std::vector<uint8_t>(input,input+size));
+    session.set_render_reuse(false);
+    return session.convert_bytes(o,cancelled);
 }
 BufferResult convert_bytes(const std::vector<uint8_t>& input,const Options& o,const std::function<bool()>& cancelled) {
-    require(!input.empty()&&input.size()<=512u*1024*1024,"Input must be 1 byte to 512 MiB");
-    return ConversionSession(input).convert_bytes(o,cancelled);
+    return convert_bytes(input.data(),input.size(),o,cancelled);
 }
 Result ConversionSession::convert(const std::filesystem::path& output,const Options& o) {
     return convert_frames(output,o,false,{},{});
@@ -947,7 +952,11 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         } else if(o.target==Target::webp) {
             rc=encode_webp_f32(w,h,export_pixels,gamut,path.c_str(),q);
         } else if(o.target==Target::jxl_gainmap) {
-            rc=encode_jxl_gain_map(w,h,linear.data(),gamut,path.c_str(),q,export_base);
+            // Split animation frames are never reused. For stills, preserve
+            // the render by default so later outputs can share its analysis.
+            rc=encode_jxl_gain_map(w,h,linear.data(),gamut,path.c_str(),q,export_base,[&] {
+                if(decoded || !cache.reuse_render)cache.discard_render();
+            });
         } else if(o.target==Target::jxl_hlg) {
             rc=encode_jxl_f32(w,h,linear.data(),gamut,true,path.c_str(),q,false,true);
         } else if(o.target==Target::avif_hlg) {

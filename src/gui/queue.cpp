@@ -366,6 +366,7 @@ void ConversionQueue::pump() {
             auto& stored=sessions_[job.input];
             if(!stored)stored=std::make_shared<ConversionSession>(nativePath(job.input));
             session=stored;
+            session->set_render_reuse(remaining_.value(job.input)>1);
         }
         emit outputStarted(job.batch,job.input,job.output);
         updateJobStatus(job,"Converting");

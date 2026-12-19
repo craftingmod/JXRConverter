@@ -213,6 +213,7 @@ int run(const std::vector<std::string>& argv) {
     if(!target)throw std::invalid_argument("--target is required");
     if(custom) {if(preset&&o.quality.preset!=jxrc::Preset::custom)throw std::invalid_argument("Custom quality flags conflict with the selected preset");o.quality.preset=jxrc::Preset::custom;}
     jxrc::ConversionSession session(std::filesystem::u8path(argv[1]));
+    session.set_render_reuse(false);
     std::vector<std::filesystem::path> written;
     const auto output=std::filesystem::u8path(argv[2]);
     const auto result=animated?session.convert_animation(output,o):session.convert_frames(output,o,false,{},

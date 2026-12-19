@@ -299,6 +299,12 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
             session.convert(smaller,reduced);
             const auto smallerBytes=read(smaller);
             decode_jxl_gain(jxl_gain_bundle(smallerBytes),8,6,8);
+            jxrc::ConversionSession last(sourceBytes);
+            last.set_render_reuse(false);
+            check(last.convert_bytes(reduced).data==smallerBytes,"Early release changed tone-mapped JXL gain map");
+            last.set_render_reuse(true);
+            check(last.convert_bytes(options).data==encoded,"Session failed to rebuild the paired SDR base after release");
+            check(jxrc::convert_bytes(sourceBytes,reduced).data==smallerBytes,"One-shot JXL gain map differs from cached output");
             std::vector<float> toneMapped;
             check(decode_jxl_base_to_linear_f32(smallerBytes.data(),smallerBytes.size(),toneMapped,w,h,&gamut,
                                                 nullptr)==0&&toneMapped!=decodedBase,"JXL tone-mapped base");
