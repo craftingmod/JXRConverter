@@ -1,5 +1,5 @@
 #include "image_size.h"
-#include "regular_decode.h"
+#include "raster_resize.h"
 #include "animation_decode.h"
 #include "linear_color_profile.h"
 #include "hdr_encode.h"
@@ -80,7 +80,7 @@ void png_read(png_structp png, png_bytep out, png_size_t count) {
 // combinations) are recoverable. Keep libpng's fatal errors and strict CRC
 // validation, but do not turn a usable PNG into a failed thumbnail.
 void png_warning(png_structp, png_const_charp text) { std::fprintf(stderr,"PNG warning: %s\n",text); }
-RegularImage decode_png(const uint8_t* data,size_t size,bool metadata_only=false,bool* animated=nullptr) {
+RegularImage decode_png(const uint8_t* data,size_t size,bool metadata_only=false,bool* animated=nullptr,RasterResize* resize=nullptr) {
     RegularImage image;image.format="PNG";
     bool saw_cicp=false,saw_idat=false;
     for(size_t at=8;at+12<=size;) {
@@ -151,12 +151,21 @@ RegularImage decode_png(const uint8_t* data,size_t size,bool metadata_only=false
     if(color==PNG_COLOR_TYPE_GRAY || color==PNG_COLOR_TYPE_GRAY_ALPHA)png_set_gray_to_rgb(png);
     if(!(color & PNG_COLOR_MASK_ALPHA) && !transparency)png_set_add_alpha(png,depth==16?65535:255,PNG_FILLER_AFTER);
     const uint16_t endian=1;if(depth==16 && *reinterpret_cast<const uint8_t*>(&endian))png_set_swap(png);
-    png_set_interlace_handling(png);png_read_update_info(png,info);
+    const int passes=png_set_interlace_handling(png);png_read_update_info(png,info);
     const size_t stride=size_t(image.width)*4*(image.bits/8);
     check(png_get_rowbytes(png,info)==stride,"Unsupported PNG row layout");
-    image.pixels.resize(stride*image.height);rows.resize(image.height);
-    for(unsigned y=0;y<image.height;++y)rows[y]=image.pixels.data()+stride*y;
-    png_read_image(png,rows.data());png_read_end(png,end);
+    if(resize&&passes==1&&resize->start(image)) {
+        image.pixels.resize(stride);
+        for(unsigned y=0;y<image.height;++y) {
+            png_read_row(png,image.pixels.data(),nullptr);
+            resize->add(image,y);
+        }
+    } else {
+        image.pixels.resize(stride*image.height);rows.resize(image.height);
+        for(unsigned y=0;y<image.height;++y)rows[y]=image.pixels.data()+stride*y;
+        png_read_image(png,rows.data());
+    }
+    png_read_end(png,end);
     png_uint_32 exif_size=0;png_bytep exif=nullptr;
     if(png_get_eXIf_1(png,info,&exif_size,&exif) || png_get_eXIf_1(png,end,&exif_size,&exif))copy_metadata(image.exif,exif,exif_size);
     image.orientation=regular_orientation(image.exif);return image;
@@ -200,7 +209,7 @@ int tiff_close(thandle_t){return 0;}
 toff_t tiff_size(thandle_t h){return static_cast<TiffInput*>(h)->size;}
 int tiff_map(thandle_t,void**,toff_t*){return 0;}
 void tiff_unmap(thandle_t,void*,toff_t){}
-RegularImage decode_tiff(const uint8_t* data,size_t size,bool metadata_only=false) {
+RegularImage decode_tiff(const uint8_t* data,size_t size,bool metadata_only=false,RasterResize* resize=nullptr) {
     RegularImage image;image.format="TIFF";TiffInput input{data,size};
     std::unique_ptr<TIFF,decltype(&TIFFClose)> tiff(TIFFClientOpen("memory","rm",&input,tiff_read,tiff_write,tiff_seek,tiff_close,tiff_size,tiff_map,tiff_unmap),TIFFClose);
     check(bool(tiff),"Invalid TIFF");auto* tif=tiff.get();
@@ -238,10 +247,11 @@ RegularImage decode_tiff(const uint8_t* data,size_t size,bool metadata_only=fals
     // Multiple pages are deliberately rejected rather than exporting one silently.
     check(TIFFNumberOfDirectories(tif)==1,"Multipage TIFF is not supported for still conversion");
     if(metadata_only)return image;
+    const bool stream=resize&&!floating&&!TIFFIsTiled(tif)&&planar==PLANARCONFIG_CONTIG&&resize->start(image);
     if(floating) {
         image.floating_pixels.resize(size_t(image.width)*image.height*4);
         for(size_t i=3;i<image.floating_pixels.size();i+=4)image.floating_pixels[i]=1;
-    } else image.pixels.resize(size_t(image.width)*image.height*4*(bits/8));
+    } else image.pixels.resize(size_t(image.width)*(stream?1:image.height)*4*(bits/8));
     auto store=[&](unsigned x,unsigned y,unsigned c,const uint8_t* src){
         if(floating) {
             float value=0;
@@ -281,7 +291,8 @@ RegularImage decode_tiff(const uint8_t* data,size_t size,bool metadata_only=fals
         std::vector<uint8_t> row(static_cast<size_t>(stride));
         for(unsigned p=0;p<planes;++p)for(unsigned y=0;y<image.height;++y) {
             check(TIFFReadScanline(tif,row.data(),y,uint16_t(p))==1,"TIFF row decode failed");
-            for(unsigned x=0;x<image.width;++x)for(unsigned c=0;c<(planes==1?samples:1);++c)store(x,y,planes==1?c:p,row.data()+(size_t(x)*(planes==1?samples:1)+c)*(bits/8));
+            for(unsigned x=0;x<image.width;++x)for(unsigned c=0;c<(planes==1?samples:1);++c)store(x,stream?0:y,planes==1?c:p,row.data()+(size_t(x)*(planes==1?samples:1)+c)*(bits/8));
+            if(stream)resize->add(image,y);
         }
     }
     if(floating) {
@@ -295,14 +306,16 @@ RegularImage decode_tiff(const uint8_t* data,size_t size,bool metadata_only=fals
     }
     return image;
 }
-RegularImage decode_bitmap(const uint8_t* data,size_t size) {
+RegularImage decode_bitmap(const uint8_t* data,size_t size,bool metadata_only=false) {
     RegularImage image;image.format=data[0]=='B'?"BMP":"GIF";
     int w=0,h=0,channels=0;
     check(size<=size_t(std::numeric_limits<int>::max()) && stbi_info_from_memory(data,int(size),&w,&h,&channels),"Invalid bitmap header");
-    dimensions(unsigned(w),unsigned(h));
-    std::unique_ptr<stbi_uc,decltype(&stbi_image_free)> pixels(stbi_load_from_memory(data,int(size),&w,&h,&channels,4),stbi_image_free);
-    check(bool(pixels),"Bitmap decode failed");image.width=unsigned(w);image.height=unsigned(h);dimensions(image.width,image.height);
-    image.pixels.assign(pixels.get(),pixels.get()+size_t(w)*h*4);
+    image.width=unsigned(w);image.height=unsigned(h);dimensions(image.width,image.height);
+    if(!metadata_only) {
+        std::unique_ptr<stbi_uc,decltype(&stbi_image_free)> pixels(stbi_load_from_memory(data,int(size),&w,&h,&channels,4),stbi_image_free);
+        check(bool(pixels),"Bitmap decode failed");image.width=unsigned(w);image.height=unsigned(h);dimensions(image.width,image.height);
+        image.pixels.assign(pixels.get(),pixels.get()+size_t(w)*h*4);
+    }
     if(image.format=="BMP" && size>=138 && le32(data+14)>=124) {
         const uint32_t cs=le32(data+70);
         check(cs!=0x4c494e4b,"Linked BMP profiles are unsupported");
@@ -367,6 +380,7 @@ jxrc::ImageInfo inspect_regular(const uint8_t* data,size_t size) {
     if(signature(data,size,"\x89PNG\r\n\x1a\n",8))image=decode_png(data,size,true,&animated);
     else if(size>=12 && signature(data,size,"RIFF",4) && !std::memcmp(data+8,"WEBP",4))image=decode_webp(data,size,&animated);
     else if(signature(data,size,"GIF87a",6)||signature(data,size,"GIF89a",6))return inspect_gif(data,size);
+    else if(signature(data,size,"BM",2))image=decode_bitmap(data,size,true);
     else return inspect_regular(decode_regular(data,size));
     auto info=inspect_regular(image);info.animated=animated;return info;
 }
@@ -410,27 +424,75 @@ void regular_to_linear(const RegularImage& image,std::vector<uint16_t>& pixels,u
     const auto format=image.bits==8?skcms_PixelFormat_RGBA_8888:*reinterpret_cast<const uint8_t*>(&endian)?skcms_PixelFormat_RGBA_16161616LE:skcms_PixelFormat_RGBA_16161616BE;
     check(skcms_Transform(image.pixels.data(),format,skcms_AlphaFormat_Unpremul,&source,pixels.data(),skcms_PixelFormat_RGBA_hhhh,skcms_AlphaFormat_Unpremul,&destination,size_t(image.width)*image.height),"Raster color transform failed");
 }
-void regular_to_linear(const RegularImage& image,std::vector<float>& pixels,uhdr_color_gamut_t& gamut) {
+// Parse once per image. ICC tables refer to the image's metadata throughout decoding.
+void RasterTransform::prepare(const RegularImage& image,uhdr_color_gamut_t& gamut) {
     if(!image.floating_pixels.empty()) {
-        skcms_ICCProfile source,destination;skcms_Init(&source);skcms_SetTransferFunction(&source,skcms_Identity_TransferFunction());
+        skcms_Init(&source);skcms_SetTransferFunction(&source,skcms_Identity_TransferFunction());
         const auto& c=image.chromaticities;skcms_Matrix3x3 matrix{};
-        check(skcms_PrimariesToXYZD50(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],&matrix),"Invalid linear image primaries");skcms_SetXYZD50(&source,&matrix);
+        check(skcms_PrimariesToXYZD50(c[0],c[1],c[2],c[3],c[4],c[5],c[6],c[7],&matrix),"Invalid linear image primaries");
+        skcms_SetXYZD50(&source,&matrix);
         if(!image.icc.empty())check(skcms_Parse(image.icc.data(),image.icc.size(),&source),"Invalid floating-point TIFF ICC profile");
-        check(make_linear_bt2020_profile(&destination),"Cannot build working profile");pixels.resize(image.floating_pixels.size());
-        check(skcms_Transform(image.floating_pixels.data(),skcms_PixelFormat_RGBA_ffff,skcms_AlphaFormat_Unpremul,&source,pixels.data(),skcms_PixelFormat_RGBA_ffff,skcms_AlphaFormat_Unpremul,&destination,size_t(image.width)*image.height),"Linear HDR color transform failed");
+        check(make_linear_bt2020_profile(&destination),"Cannot build working profile");
+        gamut=UHDR_CG_BT_2100;
+    } else if(!image.hdr()&&!image.icc.empty()) {
+        check(skcms_Parse(image.icc.data(),image.icc.size(),&source),"Invalid raster ICC profile");
+        check(make_linear_sdr_profile(source,&destination,gamut),"Cannot build working profile");
+    }
+}
+
+void RasterTransform::convert(const RegularImage& image,size_t offset,size_t count,
+                              std::vector<float>& pixels,uhdr_color_gamut_t& gamut) const {
+    if(!image.floating_pixels.empty()) {
+        pixels.resize(count*4);
+        check(skcms_Transform(image.floating_pixels.data()+offset*4,skcms_PixelFormat_RGBA_ffff,skcms_AlphaFormat_Unpremul,&source,pixels.data(),skcms_PixelFormat_RGBA_ffff,skcms_AlphaFormat_Unpremul,&destination,count),"Linear HDR color transform failed");
         for(float v:pixels)check(std::isfinite(v),"Non-finite linear HDR color transform");
-        gamut=UHDR_CG_BT_2100;return;
+        return;
     }
-    if(image.hdr() || image.icc.empty()) {
-        cicp_rgb_to_linear(image.pixels.data(),size_t(image.width)*image.height,image.bits,
-                           image.primaries,image.transfer,pixels,gamut);return;
+    const auto* input=image.pixels.data()+offset*4*(image.bits/8);
+    if(image.hdr()||image.icc.empty()) {
+        cicp_rgb_to_linear(input,count,image.bits,image.primaries,image.transfer,pixels,gamut);
+        return;
     }
-    skcms_ICCProfile source{},destination{};
-    check(skcms_Parse(image.icc.data(),image.icc.size(),&source),"Invalid raster ICC profile");
-    check(make_linear_sdr_profile(source,&destination,gamut),"Cannot build working profile");
-    pixels.resize(size_t(image.width)*image.height*4);const uint16_t endian=1;
+    pixels.resize(count*4);const uint16_t endian=1;
     const auto format=image.bits==8?skcms_PixelFormat_RGBA_8888:*reinterpret_cast<const uint8_t*>(&endian)?skcms_PixelFormat_RGBA_16161616LE:skcms_PixelFormat_RGBA_16161616BE;
-    check(skcms_Transform(image.pixels.data(),format,skcms_AlphaFormat_Unpremul,&source,pixels.data(),skcms_PixelFormat_RGBA_ffff,skcms_AlphaFormat_Unpremul,&destination,size_t(image.width)*image.height),"Raster color transform failed");
+    check(skcms_Transform(input,format,skcms_AlphaFormat_Unpremul,&source,pixels.data(),skcms_PixelFormat_RGBA_ffff,skcms_AlphaFormat_Unpremul,&destination,count),"Raster color transform failed");
+}
+
+void regular_to_linear(const RegularImage& image,std::vector<float>& pixels,uhdr_color_gamut_t& gamut) {
+    RasterTransform transform;
+    transform.prepare(image,gamut);
+    transform.convert(image,0,size_t(image.width)*image.height,pixels,gamut);
+}
+
+void RasterResize::add(const RegularImage& image,unsigned y,size_t offset) {
+    transform.convert(image,offset,image.width,row,gamut);
+    filter->add(0,y,image.width,row.data());
+}
+
+RegularImage decode_raster_for_resize(const uint8_t* data,size_t size,bool jpeg,unsigned edge,
+                                      std::vector<float>& pixels,unsigned& w,unsigned& h,uhdr_color_gamut_t& gamut) {
+    RasterResize resize(edge,gamut);
+    RegularImage image;
+    if(jpeg)image=decode_jpeg_rows(data,size,false,false,&resize);
+    else if(signature(data,size,"\x89PNG\r\n\x1a\n",8))image=decode_png(data,size,false,nullptr,&resize);
+    else if(tiff_signature(data,size))image=decode_tiff(data,size,false,&resize);
+    else image=decode_regular(data,size);
+
+    // Whole-raster codecs can still avoid expanding a second full frame to F32.
+    if(!resize.filter&&resize.start(image)) {
+        for(unsigned y=0;y<image.height;++y)resize.add(image,y,size_t(y)*image.width);
+    }
+    if(resize.filter) {
+        resize.filter->finish(pixels);
+        w=resize.filter->nw;h=resize.filter->nh;
+    } else {
+        regular_to_linear(image,pixels,gamut);
+        w=image.width;h=image.height;
+    }
+    // Only metadata (including original dimensions for EXIF) escapes the decoder.
+    std::vector<uint8_t>().swap(image.pixels);
+    std::vector<float>().swap(image.floating_pixels);
+    return image;
 }
 
 RegularImage decode_png_frame(const uint8_t* data,size_t size) {return decode_png(data,size);}

@@ -36,3 +36,6 @@ bool is_linear_image(const uint8_t*, size_t);
 RegularImage decode_linear_image(const uint8_t*, size_t, bool metadata_only=false);
 
 RegularImage decode_png_frame(const uint8_t*, size_t);
+
+RegularImage decode_raster_for_resize(const uint8_t*, size_t, bool jpeg, unsigned edge,
+                                      std::vector<float>&, unsigned&, unsigned&, uhdr_color_gamut_t&);

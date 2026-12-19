@@ -144,6 +144,17 @@ static void raw_auto_exposure(const fs::path& dir) {
     check(blackOff==blackAuto,"RAW auto exposure changed an unmeterable black image");
 }
 
+static void check_raster_resize(const std::vector<uint8_t>& data,bool jpeg,const RegularImage& source,unsigned edge) {
+    unsigned w=source.width,h=source.height,sw=0,sh=0;
+    uhdr_color_gamut_t gamut,small_gamut;
+    std::vector<float> full,small;
+    regular_to_linear(source,full,gamut);
+    scale_rgba_f32_max_edge(full,w,h,edge);
+    const auto metadata=decode_raster_for_resize(data.data(),data.size(),jpeg,edge,small,sw,sh,small_gamut);
+    check(metadata.orientation==source.orientation&&metadata.exif==source.exif,"Raster resize changed metadata");
+    check(w==sw&&h==sh&&gamut==small_gamut&&full==small,"Raster resize differs from linear area filter");
+}
+
 // Preserve raster samples through the public API, including low 16-bit bits and
 // RGB hidden behind zero alpha. A half-float or 8-bit intermediate fails this.
 static void regular_images(const fs::path& dir) {
@@ -155,6 +166,7 @@ static void regular_images(const fs::path& dir) {
         const auto input=dir/fixture.name,output=dir/(std::string(fixture.name)+".jxl");write(input,fixture.data);
         const auto source=decode_regular(fixture.data.data(),fixture.data.size());
         check(source.width==3 && source.height==2 && source.bits==fixture.bits,"Raster decoder dimensions/depth");
+        check_raster_resize(fixture.data,false,source,1);
         const auto info=jxrc::inspect(input);check(!info.raw && info.bits==fixture.bits,"Raster inspection");
         jxrc::Options options;options.target=jxrc::Target::jxl;options.quality.preset=jxrc::Preset::lossless;
         jxrc::convert(input,output,options);
@@ -397,6 +409,22 @@ static void resize_color_policy(const fs::path& dir) {
             for(size_t i=0;i<small.size();++i)
                 check(std::abs(small[i]-reference[i])<1e-6f,"JXL streaming area filter differs from full frame");
         }
+        // Odd dimensions, alpha and high-frequency color across strip boundaries.
+        const auto avif_path=dir/"resize-strip-pq.avif";
+        check(encode_avif_f32(width,height,input.data(),UHDR_CG_BT_2100,1,avif_path.string().c_str(),StillEncodeQuality(2))==0,"Resize AVIF fixture");
+        const auto avif=bytes(avif_path);
+        auto decode_avif=[&](unsigned edge,unsigned& aw,unsigned& ah) {
+            std::vector<float> rgba;
+            uhdr_color_gamut_t gamut;int gain,transfer;
+            check(decode_avif_to_linear_f32(avif.data(),avif.size(),rgba,aw,ah,&gain,&transfer,&gamut,nullptr,nullptr,edge)==0,"Resize AVIF decode");
+            check(!gain&&transfer==16&&gamut==UHDR_CG_BT_2100,"Resize lost AVIF metadata");
+            return rgba;
+        };
+        auto reference=decode_avif(0,w,h);
+        scale_rgba_f32_max_edge(reference,w,h,113);
+        unsigned sw=0,sh=0;
+        const auto small=decode_avif(113,sw,sh);
+        check(sw==w&&sh==h&&small==reference,"AVIF strip resize differs from full frame");
     }
     jxrc::Options o;o.mode=jxrc::Mode::process;o.quality.preset=jxrc::Preset::lossless;
     o.overwrite=true;
@@ -417,6 +445,8 @@ static void resize_color_policy(const fs::path& dir) {
         pixels[i]=pixels[i+1]=pixels[i+2]=.18f;
     const auto jpeg=dir/"resize-srgb.jpg";
     check(encode_still_export_f32(pixels.data(),32,24,0,0,jpeg.string().c_str(),StillEncodeQuality(0))==0,"Resize JPEG fixture");
+    const auto jpeg_data=bytes(jpeg);
+    check_raster_resize(jpeg_data,true,decode_jpeg(jpeg_data.data(),jpeg_data.size()),13);
     jxrc::ConversionSession photo(jpeg);
     for(unsigned edge:{0u,64u,16u}) {
         const auto sdr=render(photo,edge,jxrc::Target::avif,UHDR_CG_BT_709);
@@ -1600,6 +1630,15 @@ static void heif_source_color(const fs::path& dir) {
             check(small.primaries==cp&&small.transfer==tc,"HEIC thumbnail lost source color tags");
             std::vector<float> actual,expected;unsigned w=0,h=0;uhdr_color_gamut_t gamut,expectedGamut;
             check(decode_heif_to_linear_f32(fixture.data(),fixture.size(),actual,w,h,&gamut,nullptr)==0,"HEIC linear decode");
+            if(cp==9 && tc==16) {
+                auto reference=actual;
+                unsigned rw=w,rh=h,sw=0,sh=0;
+                scale_rgba_f32_max_edge(reference,rw,rh,1);
+                std::vector<float> resized;
+                uhdr_color_gamut_t resized_gamut;
+                check(decode_heif_to_linear_f32(fixture.data(),fixture.size(),resized,sw,sh,&resized_gamut,nullptr,nullptr,1)==0 &&
+                      rw==sw&&rh==sh&&resized_gamut==gamut&&resized==reference,"HEIC strip resize changed PQ pixels");
+            }
             cicp_rgb_to_linear(original.pixels.data(),size_t(original.width)*original.height,original.bits,cp,tc,expected,expectedGamut);
             // Ordinary SDR BT.709 can use the ICC pipeline's BT.2020 working
             // gamut. HDR and wide-gamut source tags must reach the CICP path.
@@ -1846,6 +1885,15 @@ static void transparency_background(const fs::path& dir) {
     }
     const auto xrBytes=bytes(xr);std::vector<float> xrPixels;unsigned xw=0,xh=0;bool halfSource=false;
     check(decode_jxr_scrgb(xrBytes.data(),xrBytes.size(),xrPixels,xw,xh,halfSource)&&halfSource,"Alpha scRGB fixture decode");
+    for(bool wide:{false,true}) {
+        std::vector<float> reference,resized;
+        unsigned rw=0,rh=0,sw=0,sh=0;
+        uhdr_color_gamut_t rcg,scg;
+        check(decode_jxr_f32(xrBytes.data(),xrBytes.size(),reference,rw,rh,&rcg,wide)==0,"JXR resize reference");
+        scale_rgba_f32_max_edge(reference,rw,rh,1);
+        check(decode_jxr_f32(xrBytes.data(),xrBytes.size(),resized,sw,sh,&scg,wide,1)==0&&
+              rw==sw&&rh==sh&&rcg==scg&&resized==reference,"JXR strip resize changed scRGB pixels");
+    }
     for(auto mode:{jxrc::Mode::preserve,jxrc::Mode::process}) {
         jxrc::Options o;o.mode=mode;o.target=jxrc::Target::jxl_linear;o.convert_gamut=false;o.quality.preset=jxrc::Preset::lossless;o.transparency_background=jxrc::TransparencyBackground::white_remove_alpha;
         const auto output=dir/("alpha-scrgb-white-"+std::to_string(int(mode))+".jxl");jxrc::convert(xr,output,o);

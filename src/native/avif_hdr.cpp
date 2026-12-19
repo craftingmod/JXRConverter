@@ -1,3 +1,4 @@
+#include "area_filter.h"
 #include "image_size.h"
 #include "working_pixels.h"
 #include "render_analysis.h"
@@ -240,7 +241,35 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
     if (!fits_working_image(image->width,image->height)) {
         return -7;
     }
-    if (!scale_avif_to_max_edge(image, max_edge)) {
+    if constexpr (std::is_same_v<Sample, float>) {
+        // Preserve chroma upsampling and HDR transfer before averaging. Borrow
+        // the YUV planes in even-aligned strips with a chroma row on either side.
+        if (!image->gainMap && !gainCodes && max_edge) {
+            auto filter = LinearAreaFilter::create(image->width, image->height, max_edge);
+            if (filter) {
+                std::vector<float> strip;
+                for (unsigned y = 0; y < image->height;) {
+                    const unsigned rows = std::min(64u, image->height - y);
+                    const unsigned top = y ? 2 : 0;
+                    const unsigned bottom = std::min(2u, image->height - y - rows);
+                    avifCropRect rect{0, y - top, image->width, top + rows + bottom};
+                    avifImage view{};
+                    if (avifImageSetViewRect(&view, image, &rect) != AVIF_RESULT_OK) return -11;
+                    view.icc = image->icc;
+                    unsigned sw = 0, sh = 0;
+                    const int rc = linearize_avif_image(&view, strip, sw, sh, out_has_gainmap,
+                                                        out_transfer, out_cg, 0);
+                    if (rc) return rc;
+                    for (unsigned i = 0; i < rows; ++i)
+                        filter->add(0, y + i, sw, strip.data() + size_t(i + top) * sw * 4);
+                    y += rows;
+                }
+                filter->finish(out_rgba);
+                w = filter->nw; h = filter->nh;
+                return 0;
+            }
+        }
+    } else if (!scale_avif_to_max_edge(image, max_edge)) {
         return -11;
     }
     w = image->width;
@@ -409,7 +438,7 @@ int decode_avif_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_r
     // Default decode skips the gain-map item. ISO 21496-1 AVIF needs those pixels.
     dec->imageContentToDecode = base_only?AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA:AVIF_IMAGE_CONTENT_ALL;
     // dav1d API 7 uses this as the tile-thread pool (one still, so frame delay stays 1).
-    dec->maxThreads = avif_decode_threads();
+    dec->maxThreads = max_edge && std::is_same_v<Sample,float> ? std::min(2,avif_decode_threads()) : avif_decode_threads();
     avifResult r = avifDecoderSetIOMemory(dec, data, len);
     if (r != AVIF_RESULT_OK) {
         ALOGE("avifDecoderSetIOMemory: %s", avifResultToString(r));
@@ -447,9 +476,8 @@ int decode_avif_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_r
         }
         const int result=linearize_avif_image(dec->image,out_rgba,w,h,out_has_gainmap,out_transfer,out_cg,max_edge,sdr);
         if(result!=0)return result;
-        if(max_edge&&std::max(w,h)>max_edge) {
-            if constexpr(std::is_same_v<Sample,float>)scale_rgba_f32_max_edge(out_rgba,w,h,max_edge);
-            else scale_rgba_f16_max_edge(out_rgba,w,h,max_edge);
+        if constexpr (!std::is_same_v<Sample,float>) {
+            if(max_edge&&std::max(w,h)>max_edge)scale_rgba_f16_max_edge(out_rgba,w,h,max_edge);
         }
         if(!frames)return 0;
         if constexpr(std::is_same_v<Sample,float>) {
@@ -489,20 +517,20 @@ int decode_avif_to_linear_f16(const uint8_t* data,size_t size,std::vector<uint16
 }
 
 int decode_avif_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,
-    int* gain,int* transfer,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<float>* sdr) {
-    return decode_avif_impl(data,size,rgba,w,h,gain,transfer,gamut,0,exif,sdr);
+    int* gain,int* transfer,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<float>* sdr,unsigned edge) {
+    return decode_avif_impl(data,size,rgba,w,h,gain,transfer,gamut,edge,exif,sdr);
 }
 
 template<class Sample>
 int decode_heif_linear(const uint8_t* data,size_t size,std::vector<Sample>& rgba,unsigned& w,unsigned& h,
     uhdr_color_gamut_t* gamut,unsigned edge,std::vector<uint8_t>* exif,std::vector<float>* sdr=nullptr) {
-    std::vector<float> gainCodes;auto image=decode_heif_avif(data,size,edge,nullptr,nullptr,&gainCodes);
+    std::vector<float> gainCodes;auto image=decode_heif_avif(data,size,std::is_same_v<Sample,float>?0:edge,nullptr,nullptr,&gainCodes);
     if(exif){exif->clear();if(image->exif.size)exif->assign(image->exif.data,image->exif.data+image->exif.size);}
     int gain=0,transfer=0;
     return linearize_avif_image(image.get(),rgba,w,h,&gain,&transfer,gamut,edge,sdr,gainCodes.empty()?nullptr:&gainCodes);
 }
-int decode_heif_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<float>* sdr) {
-    return decode_heif_linear(data,size,rgba,w,h,gamut,0,exif,sdr);
+int decode_heif_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<float>* sdr,unsigned edge) {
+    return decode_heif_linear(data,size,rgba,w,h,gamut,edge,exif,sdr);
 }
 int decode_heif_to_linear_f16(const uint8_t* data,size_t size,std::vector<uint16_t>& rgba,unsigned& w,unsigned& h,uhdr_color_gamut_t* gamut,unsigned edge) {
     return decode_heif_linear(data,size,rgba,w,h,gamut,edge,nullptr);

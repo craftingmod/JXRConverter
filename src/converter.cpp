@@ -598,8 +598,12 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         regular=&*raster_storage;
     };
     if(format==6 && !decoded && !cache.source.width) {
-        load_regular();
-        cache.source=inspect_regular(*regular);
+        if(o.max_edge && !o.exposure && o.mode==Mode::process)
+            cache.source=inspect_regular(bytes.data(),bytes.size());
+        else {
+            load_regular();
+            cache.source=inspect_regular(*regular);
+        }
     }
     // A limit that does not reduce the image must not invalidate direct ICC
     // or gain-map transfer. RAW dimensions are resolved by the RAW renderer.
@@ -764,21 +768,30 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         if(!cache.ready || cache.destination!=policy.destination || processing_key(cache.previous,format)!=processing_key(o,format)) {
             cache.ready=false;cache.scrgb=false;linear.clear();sdr_base.clear();cache.mapped_sdr.clear();cache.mapped_shoulder=cache.mapped_range=-1.f;exif.clear();w=h=0;gamut=UHDR_CG_BT_709;
             bool hdr=false;int gain=0,transfer=0,rc=0;unsigned raster_orientation=1;
+            // Exposure must precede filtering. Paired gain-map planes must stay aligned.
+            const unsigned resize_edge=o.exposure||gainmap?0:o.max_edge;
             if(base_only)rc=decode_gain_map_base_f32(bytes.data(),bytes.size(),format,linear,w,h,&gamut,o.keep_exif?&exif:nullptr);
+            else if(resize_edge && !regular && (format==0||format==6)) {
+                auto metadata=decode_raster_for_resize(bytes.data(),bytes.size(),format==0,resize_edge,linear,w,h,gamut);
+                raster_orientation=metadata.orientation;
+                if(o.keep_exif)exif=metadata.format=="TIFF"?
+                    portable_source_exif(bytes.data(),bytes.size(),metadata.width,metadata.height,metadata.orientation):
+                    std::move(metadata.exif);
+            }
             else if(format==0) {
                 if(regular) {
                     w=regular->width;h=regular->height;
                     regular_to_linear(*regular,linear,gamut);
                 } else jpeg_linear(bytes,linear,w,h,gamut,hdr,0,&sdr_base);
             }
-            else if(format==1)rc=decode_avif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gain,&transfer,&gamut,o.keep_exif?&exif:nullptr,&sdr_base);
-            else if(format==7)rc=decode_heif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,o.keep_exif?&exif:nullptr,&sdr_base);
-            else if(format==3)rc=decode_jxl_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,&hdr,&transfer,(cache.source.scrgb?convert_gamut(o):(o.extended_bt2020&&!o.srgb_clamp)),o.keep_exif?&exif:nullptr,&sdr_base,o.exposure?0:o.max_edge);
+            else if(format==1)rc=decode_avif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gain,&transfer,&gamut,o.keep_exif?&exif:nullptr,&sdr_base,resize_edge);
+            else if(format==7)rc=decode_heif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,o.keep_exif?&exif:nullptr,&sdr_base,resize_edge);
+            else if(format==3)rc=decode_jxl_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,&hdr,&transfer,(cache.source.scrgb?convert_gamut(o):(o.extended_bt2020&&!o.srgb_clamp)),o.keep_exif?&exif:nullptr,&sdr_base,resize_edge);
             else if(format==4) {
                 if(!policy.force_render && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !o.max_edge && (!convert_gamut(o) || o.mode==Mode::preserve))
                     cache.scrgb=decode_jxr_scrgb(bytes.data(),bytes.size(),linear,w,h,cache.half_jxr);
                 require(o.mode!=Mode::preserve || cache.scrgb,"JXR source is not preservable scRGB; use --mode process");
-                if(!cache.scrgb)rc=decode_jxr_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,convert_gamut(o));
+                if(!cache.scrgb)rc=decode_jxr_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,convert_gamut(o),resize_edge);
             }
             else if(format==6) {
                 load_regular();

@@ -1,6 +1,6 @@
 #include "output_file.h"
 #include "image_size.h"
-#include "regular_decode.h"
+#include "raster_resize.h"
 #include "skcms.h"
 #include <cstdio>
 #include <jpeglib.h>
@@ -25,6 +25,10 @@ void jpeg_failure(j_common_ptr info) {
 }
 
 RegularImage decode_jpeg(const uint8_t* data,size_t size,bool metadata_only,bool native_color) {
+    return decode_jpeg_rows(data,size,metadata_only,native_color,nullptr);
+}
+
+RegularImage decode_jpeg_rows(const uint8_t* data,size_t size,bool metadata_only,bool native_color,RasterResize* resize) {
     // Keep all objects alive across libjpeg's setjmp error boundary. In
     // particular, never longjmp across a locally constructed scanline vector.
     auto state=std::make_unique<JpegState>();
@@ -55,10 +59,13 @@ RegularImage decode_jpeg(const uint8_t* data,size_t size,bool metadata_only,bool
     decoder.out_color_space=cmyk?JCS_CMYK:native_color?(decoder.num_components==1?JCS_GRAYSCALE:JCS_RGB):JCS_EXT_RGBA;
     jpeg_start_decompress(&decoder);
     image.channels=decoder.output_components;image.cmyk=cmyk&&native_color;
-    image.pixels.resize(size_t(image.width)*image.height*image.channels);
+    const bool stream=resize&&!cmyk&&!native_color&&resize->start(image);
+    image.pixels.resize(size_t(image.width)*(stream?1:image.height)*image.channels);
     while(decoder.output_scanline<decoder.output_height) {
-        JSAMPROW row=image.pixels.data()+size_t(decoder.output_scanline)*image.width*image.channels;
+        const unsigned y=decoder.output_scanline;
+        JSAMPROW row=image.pixels.data()+size_t(stream?0:y)*image.width*image.channels;
         if(jpeg_read_scanlines(&decoder,&row,1)!=1)throw std::runtime_error("Truncated JPEG pixels");
+        if(stream)resize->add(image,y);
     }
     jpeg_finish_decompress(&decoder);
     if(cmyk) {
