@@ -1,6 +1,6 @@
 {
   "name": "@yuuka-image/wasm",
-  "version": "0.0.10-jxr065",
+  "version": "0.0.11-jxr065",
   "description": "WebAssembly HDR image conversion engine, CLI, and web/Vite/Bun helpers for JXRConverter",
   "type": "module",
   "main": "./dist/wasm32/index.mjs",
