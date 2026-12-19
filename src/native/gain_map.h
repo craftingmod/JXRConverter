@@ -27,4 +27,4 @@ bool reconstruct_gain_map_linear_f32(std::vector<float>& base_linear,unsigned w,
 
 // Decode a JPEG Ultra HDR base and map into the same integer source container
 // used by HEIF and AVIF. No HDR reconstruction or F16 conversion occurs here.
-std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_jpeg_gain_map(const uint8_t*,size_t);
+std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_jpeg_gain_map(const uint8_t*,size_t,unsigned max_edge=0);

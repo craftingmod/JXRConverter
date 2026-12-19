@@ -136,8 +136,9 @@ std::vector<uint8_t> jpeg_icc(const void* input,size_t size) {
 }
 
 Image jpeg_image(const void* bytes,size_t size, StillEncodeQuality quality, bool map,
-                 std::vector<uint8_t>* icc = nullptr, std::vector<uint8_t>* exif = nullptr) {
-    auto raster=decode_jpeg(static_cast<const uint8_t*>(bytes),size);
+                 std::vector<uint8_t>* icc = nullptr, std::vector<uint8_t>* exif = nullptr,
+                 unsigned max_edge = 0) {
+    auto raster=decode_jpeg(static_cast<const uint8_t*>(bytes),size,false,false,max_edge);
     auto profile=std::move(raster.icc);
     const uint8_t prefix[]={'I','C','C','_','P','R','O','F','I','L','E',0,1,1};
     std::vector<uint8_t> tagged(prefix,prefix+sizeof(prefix));tagged.insert(tagged.end(),profile.begin(),profile.end());
@@ -678,7 +679,7 @@ int write_source(avifImage* image,int target,const char* path,StillEncodeQuality
 }
 } // namespace
 
-std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_jpeg_gain_map(const uint8_t* data,size_t size) {
+std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_jpeg_gain_map(const uint8_t* data,size_t size,unsigned max_edge) {
     Uhdr decoder(uhdr_create_decoder(),uhdr_release_decoder);
     if(!decoder)return Image(nullptr,avifImageDestroy);
     uhdr_compressed_image_t compressed{const_cast<uint8_t*>(data),size,size,UHDR_CG_UNSPECIFIED,UHDR_CT_UNSPECIFIED,UHDR_CR_FULL_RANGE};
@@ -687,9 +688,12 @@ std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_jpeg_gain_map(cons
     const auto* metadata=uhdr_dec_get_gainmap_metadata(decoder.get());
     if(!base||!map||!metadata)return Image(nullptr,avifImageDestroy);
     const StillEncodeQuality exact(0);std::vector<uint8_t> icc,exif,mapIcc;
-    auto image=jpeg_image(base->data,base->data_sz,exact,false,&icc,&exif);
-    auto gain=jpeg_image(map->data,map->data_sz,exact,true,&mapIcc);
-    if(!image||!gain)return Image(nullptr,avifImageDestroy);
+    auto image=jpeg_image(base->data,base->data_sz,exact,false,&icc,&exif,max_edge);
+    if(!image)return Image(nullptr,avifImageDestroy);
+    // Gain sampling maps pixel centers between the decoded rendition sizes.
+    const unsigned gain_edge=max_edge?std::max(image->width,image->height):0;
+    auto gain=jpeg_image(map->data,map->data_sz,exact,true,&mapIcc,nullptr,gain_edge);
+    if(!gain)return Image(nullptr,avifImageDestroy);
     if(!icc.empty()&&avifImageSetProfileICC(image.get(),icc.data(),icc.size())!=AVIF_RESULT_OK)return Image(nullptr,avifImageDestroy);
     if(!exif.empty()&&avifImageSetMetadataExif(image.get(),exif.data(),exif.size())!=AVIF_RESULT_OK)return Image(nullptr,avifImageDestroy);
     image->gainMap=avifGainMapCreate();if(!image->gainMap)return Image(nullptr,avifImageDestroy);

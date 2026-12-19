@@ -23,7 +23,8 @@ bool is_regular_image(const uint8_t* data, size_t size);
 RegularImage decode_regular(const uint8_t* data, size_t size);
 // JPEG uses the general libjpeg decoder; Ultra HDR's helper only accepts
 // grayscale/RGB images up to 8192 pixels per side.
-RegularImage decode_jpeg(const uint8_t*, size_t, bool metadata_only=false, bool native_color=false);
+RegularImage decode_jpeg(const uint8_t*, size_t, bool metadata_only=false, bool native_color=false,
+                         unsigned max_edge=0);
 int encode_cmyk_jpeg(unsigned,unsigned,const uint8_t*,const StillSourceColor&,const char*,StillEncodeQuality);
 jxrc::ImageInfo inspect_regular(const RegularImage& image);
 jxrc::ImageInfo inspect_regular(const uint8_t* data, size_t size);

@@ -26,4 +26,5 @@ struct RasterResize {
     void add(const RegularImage& image, unsigned y, size_t offset = 0);
 };
 
-RegularImage decode_jpeg_rows(const uint8_t*, size_t, bool metadata_only, bool native_color, RasterResize*);
+RegularImage decode_jpeg_rows(const uint8_t*, size_t, bool metadata_only, bool native_color,
+                              RasterResize*, unsigned max_edge=0);

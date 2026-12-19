@@ -2,6 +2,7 @@
 #include "image_size.h"
 #include "raster_resize.h"
 #include "skcms.h"
+#include <algorithm>
 #include <cstdio>
 #include <jpeglib.h>
 #include <csetjmp>
@@ -24,11 +25,12 @@ void jpeg_failure(j_common_ptr info) {
 }
 }
 
-RegularImage decode_jpeg(const uint8_t* data,size_t size,bool metadata_only,bool native_color) {
-    return decode_jpeg_rows(data,size,metadata_only,native_color,nullptr);
+RegularImage decode_jpeg(const uint8_t* data,size_t size,bool metadata_only,bool native_color,unsigned max_edge) {
+    return decode_jpeg_rows(data,size,metadata_only,native_color,nullptr,max_edge);
 }
 
-RegularImage decode_jpeg_rows(const uint8_t* data,size_t size,bool metadata_only,bool native_color,RasterResize* resize) {
+RegularImage decode_jpeg_rows(const uint8_t* data,size_t size,bool metadata_only,bool native_color,
+                              RasterResize* resize,unsigned max_edge) {
     // Keep all objects alive across libjpeg's setjmp error boundary. In
     // particular, never longjmp across a locally constructed scanline vector.
     auto state=std::make_unique<JpegState>();
@@ -57,7 +59,24 @@ RegularImage decode_jpeg_rows(const uint8_t* data,size_t size,bool metadata_only
     if(metadata_only)return std::move(image);
     const bool cmyk=image.cmyk;
     decoder.out_color_space=cmyk?JCS_CMYK:native_color?(decoder.num_components==1?JCS_GRAYSCALE:JCS_RGB):JCS_EXT_RGBA;
+    const unsigned source_edge=std::max(image.width,image.height);
+    if(max_edge && max_edge<source_edge) {
+        const unsigned target_short=std::max(1u,unsigned(uint64_t(std::min(image.width,image.height))*max_edge/source_edge));
+        // Leave at least 1.5x headroom for the final filter and preserve the
+        // output dimensions calculated from the original aspect ratio.
+        for(unsigned denominator:{8u,4u,2u}) {
+            decoder.scale_num=1;
+            decoder.scale_denom=denominator;
+            jpeg_calc_output_dimensions(&decoder);
+            const unsigned edge=std::max(decoder.output_width,decoder.output_height);
+            const unsigned short_edge=std::min(decoder.output_width,decoder.output_height);
+            if(uint64_t(edge)*2>=uint64_t(max_edge)*3 &&
+               std::max(1u,unsigned(uint64_t(short_edge)*max_edge/edge))==target_short)break;
+            decoder.scale_denom=1;
+        }
+    }
     jpeg_start_decompress(&decoder);
+    image.width=decoder.output_width;image.height=decoder.output_height;
     image.channels=decoder.output_components;image.cmyk=cmyk&&native_color;
     const bool stream=resize&&!cmyk&&!native_color&&resize->start(image);
     image.pixels.resize(size_t(image.width)*(stream?1:image.height)*image.channels);

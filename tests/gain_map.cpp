@@ -321,6 +321,15 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
     check(bool(jpegSource)&&reconstruct_gain_map_f32(jpegSource.get(),hdr,gamut,&sdr)&&hdr.size()==input.size()&&sdr.size()==input.size(),"JPEG gain-map F32 reconstruction");
     jxrc::Options jpegOptions;jpegOptions.mode=jxrc::Mode::process;jpegOptions.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;jpegOptions.target=jxrc::Target::jxl_linear;
     jxrc::convert(jpeg,dir/"jpeg-gain-f32.jxl",jpegOptions);
+    const auto reducedJpeg=decode_jpeg_gain_map(jpegBytes.data(),jpegBytes.size(),5);
+    check(reducedJpeg&&reducedJpeg->width==8&&reducedJpeg->height==6,"JPEG gain-map decode did not use reduced IDCT");
+    const auto nativeJpeg=decode_jpeg_gain_map(jpegBytes.data(),jpegBytes.size(),6);
+    check(nativeJpeg&&nativeJpeg->width==16&&nativeJpeg->height==12,"JPEG gain-map decode did not keep resize headroom");
+    auto resizeJpeg=jpegOptions;
+    resizeJpeg.target=jxrc::Target::avif_gainmap;
+    resizeJpeg.max_edge=5;
+    const auto resizedJpeg=jxrc::convert(jpeg,dir/"jpeg-gain-resized.avif",resizeJpeg);
+    check(resizedJpeg.width==5&&resizedJpeg.height==3&&resizedJpeg.gainmap,"Resized JPEG gain-map conversion");
     // Reconstruction adds precision beyond either encoded plane. An 8-bit
     // JPEG or 10-bit AVIF base must not cap the reconstructed export's depth.
     const auto tenBitSource=dir/"f32-gain-source-10bit.avif";

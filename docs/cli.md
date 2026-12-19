@@ -102,6 +102,7 @@ build/jxrconvert p3.png output.avif --mode process --target avif-pq --export-col
 #### Size and color space
 
 `--max-edge PIXELS` limits the longer side while preserving the aspect ratio. It never enlarges the image.
+Full HDR reconstruction of a JPEG gain-map input uses the smallest of 1/8, 1/4, or 1/2 JPEG decoding scales that keeps the long edge at least 1.5 times the requested size and preserves the final dimensions. If none qualifies, decoding uses the original size.
 Use `--export-color-space preserve` with `--mode process` to keep the source gamut while editing pixels.
 
 | `--export-color-space` | Behavior in process mode |

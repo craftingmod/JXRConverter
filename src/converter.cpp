@@ -108,10 +108,9 @@ void jpeg_linear(const std::vector<uint8_t>& bytes,std::vector<Sample>& pixels,u
     if(uhdr_dec_set_image(dec.get(),&compressed).error_code==UHDR_CODEC_OK&&uhdr_dec_probe(dec.get()).error_code==UHDR_CODEC_OK) {
         require(uhdr_dec_get_image_width(dec.get())>0&&uhdr_dec_get_image_height(dec.get())>0&&fits_working_image(uhdr_dec_get_image_width(dec.get()),uhdr_dec_get_image_height(dec.get())),"JPEG dimensions exceed limit");
         if constexpr(std::is_same_v<Sample,float>) {
-            auto source=decode_jpeg_gain_map(bytes.data(),bytes.size());
+            auto source=decode_jpeg_gain_map(bytes.data(),bytes.size(),thumbnail_edge);
             require(bool(source)&&reconstruct_gain_map_f32(source.get(),pixels,gamut,sdr),"JPEG gain-map F32 reconstruction failed");
             w=source->width;h=source->height;hdr=true;
-            if(thumbnail_edge)scale_rgba_f32_max_edge(pixels,w,h,thumbnail_edge);
             return;
         }
         status=uhdr_decode(dec.get());
@@ -814,7 +813,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(regular) {
                     w=regular->width;h=regular->height;
                     regular_to_linear(*regular,linear,gamut);
-                } else jpeg_linear(bytes,linear,w,h,gamut,hdr,0,paired_base);
+                } else jpeg_linear(bytes,linear,w,h,gamut,hdr,o.max_edge,paired_base);
             }
             else if(format==1)rc=decode_avif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gain,&transfer,&gamut,o.keep_exif?&exif:nullptr,paired_base,resize_edge);
             else if(format==7)rc=decode_heif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,o.keep_exif?&exif:nullptr,paired_base,resize_edge);
