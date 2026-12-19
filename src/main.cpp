@@ -15,6 +15,7 @@ Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, av
   --preset lossless|high|medium|low|custom    Default: high
   --quality 1..100              Custom JPEG/AVIF/WebP quality (selects custom preset)
   --jxl-distance 0..3           Custom JXL distance (selects custom preset)
+  --no-jxl-xyb                 Keep embedded ICC profiles in lossy JXL source exports
   --jxl-effort 1..10            Custom JXL encoder effort (selects custom preset)
   --avif-depth 8|10|12          Custom AVIF maximum depth (selects custom preset)
   --png-depth 8|16              PNG depth (independent of codec quality presets)
@@ -89,6 +90,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--preset"){o.quality.preset=choice<P>(value(),{{"lossless",P::lossless},{"high",P::high},{"medium",P::medium},{"low",P::low},{"custom",P::custom}});preset=true;}
         else if(arg=="--quality"){o.quality.codec_quality=integer(value());custom=true;}
         else if(arg=="--jxl-distance"){o.quality.jxl_distance=number(value());custom=true;}
+        else if(arg=="--no-jxl-xyb")o.quality.jxl_xyb=false;
         else if(arg=="--jxl-effort") {
             const int effort=integer(value());
             if(effort<1||effort>10)throw std::invalid_argument("JXL effort must be between 1 and 10");

@@ -122,6 +122,8 @@ MPCVR is available via `--mode process --sdr-tone-map --sdr-tone-mapper mpcvr`. 
 
 `--threads N` sets the per-conversion codec CPU budget (`0` keeps automatic defaults). Presets are `lossless`, `high`, `medium`, `low`, and `custom`. `--quality`, `--jxl-distance`, `--jxl-effort`, `--avif-depth`, and `--downsize-gainmap` select the custom preset and conflict with an explicitly selected non-custom preset. Existing output files require `--overwrite`. Failed conversions do not publish partial destination files, and input and output must refer to different files.
 
+**JXL XYB** defaults to on for all presets. For lossy source exports, matching sRGB and Display P3 ICC profiles can use structured JPEG XL color metadata and perceptual XYB coding. Turn it off (`--no-jxl-xyb`) to retain the embedded ICC bytes. Lossless exports and other ICC profiles keep their original profiles. Outputs already using structured color metadata are unaffected.
+
 `--jxl-effort 1..10` sets the JPEG XL encoding effort. Lower values favor encoding speed. The desktop Custom quality panel also offers **JXL effort**, with **Auto** using the default for the encoding mode. Lossless Float32 uses effort 4 or higher to preserve pixel values.
 
 For supported formats and conversion paths, see the [conversion matrix](docs/conversion-matrix.md). For GUI build and usage, see [Desktop GUI](docs/desktop-gui.md).

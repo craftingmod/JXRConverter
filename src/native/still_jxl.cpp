@@ -2,6 +2,7 @@
 #include "image_size.h"
 // Derived from LocalViewer; see NOTICE and COPYING. Android entry points removed.
 #include "hdr_encode.h"
+#include "jxl_xyb_profile.h"
 #include "hdr_parallel.h"
 #include "render_analysis.h"
 
@@ -340,7 +341,18 @@ int encode_jxl_u8(unsigned w, unsigned h, const uint8_t* rgba, uhdr_color_gamut_
 // JPEG transcoding preserves compressed coefficients and reconstruction metadata.
 // No RGB conversion or distance setting is involved.
 int encode_jxl_source(unsigned w, unsigned h, const void* rgba, bool sixteen,
-                      const StillSourceColor& color, const char* path, StillEncodeQuality quality) {
+                      const StillSourceColor& source, const char* path, StillEncodeQuality quality) {
+    auto color = source;
+    if (quality.jxl_xyb && quality.jxl_distance() > 0 && color.icc_size &&
+        !color.cmyk && !color.gray && color.channels >= 3 && !color.exponent_bits &&
+        (color.transfer == 2 || color.transfer == 13)) {
+        if (const int primaries = jxl_xyb_primaries(color.icc, color.icc_size)) {
+            color.primaries = primaries;
+            color.transfer = 13;
+            color.icc = nullptr;
+            color.icc_size = 0;
+        }
+    }
     return encode_jxl_pixels(w, h, rgba, UHDR_CG_BT_709, path, quality,
         color.exponent_bits ? (color.bits <= 16 ? JXL_TYPE_FLOAT16 : JXL_TYPE_FLOAT) : sixteen ? JXL_TYPE_UINT16 : JXL_TYPE_UINT8,
         static_cast<JxlTransferFunction>(color.transfer),

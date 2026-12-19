@@ -51,6 +51,7 @@ struct StillEncodeQuality {
     int custom_avif_depth;
     bool custom_downsize_gain_map;
     int custom_jxl_effort;
+    bool jxl_xyb = true;
 
     StillEncodeQuality(int p = 1, float distance = .5f, int quality = 90, int avif_depth = 10,
                        bool downsize_gain_map = false, int effort = 0)

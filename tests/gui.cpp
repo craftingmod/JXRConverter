@@ -3516,6 +3516,15 @@ private slots:
         auto* preset=window.findChild<QComboBox*>("qualityPreset");
         auto* effort=window.findChild<QSpinBox*>("jxlEffort");
         QVERIFY(effort&&preset);
+        auto* xyb=window.findChild<QCheckBox*>("jxlXyb");
+        QVERIFY(xyb&&window.options().quality.jxl_xyb);
+        for(int i=0;i<preset->count();++i) {
+            preset->setCurrentIndex(i);
+            QVERIFY(xyb->isEnabled());
+            xyb->setChecked(false);
+            QVERIFY(!window.options().quality.jxl_xyb);
+            xyb->setChecked(true);
+        }
         preset->setCurrentIndex(1);
         QVERIFY(!effort->isEnabled());
         preset->setCurrentIndex(4);

@@ -386,6 +386,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     const auto path=stage?stage->file.u8string():std::string{};
     StillEncodeQuality q(static_cast<int>(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,o.quality.downsize_gainmap,o.quality.jxl_effort);
     q.transparency_background_white=white_background(o);q.remove_alpha=remove_alpha(o);
+    q.jxl_xyb=o.quality.jxl_xyb;
     q.png_bits=o.quality.png_depth;q.png_auto_bits=o.quality.auto_bit_depth;
     q.gain_map_reconstruction=static_cast<int>(o.gain_map_reconstruction);
     const bool gainmap=!decoded&&cache.gainmap;
