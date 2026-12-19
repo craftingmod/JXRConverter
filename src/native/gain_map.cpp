@@ -54,16 +54,82 @@ float weight(float headroom,float base,float alternate) {
     const float w=std::clamp((headroom-base)/(alternate-base),0.f,1.f);
     return alternate<base?-w:w;
 }
+struct CompactGainCodes {
+    unsigned width=0, height=0, depth=8, channels=3;
+    float maximum=255.f;
+    std::vector<uint8_t> u8;
+    std::vector<uint16_t> u16;
+    const std::vector<float>* external=nullptr;
+
+    bool empty() const {
+        return external ? external->empty() : (u8.empty() && u16.empty());
+    }
+    unsigned raw(size_t pixel, unsigned c) const {
+        const size_t idx = pixel * channels + (channels == 1 ? 0 : c);
+        return depth == 8 ? unsigned(u8[idx]) : unsigned(u16[idx]);
+    }
+    float at(size_t pixel, unsigned c) const {
+        if (external) return (*external)[pixel * 3 + c];
+        return raw(pixel, c) / maximum;
+    }
+};
+bool decode_gain_map_compact(const avifGainMap* gain, CompactGainCodes& out) {
+    out = {};
+    if (!gain || !dimensions(gain->image)) return false;
+    const unsigned w = gain->image->width, h = gain->image->height;
+    const bool mono = gain->image->yuvFormat == AVIF_PIXEL_FORMAT_YUV400;
+    const unsigned channels = mono ? 1u : 3u;
+    const unsigned depth = gain->image->depth;
+    out.width = w; out.height = h; out.depth = depth; out.channels = channels;
+    out.maximum = float((1u << depth) - 1);
+    const size_t count = size_t(w) * h * channels;
+    if (depth == 8) out.u8.resize(count);
+    else out.u16.resize(count);
+    const unsigned strip_rows = 64u;
+    const bool use_strips = h > strip_rows;
+    auto copy_rows = [&](const Rgb& rgb, unsigned skip_top, unsigned dst_y, unsigned row_count) {
+        for (unsigned y = 0; y < row_count; ++y) {
+            const size_t dst_row = size_t(dst_y + y) * w * channels;
+            for (unsigned x = 0; x < w; ++x) {
+                for (unsigned c = 0; c < channels; ++c) {
+                    const unsigned code = rgb.code(x, skip_top + y, c);
+                    if (depth == 8) out.u8[dst_row + size_t(x) * channels + c] = uint8_t(code);
+                    else out.u16[dst_row + size_t(x) * channels + c] = uint16_t(code);
+                }
+            }
+        }
+    };
+    if (use_strips) {
+        for (unsigned y = 0; y < h;) {
+            const unsigned rows = std::min(strip_rows, h - y);
+            const unsigned top = y ? 2u : 0u;
+            const unsigned bottom = std::min(2u, h - y - rows);
+            avifCropRect rect{0, y - top, w, top + rows + bottom};
+            avifImage view{};
+            if (avifImageSetViewRect(&view, gain->image, &rect) != AVIF_RESULT_OK) return false;
+            view.icc = gain->image->icc;
+            Rgb rgb(&view);
+            if (!rgb.decode(&view)) return false;
+            copy_rows(rgb, top, y, rows);
+            y += rows;
+        }
+    } else {
+        Rgb rgb(gain->image);
+        if (!rgb.decode(gain->image)) return false;
+        copy_rows(rgb, 0, 0, h);
+    }
+    return true;
+}
 struct GainCoordinate {size_t first,second;float fraction;};
-GainCoordinate gain_coordinate(unsigned at,unsigned size,unsigned destination,size_t stride) {
+GainCoordinate gain_coordinate(unsigned at,unsigned size,unsigned destination) {
     const double position=std::clamp((double(at)+.5)*size/destination-.5,0.,double(size-1));
     const unsigned first=unsigned(position);
-    return {first*stride,std::min(first+1,size-1)*stride,float(position-first)};
+    return {first,std::min(first+1,size-1),float(position-first)};
 }
 // Interpolate encoded gain codes before undoing the gain gamma.
-void sample(const float* row0,const float* row1,const GainCoordinate& x,float dy,float* out) {
+void sample(const CompactGainCodes& codes,size_t row0,size_t row1,const GainCoordinate& x,float dy,float* out) {
     for(unsigned c=0;c<3;++c) {
-        const float a=row0[x.first+c],b=row0[x.second+c],d=row1[x.first+c],e=row1[x.second+c];
+        const float a=codes.at(row0+x.first,c),b=codes.at(row0+x.second,c),d=codes.at(row1+x.first,c),e=codes.at(row1+x.second,c);
         out[c]=(a+(b-a)*x.fraction)*(1-dy)+(d+(e-d)*x.fraction)*dy;
     }
 }
@@ -83,7 +149,7 @@ avifColorPrimaries gamut_to_cp(uhdr_color_gamut_t g) {
         g==UHDR_CG_DISPLAY_P3?AVIF_COLOR_PRIMARIES_SMPTE432:AVIF_COLOR_PRIMARIES_BT709;
 }
 bool apply_gain_map_f32(std::vector<float>& linear,unsigned w,unsigned h,const avifGainMap* gain,
-                        const std::vector<float>& codes,unsigned gw,unsigned gh,bool native,unsigned gainMax,
+                        const CompactGainCodes& codes,unsigned gw,unsigned gh,bool native,unsigned gainMax,
                         float hdrWeight,float sdrWeight,const skcms_Matrix3x3& outputMatrix,
                         avifColorPrimaries outputCp,std::vector<float>& rgba,uhdr_color_gamut_t& gamut,
                         std::vector<float>* sdr) {
@@ -110,17 +176,18 @@ bool apply_gain_map_f32(std::vector<float>& linear,unsigned w,unsigned h,const a
     }
     const bool resample=!native&&!codes.empty();
     std::vector<GainCoordinate> columns(resample?w:0);
-    if(resample)for(unsigned x=0;x<w;++x)columns[x]=gain_coordinate(x,gw,w,3);
+    if(resample)for(unsigned x=0;x<w;++x)columns[x]=gain_coordinate(x,gw,w);
     std::vector<float> paired(sdr?count*4:0);std::atomic_bool valid{true};
     hdr_parallel_pixels(h,hdr_pixel_jobs(count),[&](size_t begin,size_t end,unsigned){
         for(unsigned y=unsigned(begin);y<end;++y) {
-            const auto row=resample?gain_coordinate(y,gh,h,size_t(gw)*3):GainCoordinate{};
+            const auto row=resample?gain_coordinate(y,gh,h):GainCoordinate{};
             for(unsigned x=0;x<w;++x) {
-                const size_t at=(size_t(y)*w+x)*4;auto* p=linear.data()+at;
+                const size_t pixelIndex=size_t(y)*w+x;
+                const size_t at=pixelIndex*4;auto* p=linear.data()+at;
                 float encoded[3]{};
                 unsigned codeIndex[3]{};
-                if(native)for(unsigned c=0;c<3;++c)codeIndex[c]=unsigned(std::lround(codes[(size_t(y)*w+x)*3+c]*gainMax));
-                else if(resample)sample(codes.data()+row.first,codes.data()+row.second,columns[x],row.fraction,encoded);
+                if(native)for(unsigned c=0;c<3;++c)codeIndex[c]=codes.external?unsigned(std::lround(codes.at(pixelIndex,c)*gainMax)):codes.raw(pixelIndex,c);
+                else if(resample)sample(codes,row.first*size_t(gw),row.second*size_t(gw),columns[x],row.fraction,encoded);
                 auto multiplier=[&](float value,unsigned c,const std::vector<float>& boost) {
                     if(native)return boost[codeIndex[c]];
                     const float curved=gamma[c]==1.f?encoded[c]:std::pow(encoded[c],gamma[c]);
@@ -175,9 +242,8 @@ bool reconstruct_gain_map_f32(const avifImage* image,std::vector<float>& rgba,uh
     if(iccSource) {
         if(image->icc.size>16u*1024*1024||!skcms_Parse(image->icc.data,image->icc.size,&sourceProfile))return false;
     } else if(!profile(image->colorPrimaries,empty,sourceProfile)||!conversion(sourceProfile,mathProfile,inputMatrix))return false;
-    Rgb base(image);if(!base.decode(image))return false;
     const unsigned w=image->width,h=image->height;const size_t count=size_t(w)*h;
-    const unsigned maximum=(1u<<base.value.depth)-1;std::vector<float> linear(count*4);
+    const unsigned maximum=(1u<<image->depth)-1;std::vector<float> linear(count*4);
     std::vector<float> transfer(maximum+1);
     if(!iccSource) {
         // Reject unspecified transfer functions rather than guessing an EOTF.
@@ -193,30 +259,51 @@ bool reconstruct_gain_map_f32(const avifImage* image,std::vector<float>& rgba,uh
     float hlgCoefficients[3]{};
     const bool hlg=!iccSource&&image->transferCharacteristics==AVIF_TRANSFER_CHARACTERISTICS_HLG;
     if(hlg)avifColorPrimariesComputeYCoeffs(image->colorPrimaries,hlgCoefficients);
-    hdr_parallel_pixels(h,hdr_pixel_jobs(count),[&](size_t begin,size_t end,unsigned){
-        for(unsigned y=unsigned(begin);y<end;++y)for(unsigned x=0;x<w;++x) {
-            auto* p=linear.data()+(size_t(y)*w+x)*4;
-            for(unsigned c=0;c<3;++c)p[c]=iccSource?base.code(x,y,c)/float(maximum):transfer[base.code(x,y,c)];
-            p[3]=base.code(x,y,3)/float(maximum);
-            if(!iccSource) {
-                if(hlg) {
-                    const float sceneY=(hlgCoefficients[0]*p[0]+hlgCoefficients[1]*p[1]+hlgCoefficients[2]*p[2])/12.f;
-                    const float scale=std::pow(std::max(sceneY,0.f),.2f)*1000.f/(12.f*203.f);
-                    for(unsigned c=0;c<3;++c)p[c]*=scale;
+    auto convert_base_rows=[&](const Rgb& base,unsigned skip_top,unsigned dst_y,unsigned row_count) {
+        hdr_parallel_pixels(row_count,hdr_pixel_jobs(size_t(w)*row_count),[&](size_t begin,size_t end,unsigned){
+            for(unsigned y=unsigned(begin);y<end;++y)for(unsigned x=0;x<w;++x) {
+                auto* p=linear.data()+(size_t(dst_y+y)*w+x)*4;
+                for(unsigned c=0;c<3;++c)p[c]=iccSource?base.code(x,skip_top+y,c)/float(maximum):transfer[base.code(x,skip_top+y,c)];
+                p[3]=base.code(x,skip_top+y,3)/float(maximum);
+                if(!iccSource) {
+                    if(hlg) {
+                        const float sceneY=(hlgCoefficients[0]*p[0]+hlgCoefficients[1]*p[1]+hlgCoefficients[2]*p[2])/12.f;
+                        const float scale=std::pow(std::max(sceneY,0.f),.2f)*1000.f/(12.f*203.f);
+                        for(unsigned c=0;c<3;++c)p[c]*=scale;
+                    }
+                    convert(inputMatrix,p);
                 }
-                convert(inputMatrix,p);
             }
+        });
+    };
+    const unsigned strip_rows=64u;
+    if(h>strip_rows) {
+        for(unsigned y=0;y<h;) {
+            const unsigned rows=std::min(strip_rows,h-y);
+            const unsigned top=y?2u:0u;
+            const unsigned bottom=std::min(2u,h-y-rows);
+            avifCropRect rect{0,y-top,w,top+rows+bottom};
+            avifImage view{};
+            if(avifImageSetViewRect(&view,image,&rect)!=AVIF_RESULT_OK)return false;
+            view.icc=image->icc;
+            Rgb base(&view);
+            if(!base.decode(&view))return false;
+            convert_base_rows(base,top,y,rows);
+            y+=rows;
         }
-    });
+    } else {
+        Rgb base(image);
+        if(!base.decode(image))return false;
+        convert_base_rows(base,0,0,h);
+    }
     if(iccSource&&!transform_linear_rgba(linear.data(),count,sourceProfile,mathProfile))return false;
-    // Release integer base pixels before allocating optional paired output.
-    avifRGBImageFreePixels(&base.value);
-    std::vector<float> decodedCodes;const auto& codes=gainCodes?*gainCodes:decodedCodes;
+    CompactGainCodes codes;
     unsigned gw=gain->image->width,gh=gain->image->height;
     if(gainCodes) {
-        if(codes.size()!=size_t(gw)*gh*3)return false;
-        for(float code:codes)if(!std::isfinite(code)||code<0||code>1)return false;
-    } else if((hdrWeight!=0||(sdr&&sdrWeight!=0))&&!decode_gain_map_f32(gain,decodedCodes,gw,gh))return false;
+        if(gainCodes->size()!=size_t(gw)*gh*3)return false;
+        for(float code:*gainCodes)if(!std::isfinite(code)||code<0||code>1)return false;
+        codes.width=gw;codes.height=gh;codes.external=gainCodes;
+    } else if((hdrWeight!=0||(sdr&&sdrWeight!=0))&&!decode_gain_map_compact(gain,codes))return false;
     // Native-resolution integer maps have a finite set of exact code values.
     const bool native=!gainCodes&&!codes.empty()&&gw==w&&gh==h;const unsigned gainMax=(1u<<gain->image->depth)-1;
     return apply_gain_map_f32(linear,w,h,gain,codes,gw,gh,native,gainMax,hdrWeight,sdrWeight,outputMatrix,outputCp,rgba,gamut,sdr);
@@ -252,5 +339,7 @@ bool reconstruct_gain_map_linear_f32(std::vector<float>& base_linear,unsigned w,
                 convert(inputMatrix,base_linear.data()+(size_t(y)*w+x)*4);
         });
     }
-    return apply_gain_map_f32(base_linear,w,h,gain,gain_codes,gw,gh,false,0,hdrWeight,sdrWeight,outputMatrix,outputCp,rgba,gamut,sdr);
+    CompactGainCodes codes;
+    codes.width=gw;codes.height=gh;codes.external=&gain_codes;
+    return apply_gain_map_f32(base_linear,w,h,gain,codes,gw,gh,false,0,hdrWeight,sdrWeight,outputMatrix,outputCp,rgba,gamut,sdr);
 }

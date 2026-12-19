@@ -743,7 +743,9 @@ int convert_source(const uint8_t* data, size_t size, int kind, int target,
         decoder->imageSizeLimit=kLimit;
         decoder->imageDimensionLimit=0;
         decoder->ignoreExif=AVIF_FALSE;decoder->ignoreXMP=AVIF_TRUE;
-        decoder->imageContentToDecode=target==1?AVIF_IMAGE_CONTENT_DECODE_DEFAULT:AVIF_IMAGE_CONTENT_ALL;decoder->maxThreads=std::min(4u,hdr_pixel_jobs(kLimit));
+        decoder->imageContentToDecode=target==1?AVIF_IMAGE_CONTENT_DECODE_DEFAULT:AVIF_IMAGE_CONTENT_ALL;
+        // Avoid libaom's row-parallel coefficient buffer spike during AV1 decode.
+        decoder->maxThreads=1;
         if(avifDecoderSetIOMemory(decoder.get(),data,size)!=AVIF_RESULT_OK)return -92;
         auto parsed=avifDecoderParse(decoder.get());
         if(parsed!=AVIF_RESULT_OK) {decoder->ignoreExif=AVIF_TRUE;parsed=avifDecoderParse(decoder.get());}
