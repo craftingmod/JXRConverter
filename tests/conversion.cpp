@@ -366,6 +366,38 @@ static void pq_jxl_peak(const fs::path& dir) {
 }
 
 static void resize_color_policy(const fs::path& dir) {
+    // Cross decoder group boundaries with fractional footprints and straight alpha.
+    {
+        constexpr unsigned width=517,height=273;
+        std::vector<float> input(width*height*4);
+        for(size_t i=0;i<width*height;++i) {
+            input[4*i]=float(i%23)/5;
+            input[4*i+1]=float(i%11)/9;
+            input[4*i+2]=.25f;
+            input[4*i+3]=i%width<32?0.f:float(i%7)/6;
+        }
+        const auto path=dir/"resize-stream-pq.jxl";
+        check(encode_jxl_f32(width,height,input.data(),UHDR_CG_BT_2100,true,path.string().c_str(),StillEncodeQuality(2),true)==0,"Resize JXL fixture");
+        const auto data=bytes(path);
+        auto decode=[&](unsigned edge,unsigned& w,unsigned& h) {
+            std::vector<float> rgba;
+            uhdr_color_gamut_t gamut;bool hdr;int transfer;
+            check(decode_jxl_to_linear_f32(data.data(),data.size(),rgba,w,h,&gamut,&hdr,&transfer,false,nullptr,nullptr,edge)==0,"Resize JXL decode");
+            check(gamut==UHDR_CG_BT_2100&&hdr&&transfer==16,"Resize lost JXL HDR metadata");
+            return rgba;
+        };
+        unsigned w=0,h=0;
+        const auto full=decode(0,w,h);
+        for(unsigned edge:{1u,113u}) {
+            unsigned rw=w,rh=h,sw=0,sh=0;
+            auto reference=full;
+            scale_rgba_f32_max_edge(reference,rw,rh,edge);
+            const auto small=decode(edge,sw,sh);
+            check(sw==rw&&sh==rh&&small.size()==reference.size(),"JXL decoder did not resize");
+            for(size_t i=0;i<small.size();++i)
+                check(std::abs(small[i]-reference[i])<1e-6f,"JXL streaming area filter differs from full frame");
+        }
+    }
     jxrc::Options o;o.mode=jxrc::Mode::process;o.quality.preset=jxrc::Preset::lossless;
     o.overwrite=true;
     const auto output=dir/"resize-policy.avif";

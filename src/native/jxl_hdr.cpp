@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <mutex>
 #include <vector>
 
 #include <jxl/cms.h>
@@ -357,11 +358,64 @@ bool decode_jxl_gain_map_codestream(const uint8_t* cs, size_t cs_size, std::vect
     }
 }
 
-/**
- * Decode JXL → straight-alpha linear RGBA half (1.0 ≈ 203-nit SDR white).
- * [composite_alpha_on_black] is true only for JPEG/UHDR destinations.
- * @return 0 OK
- */
+// Scatter the final, linear scanline fragments into the same fractional
+// footprints as scale_rgba_working. libjxl can deliver fragments out of order.
+struct JxlAreaFilter {
+    struct Sum {
+        double rgb[3]{}, alpha = 0, area = 0;
+    };
+    unsigned w, h, nw, nh;
+    float scale;
+    std::vector<Sum> sums;
+    std::mutex rows[64];
+
+    JxlAreaFilter(unsigned width, unsigned height, unsigned target_w, unsigned target_h, float factor)
+        : w(width), h(height), nw(target_w), nh(target_h), scale(factor), sums(size_t(nw) * nh) {}
+
+    static void accept(void* context, size_t x, size_t y, size_t count, const void* buffer) {
+        auto& f = *static_cast<JxlAreaFilter*>(context);
+        f.add(x, y, count, static_cast<const float*>(buffer));
+    }
+
+    void add(size_t x, size_t y, size_t count, const float* pixels) {
+        const size_t end = x + count;
+        for (size_t dy = uint64_t(y) * nh / h; dy < nh; ++dy) {
+            const double top = double(dy) * h / nh;
+            if (top >= y + 1) break;
+            const double bottom = double(dy + 1) * h / nh;
+            const double wy = std::min(bottom, double(y + 1)) - std::max(top, double(y));
+            std::lock_guard<std::mutex> lock(rows[dy % 64]);
+            for (size_t dx = uint64_t(x) * nw / w; dx < nw; ++dx) {
+                const double left = double(dx) * w / nw;
+                if (left >= end) break;
+                const double right = double(dx + 1) * w / nw;
+                auto& sum = sums[dy * nw + dx];
+                for (size_t sx = std::max(x, size_t(left)); sx < end && sx < right; ++sx) {
+                    const double weight = wy * (std::min(right, double(sx + 1)) - std::max(left, double(sx)));
+                    const float* p = pixels + (sx - x) * 4;
+                    const double a = std::isfinite(p[3]) ? std::clamp(p[3], 0.f, 1.f) : 0.f;
+                    for (unsigned c = 0; c < 3; ++c)
+                        sum.rgb[c] += double(sanitize_working<float>(p[c] * scale)) * a * weight;
+                    sum.alpha += a * weight;
+                    sum.area += weight;
+                }
+            }
+        }
+    }
+
+    void finish(std::vector<float>& out) const {
+        out.resize(sums.size() * 4);
+        for (size_t i = 0; i < sums.size(); ++i) {
+            const auto& s = sums[i];
+            for (unsigned c = 0; c < 3; ++c)
+                out[i * 4 + c] = s.alpha > 0 ? float(s.rgb[c] / s.alpha) : 0.f;
+            out[i * 4 + 3] = s.area > 0 ? float(s.alpha / s.area) : 0.f;
+        }
+    }
+};
+
+// Decode to straight-alpha linear RGBA (1.0 = 203-nit SDR white).
+// max_edge_hint is opportunistic. The caller still scales any full-sized result.
 template<class Sample>
 int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rgba,
                              unsigned& w, unsigned& h, uhdr_color_gamut_t* out_cg,
@@ -371,7 +425,7 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
                              const AnimationFrameReader* frames = nullptr,
                              const std::function<bool()>& cancelled = {},
                              std::vector<float>* out_sdr = nullptr,
-                             bool ignore_gain_map = false) {
+                             bool ignore_gain_map = false, unsigned max_edge_hint = 0) {
     if (out_source_depth) *out_source_depth = 0;
     if (out_exif) out_exif->clear();
     if (out_sdr) out_sdr->clear();
@@ -383,6 +437,7 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
     ParsedJxlGainMap parsed_gain{};
     const bool has_gain = !frames && !ignore_gain_map && parse_jxl_gain_map(data, len, parsed_gain);
 
+    std::unique_ptr<JxlAreaFilter> filter;
     auto runner = JxlResizableParallelRunnerMake(nullptr);
     auto dec = JxlDecoderMake(nullptr);
     if (!dec) return -2;
@@ -425,6 +480,32 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
     std::vector<float> black;
     int black_index=-1;
     JxlPixelFormat format = {4, JXL_TYPE_FLOAT, JXL_NATIVE_ENDIAN, 0};
+    bool declared_hdr = false;
+    float scale = 1.f, cms_intensity = 0.f;
+    bool to_bt2020 = false;
+    const auto prepare_output = [&]() {
+        const float intensity = info.intensity_target;
+        const bool scrgb = info.exponent_bits_per_sample > 0 && have_src &&
+            src_encoding.transfer_function == JXL_TRANSFER_FUNCTION_LINEAR &&
+            src_encoding.primaries == JXL_PRIMARIES_SRGB && intensity == 80.f;
+        const bool apply_gain = has_gain && !info.have_animation;
+        to_bt2020 = !apply_gain && export_bt2020 && info.exponent_bits_per_sample > 0 &&
+            cg == UHDR_CG_BT_709 && have_src && is_linear_working_encoding(src_encoding, cg);
+        declared_hdr = apply_gain || is_pq || is_hlg || (std::isfinite(intensity) && intensity >= 400.f) || scrgb;
+        cms_intensity = std::clamp(std::isfinite(intensity) && intensity > 0.f ? intensity : 1000.f,
+                                   is_pq ? 1.f : kSdrWhiteNits, kMaxNits);
+        if (!apply_gain && declared_hdr) {
+            float peak = info.uses_original_profile && (is_pq || is_hlg) ? cms_intensity : intensity;
+            if (!std::isfinite(peak) || peak < 1.f) peak = 1000.f;
+            // PQ may peak below SDR white. Undo CMS normalization without raising it.
+            if (is_pq) scale = peak / kSdrWhiteNits;
+            else if (scrgb) scale = 80.f / kSdrWhiteNits;
+            else if constexpr (std::is_same_v<Sample,float>) scale = std::max(peak / kSdrWhiteNits, 1.f);
+            else scale = std::clamp(peak / kSdrWhiteNits, 1.f, kMaxLinear);
+        }
+        if (out_force_hdr) *out_force_hdr = declared_hdr;
+        if (out_transfer_cicp) *out_transfer_cicp = is_pq ? 16 : is_hlg ? 18 : 0;
+    };
     const auto decode_next=[&]() -> int {
         for (;;) {
             if(cancelled&&cancelled())throw std::runtime_error("Animation decode cancelled");
@@ -486,6 +567,21 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
                 }
                 if (out_cg) *out_cg = cg;
             } else if (status == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
+                prepare_output();
+                const unsigned edge = std::max(w, h);
+                const bool linear = !info.uses_original_profile || (have_src && is_linear_working_encoding(src_encoding, cg));
+                if (max_edge_hint && max_edge_hint < edge && linear && !to_bt2020 &&
+                    !has_gain && black_index < 0 && !info.have_animation && !frames) {
+                    const unsigned nw = std::max(1u, unsigned(uint64_t(w) * max_edge_hint / edge));
+                    const unsigned nh = std::max(1u, unsigned(uint64_t(h) * max_edge_hint / edge));
+                    // Near native size, the double accumulators cost more than an RGBA frame.
+                    if (size_t(nw) * nh <= size_t(w) * h * 16 / sizeof(JxlAreaFilter::Sum)) {
+                        filter = std::make_unique<JxlAreaFilter>(w, h, nw, nh, scale);
+                        if (JxlDecoderSetImageOutCallback(dec.get(), &format, JxlAreaFilter::accept, filter.get()) != JXL_DEC_SUCCESS)
+                            return -11;
+                        continue;
+                    }
+                }
                 size_t buffer_size = 0;
                 if (JxlDecoderImageOutBufferSize(dec.get(), &format, &buffer_size) != JXL_DEC_SUCCESS) {
                     return -10;
@@ -524,7 +620,6 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
         }
         const bool original_profile = info.uses_original_profile == JXL_TRUE;
         const bool hdr_cms = original_profile && (is_pq || is_hlg);
-        const float cms_intensity = std::clamp(std::isfinite(info.intensity_target) && info.intensity_target > 0.f ? info.intensity_target : 1000.f, is_pq ? 1.f : kSdrWhiteNits, kMaxNits);
         if (hdr_cms) {
             const size_t channels = have_src && src_encoding.color_space == JXL_COLOR_SPACE_GRAY ? 1 : 3;
             if (!transform_original_hdr_to_linear(pixels, pixels_n, source_icc, cg, channels, cms_intensity)) return -13;
@@ -537,18 +632,10 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
         // scRGB JXR. Convert before converted_sample clips negative channels. JXL's
         // own intensity_target remains authoritative; do not apply JXR's 80-nit scale.
         const bool apply_gain = has_gain && !info.have_animation;
-        const bool to_bt2020 = !apply_gain && export_bt2020 && info.exponent_bits_per_sample > 0 &&
-            cg == UHDR_CG_BT_709 && have_src && is_linear_working_encoding(src_encoding, cg);
         uhdr_color_gamut_t output_gamut = to_bt2020 ? UHDR_CG_BT_2100 : cg;
         if(out_cg)*out_cg=output_gamut;
 
-        // BasicInfo.intensity_target: libjxl default for SDR is **255** nits — NOT HDR.
         const float intensity = info.intensity_target;
-        const bool intensity_hdr = std::isfinite(intensity) && intensity >= 400.f;
-        const bool scrgb = info.exponent_bits_per_sample>0 && have_src &&
-            src_encoding.transfer_function==JXL_TRANSFER_FUNCTION_LINEAR && src_encoding.primaries==JXL_PRIMARIES_SRGB && intensity==80.f;
-        bool declared_hdr = is_pq || is_hlg || intensity_hdr || scrgb;
-        float scale = 1.f;
         std::vector<float> sdr_linear;
         if (apply_gain) {
             std::vector<float> gain_codes;
@@ -573,28 +660,6 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
             pixels = std::move(hdr_linear);
             cg = output_gamut;
             if (out_cg) *out_cg = output_gamut;
-            declared_hdr = true;
-            scale = 1.f;
-        } else if (declared_hdr) {
-            // Both the decoder CMS and the explicit original-profile HDR CMS return
-            // linear values relative to intensity_target, not 203-nit SDR white.
-            float peak_nits = hdr_cms ? cms_intensity : intensity;
-            if (!std::isfinite(peak_nits) || peak_nits < 1.f) peak_nits = 1000.f;
-            // PQ content peaks can be below SDR white; its CMS normalization must
-            // still be undone exactly, without raising the decoded brightness.
-            if (is_pq) scale = peak_nits / kSdrWhiteNits;
-            else if constexpr(std::is_same_v<Sample,float>)scale=scrgb?80.f/kSdrWhiteNits:std::max(peak_nits/kSdrWhiteNits,1.f);
-            else scale=scrgb?80.f/kSdrWhiteNits:std::clamp(peak_nits/kSdrWhiteNits,1.f,kMaxLinear);
-        }
-        if (out_force_hdr) *out_force_hdr = declared_hdr;
-        if (out_transfer_cicp) {
-            if (is_pq) {
-                *out_transfer_cicp = 16;  // SMPTE ST 2084 PQ (CICP)
-            } else if (is_hlg) {
-                *out_transfer_cicp = 18;  // ARIB STD-B67 HLG
-            } else {
-                *out_transfer_cicp = 0;
-            }
         }
 
         const auto converted_sample = [&](size_t i, float* sample) {
@@ -701,6 +766,16 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
         runner.reset();
     }
     const unsigned orientation=jxl_exif_orientation(data,len,out_exif);
+    if constexpr (std::is_same_v<Sample, float>) {
+        if (filter) {
+            w = filter->nw;
+            h = filter->nh;
+            filter->finish(out_rgba);
+            filter.reset();
+            orient_image(out_rgba, w, h, orientation);
+            return 0;
+        }
+    }
     do {
         if(const int rc=render_frame(orientation);rc!=0)return rc;
         if(!frames)return 0;
@@ -737,8 +812,8 @@ int decode_jxl_to_linear_f16(const uint8_t* data,size_t size,std::vector<uint16_
 }
 
 int decode_jxl_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,
-    uhdr_color_gamut_t* gamut,bool* hdr,int* transfer,bool bt2020,std::vector<uint8_t>* exif,std::vector<float>* sdr) {
-    return decode_jxl_impl(data,size,rgba,w,h,gamut,hdr,transfer,false,0,bt2020,exif,nullptr,nullptr,{},sdr,false);
+    uhdr_color_gamut_t* gamut,bool* hdr,int* transfer,bool bt2020,std::vector<uint8_t>* exif,std::vector<float>* sdr,unsigned max_edge_hint) {
+    return decode_jxl_impl(data,size,rgba,w,h,gamut,hdr,transfer,false,0,bt2020,exif,nullptr,nullptr,{},sdr,false,max_edge_hint);
 }
 
 bool has_jxl_gain_map(const uint8_t* data,size_t size) {

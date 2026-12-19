@@ -32,7 +32,7 @@ bool complete_avif_color_metadata(avifImage*,const avifRGBImage* = nullptr,bool 
 
 jxrc::ImageInfo inspect_jxr(const uint8_t*,size_t);
 
-int decode_jxl_to_linear_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,uhdr_color_gamut_t*,bool*,int*,bool,std::vector<uint8_t>*,std::vector<float>* sdr = nullptr);
+int decode_jxl_to_linear_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,uhdr_color_gamut_t*,bool*,int*,bool,std::vector<uint8_t>*,std::vector<float>* sdr = nullptr,unsigned max_edge_hint = 0);
 bool has_jxl_gain_map(const uint8_t*,size_t);
 int decode_jxl_base_to_linear_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,uhdr_color_gamut_t*,std::vector<uint8_t>* = nullptr);
 bool decode_jxl_gain_map_for_export(const uint8_t*,size_t,avifGainMap*,std::vector<float>&,unsigned&,unsigned&,unsigned&,bool&,int);
