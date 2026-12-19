@@ -217,6 +217,8 @@ Image jxl_image(const uint8_t* data,size_t size,int target,StillEncodeQuality qu
         } else if(status==JXL_DEC_SUCCESS||status==JXL_DEC_ERROR||status==JXL_DEC_NEED_MORE_INPUT)break;
     }
     if(!complete)return Image(nullptr,avifImageDestroy);
+    decoder.reset();
+    runner.reset();
     if(cmyk) {
         const size_t stride=format.data_type==JXL_TYPE_UINT8?1:2;
         for(size_t i=0;i<size_t(info.xsize)*info.ysize;++i)std::memcpy(pixels.data()+(i*4+3)*stride,black.data()+i*stride,stride);

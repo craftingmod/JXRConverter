@@ -660,6 +660,12 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
             });
             w = nw;
             h = nh;
+        } else if constexpr (std::is_same_v<Sample, float>) {
+            // Each conversion reads only its own RGBA tuple before writing it.
+            hdr_parallel_pixels(pixels_n, hdr_pixel_jobs(pixels_n), [&](size_t begin, size_t end, unsigned) {
+                for (size_t i = begin; i < end; ++i) converted_sample(i, pixels.data() + i * 4);
+            });
+            out_rgba = std::move(pixels);
         } else {
             out_rgba.resize(pixels_n * 4);
             hdr_parallel_pixels(pixels_n, hdr_pixel_jobs(pixels_n), [&](size_t begin, size_t end, unsigned) {
@@ -690,6 +696,10 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
 
     int status=decode_next();
     if(status!=JXL_DEC_FULL_IMAGE)return status<0?status:-12;
+    if (!frames) {
+        dec.reset();
+        runner.reset();
+    }
     const unsigned orientation=jxl_exif_orientation(data,len,out_exif);
     do {
         if(const int rc=render_frame(orientation);rc!=0)return rc;
