@@ -827,7 +827,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(o.keep_exif)exif=raster.format=="TIFF"?portable_source_exif(bytes.data(),bytes.size(),w,h,raster.orientation):raster.exif;
                 if(decoded&&decoded->linear_gamut) {
                     linear=std::move(raster.floating_pixels);gamut=*decoded->linear_gamut;
-                } else regular_to_linear(raster,linear,gamut);
+                } else regular_to_linear(std::move(raster),linear,gamut);
             }
             else {
                 int cg=0;const bool previous=paired_sdr;paired_sdr=gain_target(o.target);

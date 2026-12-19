@@ -464,6 +464,14 @@ void regular_to_linear(const RegularImage& image,std::vector<float>& pixels,uhdr
     transform.convert(image,0,size_t(image.width)*image.height,pixels,gamut);
 }
 
+void regular_to_linear(RegularImage&& image,std::vector<float>& pixels,uhdr_color_gamut_t& gamut) {
+    if(image.floating_pixels.empty())return regular_to_linear(image,pixels,gamut);
+    // skcms supports in-place conversion for equal-sized formats. Keep ICC
+    // storage alive and transfer only the converted RGBA samples.
+    regular_to_linear(image,image.floating_pixels,gamut);
+    pixels=std::move(image.floating_pixels);
+}
+
 void RasterResize::add(const RegularImage& image,unsigned y,size_t offset) {
     transform.convert(image,offset,image.width,row,gamut);
     filter->add(0,y,image.width,row.data());
@@ -486,7 +494,7 @@ RegularImage decode_raster_for_resize(const uint8_t* data,size_t size,bool jpeg,
         resize.filter->finish(pixels);
         w=resize.filter->nw;h=resize.filter->nh;
     } else {
-        regular_to_linear(image,pixels,gamut);
+        regular_to_linear(std::move(image),pixels,gamut);
         w=image.width;h=image.height;
     }
     // Only metadata (including original dimensions for EXIF) escapes the decoder.

@@ -1107,6 +1107,12 @@ static void webp_outputs(const fs::path& dir) {
         return decode_regular(data.data(),data.size());
     };
     const auto input=dir/"webp-source.png";
+    const float rgba[]={1,0,0,0, 0,1,0,.5f, 0,0,1,1, 1,1,0,.25f};
+    const auto packed=dir/"webp-f32.webp";
+    check(encode_webp_f32(2,2,rgba,UHDR_CG_BT_709,packed.string().c_str(),StillEncodeQuality(0))==0,
+          "WebP F32 encoding failed");
+    check(load(packed).pixels==std::vector<uint8_t>{255,0,0,0, 0,255,0,128, 0,0,255,255, 255,255,0,64},
+          "WebP F32 packing changed channel order, hidden RGB or alpha");
     Exiv2::ExifData metadata;
     metadata["Exif.Image.Orientation"]=uint16_t(6);
     metadata["Exif.Image.Make"]="JXRC Camera";
