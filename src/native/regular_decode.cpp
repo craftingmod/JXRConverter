@@ -80,6 +80,9 @@ void png_read(png_structp png, png_bytep out, png_size_t count) {
 // combinations) are recoverable. Keep libpng's fatal errors and strict CRC
 // validation, but do not turn a usable PNG into a failed thumbnail.
 void png_warning(png_structp, png_const_charp text) { std::fprintf(stderr,"PNG warning: %s\n",text); }
+bool supported_png_cicp_transfer(unsigned tc) {
+    return tc==1||tc==6||tc==8||tc==13||tc==14||tc==15||tc==16||tc==18;
+}
 RegularImage decode_png(const uint8_t* data,size_t size,bool metadata_only=false,bool* animated=nullptr,RasterResize* resize=nullptr) {
     RegularImage image;image.format="PNG";
     bool saw_cicp=false,saw_idat=false;
@@ -98,7 +101,7 @@ RegularImage decode_png(const uint8_t* data,size_t size,bool metadata_only=false
             // advertised HDR encoding as ordinary SDR when recovering warnings.
             check(!saw_cicp&&!saw_idat&&n==4,"Invalid PNG CICP chunk");
             const auto cp=p[8],tc=p[9];
-            check((cp==1||cp==9||cp==12)&&(tc==16||tc==18||tc==13||tc==8)&&p[10]==0&&p[11]==1,
+            check((cp==1||cp==9||cp==12)&&supported_png_cicp_transfer(tc)&&p[10]==0&&p[11]==1,
                   "Unsupported PNG CICP encoding (requires supported primaries and full-range RGB)");
             saw_cicp=true;
         }
@@ -124,7 +127,7 @@ RegularImage decode_png(const uint8_t* data,size_t size,bool metadata_only=false
 #ifdef PNG_cICP_SUPPORTED
     png_byte cp=0,tc=0,mc=0,full=0;
     if(png_get_cICP(png,info,&cp,&tc,&mc,&full)) {
-        check((cp==1 || cp==9 || cp==12) && (tc==16 || tc==18 || tc==13 || tc==8) && mc==0 && full==1,
+        check((cp==1 || cp==9 || cp==12) && supported_png_cicp_transfer(tc) && mc==0 && full==1,
               "Unsupported PNG CICP encoding (requires supported primaries and full-range RGB)");
         image.primaries=cp;image.transfer=tc;cicp=true;
     }
@@ -387,7 +390,9 @@ jxrc::ImageInfo inspect_regular(const uint8_t* data,size_t size) {
 }
 jxrc::ImageInfo inspect_regular(const RegularImage& image) {
     jxrc::ImageInfo out;out.width=image.width;out.height=image.height;out.bits=image.bits;out.format=image.format;out.hdr=image.hdr();
-    out.transfer=image.transfer==8?"Linear":image.hdr()?(image.transfer==16?"PQ":"HLG"):image.icc.empty()?(image.transfer==1?"BT.709":"sRGB"):"ICC";
+    out.transfer=image.transfer==8?"Linear":image.hdr()?(image.transfer==16?"PQ":"HLG"):
+        image.icc.empty()?(image.transfer==1?"BT.709":image.transfer==6?"BT.601":
+                           (image.transfer==14||image.transfer==15)?"BT.2020":"sRGB"):"ICC";
     out.primaries=image.icc.empty()?(image.primaries==9?"BT.2020":image.primaries==12?"Display P3":"BT.709"):"ICC";
     out.wide_gamut=image.primaries==9||image.primaries==12||icc_needs_wide_gamut(image.icc.data(),image.icc.size());
     out.source_primaries=source_primaries(image.primaries,image.icc.data(),image.icc.size());

@@ -98,7 +98,8 @@ int write_png(unsigned w,unsigned h,unsigned depth,unsigned channels,bool gray,
         png_set_iCCP(png,info,name,PNG_COMPRESSION_TYPE_BASE,color.icc,static_cast<png_uint_32>(color.icc_size));
     }
     if(hdr||!color.icc_size||matching_cicp) {
-        const bool supported=(color.primaries==1||color.primaries==9||color.primaries==12)&&(hdr||color.transfer==13||color.transfer==8);
+        const bool supported=(color.primaries==1||color.primaries==9||color.primaries==12)&&
+            (hdr||color.transfer==13||color.transfer==8||color.transfer==1||color.transfer==6||color.transfer==14||color.transfer==15);
         if(!supported)return -105;
         png_set_cICP(png,info,static_cast<png_byte>(color.primaries),static_cast<png_byte>(color.transfer),0,1);
         if(color.primaries==1&&color.transfer==13&&!color.icc_size)png_set_sRGB(png,info,PNG_sRGB_INTENT_RELATIVE);

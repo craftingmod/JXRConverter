@@ -1042,6 +1042,37 @@ static void hdr_png(const fs::path& dir) {
     }
     auto bad=png_chunk(raster_png16,"cICP",{9,16,0,1});bad[45]^=1;
     fails([&]{decode_regular(bad.data(),bad.size());}); // CRC, not just chunk contents.
+
+    // Video-derived SDR CICP transfer curves (BT.709, BT.601, BT.2020 10/12-bit).
+    for(unsigned depth:{8u,16u})for(unsigned cp:{1u,9u,12u})for(unsigned tc:{1u,6u,14u,15u}) {
+        const auto name="sdr-cicp-"+std::to_string(depth)+"-"+std::to_string(cp)+"-"+std::to_string(tc);
+        auto png=png_chunk(depth==16?raster_png16:raster_png8,"cICP",{uint8_t(cp),uint8_t(tc),0,1});
+        png=png_chunk(png,"gAMA",{0,0,177,143});
+        const auto input=dir/(name+".png");write(input,png);
+        const auto source=decode_regular(png.data(),png.size());
+        check(!source.hdr() && source.transfer==tc && source.primaries==cp && source.icc.empty(),"SDR PNG video cICP priority");
+        const auto info=jxrc::inspect(input);
+        const std::string expected_tf=tc==1?"BT.709":tc==6?"BT.601":"BT.2020";
+        check(!info.hdr && info.bits==depth && info.transfer==expected_tf,"SDR PNG video cICP inspection");
+        std::vector<float> linear;uhdr_color_gamut_t gamut;regular_to_linear(source,linear,gamut);
+        check(gamut==(cp==9?UHDR_CG_BT_2100:cp==12?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_709),"SDR PNG video cICP primaries");
+        const auto& codes=depth==16?expected_png16:expected_png8;const double max=depth==16?65535:255;
+        for(size_t i=0;i<6;++i) {
+            for(unsigned c=0;c<3;++c) {
+                const double v=codes[i*4+c]/max;
+                const double expected=v<4.5*0.018053968510807?v/4.5:
+                    std::pow((v+0.09929682680944)/1.09929682680944,1.0/0.45);
+                check(std::abs(linear[i*4+c]-expected)<std::max(1e-6,std::abs(expected)*.0003),"SDR PNG video cICP transfer");
+            }
+            check(std::abs(linear[i*4+3]-codes[i*4+3]/max)<1e-7,"SDR PNG video cICP straight alpha");
+        }
+        jxrc::Options options;options.mode=jxrc::Mode::preserve;options.target=jxrc::Target::png;
+        const auto output=dir/(name+"-out.png");
+        check(jxrc::convert(input,output,options).transfer==int(tc),"SDR PNG video cICP preserve result");
+        const auto out_bytes=bytes(output);
+        const auto roundtrip=decode_regular(out_bytes.data(),out_bytes.size());
+        check(roundtrip.primaries==cp && roundtrip.transfer==tc,"SDR PNG video cICP roundtrip");
+    }
 }
 
 // Exercise the direct source path separately from the F32 processing boundary.
