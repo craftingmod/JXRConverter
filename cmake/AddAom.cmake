@@ -21,11 +21,18 @@ foreach(name IN LISTS jxrc_cache_variables)
         set(jxrc_saved_${name} "${${name}}")
     endif()
 endforeach()
+
 # Upstream caches the set of flags it has already appended. Reset that bookkeeping
 # because the parent deliberately restores its flags after every configuration.
 unset(AOM_C_FLAGS CACHE)
 unset(AOM_CXX_FLAGS CACHE)
 add_subdirectory("${libaom_SOURCE_DIR}" "${libaom_BINARY_DIR}" EXCLUDE_FROM_ALL)
+if(CMAKE_C_COMPILER_ID STREQUAL "MSVC")
+    # MSVC can emit an aligned SSE load from an unaligned stack slot when
+    # inlining fabs in libaom's inter-frame rate-distortion search.
+    set_property(SOURCE "${libaom_SOURCE_DIR}/av1/encoder/rdopt.c"
+        TARGET_DIRECTORY aom_av1_encoder APPEND PROPERTY COMPILE_OPTIONS /Oi-)
+endif()
 foreach(name IN LISTS jxrc_saved_flag_names)
     if(NOT "${${name}}" STREQUAL "${jxrc_saved_${name}}")
         separate_arguments(before NATIVE_COMMAND "${jxrc_saved_${name}}")

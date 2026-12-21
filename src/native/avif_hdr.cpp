@@ -1,3 +1,4 @@
+#include "area_filter.h"
 #include "image_size.h"
 #include "working_pixels.h"
 #include "render_analysis.h"
@@ -172,7 +173,7 @@ int avif_decode_threads() {
 
 /**
  * Shrink YUV to the reader/thumb long edge before gain-map apply and YUV→RGB.
- * dav1d has already reconstructed the full frame. [max_edge] 0 keeps it.
+ * The AV1 decoder has already reconstructed the full frame. [max_edge] 0 keeps it.
  * @return false when the image was left unusable.
  */
 bool scale_avif_to_max_edge(avifImage* image, unsigned max_edge) {
@@ -240,7 +241,35 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
     if (!fits_working_image(image->width,image->height)) {
         return -7;
     }
-    if (!scale_avif_to_max_edge(image, max_edge)) {
+    if constexpr (std::is_same_v<Sample, float>) {
+        // Preserve chroma upsampling and HDR transfer before averaging. Borrow
+        // the YUV planes in even-aligned strips with a chroma row on either side.
+        if (!image->gainMap && !gainCodes && max_edge) {
+            auto filter = LinearAreaFilter::create(image->width, image->height, max_edge);
+            if (filter) {
+                std::vector<float> strip;
+                for (unsigned y = 0; y < image->height;) {
+                    const unsigned rows = std::min(64u, image->height - y);
+                    const unsigned top = y ? 2 : 0;
+                    const unsigned bottom = std::min(2u, image->height - y - rows);
+                    avifCropRect rect{0, y - top, image->width, top + rows + bottom};
+                    avifImage view{};
+                    if (avifImageSetViewRect(&view, image, &rect) != AVIF_RESULT_OK) return -11;
+                    view.icc = image->icc;
+                    unsigned sw = 0, sh = 0;
+                    const int rc = linearize_avif_image(&view, strip, sw, sh, out_has_gainmap,
+                                                        out_transfer, out_cg, 0);
+                    if (rc) return rc;
+                    for (unsigned i = 0; i < rows; ++i)
+                        filter->add(0, y + i, sw, strip.data() + size_t(i + top) * sw * 4);
+                    y += rows;
+                }
+                filter->finish(out_rgba);
+                w = filter->nw; h = filter->nh;
+                return 0;
+            }
+        }
+    } else if (!scale_avif_to_max_edge(image, max_edge)) {
         return -11;
     }
     w = image->width;
@@ -269,88 +298,144 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
     const bool need_bt2020_to_709 = (cg == UHDR_CG_BT_709 && is_bt2020);
     if (out_cg) *out_cg = cg;
 
-    avifRGBImage rgb;
-    memset(&rgb, 0, sizeof(rgb));
-    avifRGBImageSetDefaults(&rgb, image);
-    rgb.format = AVIF_RGB_FORMAT_RGBA;
-    rgb.depth = 16;
-    rgb.maxThreads = avif_decode_threads();
-    rgb.chromaUpsampling = AVIF_CHROMA_UPSAMPLING_BEST_QUALITY;
-
-    r = avifRGBImageAllocatePixels(&rgb);
-    if (r != AVIF_RESULT_OK) {
-        ALOGE("avifRGBImageAllocatePixels: %s", avifResultToString(r));
-        return -8;
-    }
-    r = avifImageYUVToRGB(image, &rgb);
-    if (r != AVIF_RESULT_OK) {
-        ALOGE("avifImageYUVToRGB: %s", avifResultToString(r));
-        avifRGBImageFreePixels(&rgb);
-        return -9;
-    }
-
     const size_t pixels = static_cast<size_t>(w) * static_cast<size_t>(h);
     out_rgba.resize(pixels * 4);
-    const uint8_t* row_base = rgb.pixels;
-    const uint32_t row_bytes = rgb.rowBytes;
 
     // libavif converts YUV to encoded RGB; it does not apply the image ICC.
     // For SDR the complete ICC (TRC, white point and primaries) takes priority.
     // PQ/HLG use CICP explicitly: HDR ICCs can contain an SDR fallback TRC.
-    if (image->icc.size && !is_pq && !is_hlg) {
-        skcms_ICCProfile source{}, destination{};
-        bool ok = image->icc.size <= 16u * 1024u * 1024u &&
-            skcms_Parse(image->icc.data, image->icc.size, &source) &&
-            make_linear_bt2020_profile(&destination);
-        for (unsigned y = 0; ok && y < h; ++y) {
-            ok = skcms_Transform(row_base + static_cast<size_t>(y) * row_bytes,
-                skcms_PixelFormat_RGBA_16161616LE, skcms_AlphaFormat_Unpremul, &source,
-                out_rgba.data() + static_cast<size_t>(y) * w * 4,
-                working_format<Sample>(), skcms_AlphaFormat_Unpremul, &destination, w);
-        }
-        avifRGBImageFreePixels(&rgb);
+    const bool use_icc = image->icc.size && !is_pq && !is_hlg;
+    skcms_ICCProfile icc_source{}, icc_dest{};
+    if (use_icc) {
+        const bool ok = image->icc.size <= 16u * 1024u * 1024u &&
+            skcms_Parse(image->icc.data, image->icc.size, &icc_source) &&
+            make_linear_sdr_profile(icc_source, &icc_dest, cg);
         if (!ok) {
             ALOGE("AVIF ICC conversion failed");
             return -13;
         }
-        if (out_cg) *out_cg = UHDR_CG_BT_2100;
-        if (out_transfer) *out_transfer = 0;
-        return 0;
     }
 
     const auto& linear = avif_linear_lut(tc);
-    hdr_parallel_pixels(h, hdr_pixel_jobs(pixels, avif_decode_threads()), [&](size_t begin, size_t end, unsigned) {
-        for (size_t y = begin; y < end; y++) {
-            const uint16_t* row = reinterpret_cast<const uint16_t*>(row_base + static_cast<size_t>(y) * row_bytes);
-            for (unsigned x = 0; x < w; x++) {
-                const uint16_t* p = row + x * 4;
-                // 16-bit full range normalized (transfer-encoded if PQ/HLG)
-                float an = p[3] / 65535.f;
-                float rl = linear[p[0]], gl = linear[p[1]], bl = linear[p[2]];
-
-                if (is_hlg) hlg_display_rgb(rl,gl,bl,cg);
-
-                // Policy B only: values must match the BT.709 tag. Preserve path never rematrixes.
-                if (need_bt2020_to_709) {
-                    linear_bt2020_to_bt709(rl, gl, bl);
+    const unsigned strip_rows = 64u;
+    const unsigned jobs = hdr_pixel_jobs(pixels, avif_decode_threads());
+    auto convert_rows = [&](const avifRGBImage& rgb, unsigned skip_top, unsigned dst_y, unsigned row_count) {
+        const uint8_t* row_base = rgb.pixels + static_cast<size_t>(skip_top) * rgb.rowBytes;
+        const uint32_t row_bytes = rgb.rowBytes;
+        if (use_icc) {
+            for (unsigned y = 0; y < row_count; ++y) {
+                if (!skcms_Transform(row_base + static_cast<size_t>(y) * row_bytes,
+                        skcms_PixelFormat_RGBA_16161616LE, skcms_AlphaFormat_Unpremul, &icc_source,
+                        out_rgba.data() + static_cast<size_t>(dst_y + y) * w * 4,
+                        working_format<Sample>(), skcms_AlphaFormat_Unpremul, &icc_dest, w)) {
+                    ALOGE("AVIF ICC conversion failed");
+                    return -13;
                 }
-
-                // Clamp to Ultra HDR LINEAR nominal max (10000/203).
-                auto clamp_hf = [](float v) { return sanitize_working<Sample>(v); };
-                rl = clamp_hf(rl);
-                gl = clamp_hf(gl);
-                bl = clamp_hf(bl);
-                if (an < 0.f) an = 0.f;
-                if (an > 1.f) an = 1.f;
-
-                const size_t i = static_cast<size_t>(y) * w + x;
-                out_rgba[i * 4 + 0] = store_working<Sample>(rl);
-                out_rgba[i * 4 + 1] = store_working<Sample>(gl);
-                out_rgba[i * 4 + 2] = store_working<Sample>(bl);
-                out_rgba[i * 4 + 3] = store_working<Sample>(an);
             }
+            return 0;
         }
-    });
+        hdr_parallel_pixels(row_count, hdr_pixel_jobs(static_cast<size_t>(w) * row_count, avif_decode_threads()),
+            [&](size_t begin, size_t end, unsigned) {
+            for (size_t y = begin; y < end; ++y) {
+                const uint16_t* row = reinterpret_cast<const uint16_t*>(row_base + y * row_bytes);
+                for (unsigned x = 0; x < w; ++x) {
+                    const uint16_t* p = row + x * 4;
+                    // 16-bit full range normalized (transfer-encoded if PQ/HLG)
+                    float an = p[3] / 65535.f;
+                    float rl = linear[p[0]], gl = linear[p[1]], bl = linear[p[2]];
+
+                    if (is_hlg) hlg_display_rgb(rl, gl, bl, cg);
+
+                    // Policy B only: values must match the BT.709 tag. Preserve path never rematrixes.
+                    if (need_bt2020_to_709) {
+                        linear_bt2020_to_bt709(rl, gl, bl);
+                    }
+
+                    // Clamp to Ultra HDR LINEAR nominal max (10000/203).
+                    auto clamp_hf = [](float v) { return sanitize_working<Sample>(v); };
+                    rl = clamp_hf(rl);
+                    gl = clamp_hf(gl);
+                    bl = clamp_hf(bl);
+                    if (an < 0.f) an = 0.f;
+                    if (an > 1.f) an = 1.f;
+
+                    const size_t i = static_cast<size_t>(dst_y + y) * w + x;
+                    out_rgba[i * 4 + 0] = store_working<Sample>(rl);
+                    out_rgba[i * 4 + 1] = store_working<Sample>(gl);
+                    out_rgba[i * 4 + 2] = store_working<Sample>(bl);
+                    out_rgba[i * 4 + 3] = store_working<Sample>(an);
+                }
+            }
+        });
+        return 0;
+    };
+
+    const bool use_strips = h > strip_rows && !image->gainMap && !gainCodes;
+    if (use_strips) {
+        for (unsigned y = 0; y < h;) {
+            const unsigned rows = std::min(strip_rows, h - y);
+            const unsigned top = y ? 2u : 0u;
+            const unsigned bottom = std::min(2u, h - y - rows);
+            avifCropRect rect{0, y - top, w, top + rows + bottom};
+            avifImage view{};
+            if (avifImageSetViewRect(&view, image, &rect) != AVIF_RESULT_OK) return -11;
+            view.icc = image->icc;
+            avifRGBImage rgb;
+            memset(&rgb, 0, sizeof(rgb));
+            avifRGBImageSetDefaults(&rgb, &view);
+            rgb.format = AVIF_RGB_FORMAT_RGBA;
+            rgb.depth = 16;
+            rgb.maxThreads = avif_decode_threads();
+            rgb.chromaUpsampling = AVIF_CHROMA_UPSAMPLING_BEST_QUALITY;
+            r = avifRGBImageAllocatePixels(&rgb);
+            if (r != AVIF_RESULT_OK) {
+                ALOGE("avifRGBImageAllocatePixels: %s", avifResultToString(r));
+                return -8;
+            }
+            struct RgbPixels {
+                avifRGBImage& image;
+                ~RgbPixels() { avifRGBImageFreePixels(&image); }
+            } pixels_owner{rgb};
+            r = avifImageYUVToRGB(&view, &rgb);
+            if (r != AVIF_RESULT_OK) {
+                ALOGE("avifImageYUVToRGB: %s", avifResultToString(r));
+                return -9;
+            }
+            const int rc = convert_rows(rgb, top, y, rows);
+            if (rc != 0) return rc;
+            y += rows;
+        }
+    } else {
+        avifRGBImage rgb;
+        memset(&rgb, 0, sizeof(rgb));
+        avifRGBImageSetDefaults(&rgb, image);
+        rgb.format = AVIF_RGB_FORMAT_RGBA;
+        rgb.depth = 16;
+        rgb.maxThreads = avif_decode_threads();
+        rgb.chromaUpsampling = AVIF_CHROMA_UPSAMPLING_BEST_QUALITY;
+        r = avifRGBImageAllocatePixels(&rgb);
+        if (r != AVIF_RESULT_OK) {
+            ALOGE("avifRGBImageAllocatePixels: %s", avifResultToString(r));
+            return -8;
+        }
+        struct RgbPixels {
+            avifRGBImage& image;
+            ~RgbPixels() { avifRGBImageFreePixels(&image); }
+        } pixels_owner{rgb};
+        r = avifImageYUVToRGB(image, &rgb);
+        if (r != AVIF_RESULT_OK) {
+            ALOGE("avifImageYUVToRGB: %s", avifResultToString(r));
+            return -9;
+        }
+        const int rc = convert_rows(rgb, 0, 0, h);
+        if (rc != 0) return rc;
+    }
+    (void)jobs;
+    if (use_icc) {
+        if (out_cg) *out_cg = cg;
+        if (out_transfer) *out_transfer = 0;
+        return 0;
+    }
 
     // DCI-P3 has a different white point from Display P3. Other CICP gamuts
     // likewise need a real transform instead of assigning a nearby gamut tag.
@@ -372,7 +457,6 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
                 &source, out_rgba.data(), working_format<Sample>(), skcms_AlphaFormat_Unpremul,
                 &destination, pixels);
         if (!ok) {
-            avifRGBImageFreePixels(&rgb);
             return -14;
         }
         cg = UHDR_CG_BT_2100;
@@ -383,7 +467,6 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
           (int)tc, (int)primaries, is_pq ? 1 : 0, is_hlg ? 1 : 0, (int)cg,
           need_bt2020_to_709 ? 1 : 0, out_has_gainmap ? *out_has_gainmap : 0);
 
-    avifRGBImageFreePixels(&rgb);
     return 0;
 }
 
@@ -408,8 +491,11 @@ int decode_avif_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_r
     dec->ignoreXMP = AVIF_TRUE;
     // Default decode skips the gain-map item. ISO 21496-1 AVIF needs those pixels.
     dec->imageContentToDecode = base_only?AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA:AVIF_IMAGE_CONTENT_ALL;
-    // dav1d API 7 uses this as the tile-thread pool (one still, so frame delay stays 1).
-    dec->maxThreads = avif_decode_threads();
+    // With more than one thread libaom's row-parallel decoder allocates
+    // coefficient buffers for every source superblock, inflating peak memory
+    // substantially (hundreds of MiB per decoded frame) even for small outputs.
+    // Keep AV1 bitstream decoding single-threaded; RGB/color conversion keeps its own budget.
+    dec->maxThreads = 1;
     avifResult r = avifDecoderSetIOMemory(dec, data, len);
     if (r != AVIF_RESULT_OK) {
         ALOGE("avifDecoderSetIOMemory: %s", avifResultToString(r));
@@ -447,9 +533,8 @@ int decode_avif_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_r
         }
         const int result=linearize_avif_image(dec->image,out_rgba,w,h,out_has_gainmap,out_transfer,out_cg,max_edge,sdr);
         if(result!=0)return result;
-        if(max_edge&&std::max(w,h)>max_edge) {
-            if constexpr(std::is_same_v<Sample,float>)scale_rgba_f32_max_edge(out_rgba,w,h,max_edge);
-            else scale_rgba_f16_max_edge(out_rgba,w,h,max_edge);
+        if constexpr (!std::is_same_v<Sample,float>) {
+            if(max_edge&&std::max(w,h)>max_edge)scale_rgba_f16_max_edge(out_rgba,w,h,max_edge);
         }
         if(!frames)return 0;
         if constexpr(std::is_same_v<Sample,float>) {
@@ -457,7 +542,9 @@ int decode_avif_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_r
             image.format="AVIF";image.width=w;image.height=h;image.bits=dec->image->depth;
             image.floating_pixels=std::move(out_rgba);
             if(out_exif)image.exif=*out_exif;
-            (*frames)({std::move(image),out_cg?*out_cg:UHDR_CG_BT_709});
+            const auto repeats=dec->repetitionCount;
+            const uint32_t plays=repeats==AVIF_REPETITION_COUNT_INFINITE?0u:repeats<0?1u:uint32_t(repeats)+1;
+            (*frames)({std::move(image),out_cg?*out_cg:UHDR_CG_BT_709,dec->imageTiming.duration,plays});
         }
     } while(true);
 }
@@ -487,20 +574,20 @@ int decode_avif_to_linear_f16(const uint8_t* data,size_t size,std::vector<uint16
 }
 
 int decode_avif_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,
-    int* gain,int* transfer,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<float>* sdr) {
-    return decode_avif_impl(data,size,rgba,w,h,gain,transfer,gamut,0,exif,sdr);
+    int* gain,int* transfer,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<float>* sdr,unsigned edge) {
+    return decode_avif_impl(data,size,rgba,w,h,gain,transfer,gamut,edge,exif,sdr);
 }
 
 template<class Sample>
 int decode_heif_linear(const uint8_t* data,size_t size,std::vector<Sample>& rgba,unsigned& w,unsigned& h,
     uhdr_color_gamut_t* gamut,unsigned edge,std::vector<uint8_t>* exif,std::vector<float>* sdr=nullptr) {
-    std::vector<float> gainCodes;auto image=decode_heif_avif(data,size,edge,nullptr,nullptr,&gainCodes);
+    std::vector<float> gainCodes;auto image=decode_heif_avif(data,size,std::is_same_v<Sample,float>?0:edge,nullptr,nullptr,&gainCodes);
     if(exif){exif->clear();if(image->exif.size)exif->assign(image->exif.data,image->exif.data+image->exif.size);}
     int gain=0,transfer=0;
     return linearize_avif_image(image.get(),rgba,w,h,&gain,&transfer,gamut,edge,sdr,gainCodes.empty()?nullptr:&gainCodes);
 }
-int decode_heif_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<float>* sdr) {
-    return decode_heif_linear(data,size,rgba,w,h,gamut,0,exif,sdr);
+int decode_heif_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<float>* sdr,unsigned edge) {
+    return decode_heif_linear(data,size,rgba,w,h,gamut,edge,exif,sdr);
 }
 int decode_heif_to_linear_f16(const uint8_t* data,size_t size,std::vector<uint16_t>& rgba,unsigned& w,unsigned& h,uhdr_color_gamut_t* gamut,unsigned edge) {
     return decode_heif_linear(data,size,rgba,w,h,gamut,edge,nullptr);
@@ -541,6 +628,7 @@ int decode_gain_map_base_f32(const uint8_t* data,size_t size,int kind,std::vecto
                             uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif) {
     int gain=0,transfer=0;
     if(kind==1)return decode_avif_impl(data,size,rgba,w,h,&gain,&transfer,gamut,0,exif,nullptr,true);
+    if(kind==3)return decode_jxl_base_to_linear_f32(data,size,rgba,w,h,gamut,exif);
     auto image=kind==0?decode_jpeg_gain_map(data,size):decode_heif_avif(data,size,0);
     if(!image)return -6;
     if(exif){exif->clear();if(image->exif.size)exif->assign(image->exif.data,image->exif.data+image->exif.size);}

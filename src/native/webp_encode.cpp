@@ -21,7 +21,29 @@ size_t pixel_count(unsigned w,unsigned h) {
     return size_t(w)*h;
 }
 
-void write_webp(unsigned w,unsigned h,const uint8_t* rgba,WebPData icc,
+void import_pixels(WebPPicture& picture,const uint8_t* rgba) {
+    check(WebPPictureImportRGBA(&picture,rgba,picture.width*4),"Cannot import WebP pixels");
+}
+
+void import_pixels(WebPPicture& picture,const float* rgba) {
+    // Pack directly into libwebp's native 0xAARRGGBB words, including hidden RGB.
+    check(WebPPictureAlloc(&picture),"Cannot allocate WebP pixels");
+    const size_t w=picture.width,h=picture.height;
+    hdr_parallel_pixels(h,hdr_pixel_jobs(w*h),[&](size_t begin,size_t end,unsigned) {
+        for(size_t y=begin;y<end;++y) {
+            auto* row=picture.argb+y*picture.argb_stride;
+            for(size_t x=0;x<w;++x) {
+                const float* p=rgba+(y*w+x)*4;
+                const uint32_t alpha=std::isfinite(p[3])?uint32_t(std::clamp(p[3],0.f,1.f)*255.f+.5f):0;
+                row[x]=(alpha<<24)|(uint32_t(linear_to_srgb_u8(p[0]))<<16)|
+                       (uint32_t(linear_to_srgb_u8(p[1]))<<8)|linear_to_srgb_u8(p[2]);
+            }
+        }
+    });
+}
+
+template<class Sample>
+void write_webp(unsigned w,unsigned h,const Sample* rgba,WebPData icc,
                 const char* path,const StillEncodeQuality& quality) {
     WebPConfig config;
     check(WebPConfigInit(&config),"Cannot initialize WebP encoder");
@@ -43,7 +65,7 @@ void write_webp(unsigned w,unsigned h,const uint8_t* rgba,WebPData icc,
     picture.use_argb=1;
     picture.writer=WebPMemoryWrite;
     picture.custom_ptr=&encoded;
-    check(WebPPictureImportRGBA(&picture,rgba,int(w)*4),"Cannot import WebP pixels");
+    import_pixels(picture,rgba);
     if(!WebPEncode(&config,&picture))
         throw std::runtime_error("WebP encode failed (codec "+std::to_string(picture.error_code)+")");
 
@@ -61,14 +83,11 @@ void write_webp(unsigned w,unsigned h,const uint8_t* rgba,WebPData icc,
     } container;
     check(WebPMuxAssemble(mux.get(),&container)==WEBP_MUX_OK,"Cannot assemble WebP container");
 
-    FILE* file=open_output_file(path);
-    check(file!=nullptr,"Cannot open WebP output");
-    const bool wrote=std::fwrite(container.bytes,1,container.size,file)==container.size;
-    const bool closed=std::fclose(file)==0;
-    check(wrote && closed,"Cannot write WebP output");
+    check(write_output_bytes(path,container.bytes,container.size),"Cannot write WebP output");
 }
 
-void write_webp_srgb(unsigned w,unsigned h,const uint8_t* rgba,uhdr_color_gamut_t gamut,
+template<class Sample>
+void write_webp_srgb(unsigned w,unsigned h,const Sample* rgba,uhdr_color_gamut_t gamut,
                      const char* path,const StillEncodeQuality& quality) {
     auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,gamut);
     const size_t prefix=ultrahdr::kICCIdentifierSize;
@@ -146,15 +165,7 @@ int encode_webp_source(unsigned w,unsigned h,const void* pixels,bool sixteen,
 
 int encode_webp_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t gamut,
                     const char* path,StillEncodeQuality quality) {
-    const size_t count=pixel_count(w,h);
-    std::vector<uint8_t> packed(count*4);
-    hdr_parallel_pixels(count,hdr_pixel_jobs(count),[&](size_t begin,size_t end,unsigned) {
-        for(size_t i=begin;i<end;++i) {
-            for(unsigned c=0;c<3;++c)packed[4*i+c]=linear_to_srgb_u8(rgba[4*i+c]);
-            const float alpha=rgba[4*i+3];
-            packed[4*i+3]=std::isfinite(alpha)?uint8_t(std::clamp(alpha,0.f,1.f)*255.f+.5f):0;
-        }
-    });
-    write_webp_srgb(w,h,packed.data(),gamut,path,quality);
+    pixel_count(w,h);
+    write_webp_srgb(w,h,rgba,gamut,path,quality);
     return 0;
 }

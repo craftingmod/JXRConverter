@@ -1425,7 +1425,7 @@ QWidget* MainWindow::buildControls() {
     convertGamut_->setToolTip("Convert scRGB to BT.2020 in Process pixels mode. Uncheck to retain scRGB for untouched linear HDR JXL and sRGB/BT.709 primaries for other outputs.");
     processingForm->addRow(convertGamut_);
     srgbClamp_=check("sRGB clamp","srgbClamp");
-    srgbClamp_->setToolTip("Constrain output colors to sRGB/BT.709 primaries. HDR targets keep their transfer and brightness range. Overrides scRGB to BT.2020; untouched scRGB keeps its direct linear JXL path.");
+    srgbClamp_->setToolTip("Constrain output colors to sRGB/BT.709 primaries. HDR targets keep their transfer and brightness range. Leave off to preserve signed scRGB samples.");
     processingForm->addRow(srgbClamp_);
     connect(srgbClamp_,&QCheckBox::toggled,this,&MainWindow::updateMode);
     exposure_->setToolTip("Adjust non-RAW images after decoding. RAW images bypass this setting; use RAW Exposure before the camera look instead.");processingForm->addRow("Exposure (EV)",exposure_);processingForm->addRow("Max edge (px)",maxEdge_);processingForm->addRow(bt2020_);layout->addWidget(processing_);
@@ -1529,6 +1529,7 @@ void MainWindow::updateMode() {
     processing_->setEnabled(process);raw_->setEnabled(process);rawCustom_->setEnabled(rawMode_->currentIndex()==2);cameraLook_->setEnabled(rawMode_->currentIndex()==2);boostTarget_->setEnabled(rawMode_->currentIndex()!=0);kelvin_->setEnabled(wb_->currentIndex()==8);
     shoulder_->parentWidget()->setEnabled(!(rawMode_->currentIndex()==2&&disableRawBoost_->isChecked()));
     rawProtectHighlights_->setEnabled(process&&rawAutoExposure_->isChecked());
+    downsize_->setEnabled(process);
     custom_->setEnabled(preset_->currentIndex()==4);transcode_->setEnabled(!process||(!exposure_->value()&&!maxEdge_->value()&&!srgbClamp_->isChecked()));
     pngDepth_->setEnabled(!autoBitDepth_->isChecked());
     convertGamut_->setEnabled(!srgbClamp_->isChecked());bt2020_->setEnabled(!srgbClamp_->isChecked());
@@ -1554,12 +1555,13 @@ Options MainWindow::options() const {
 }
 Options MainWindow::optionsForTarget(Target target) const {
     Options o;o.transparency_background=TransparencyBackground(transparencyBackground_->currentIndex());o.gain_map_reconstruction=GainMapReconstruction(reconstruction_->currentIndex());o.mode=mode_->currentIndex()?Mode::process:Mode::preserve;o.target=target;o.quality.preset=Preset(preset_->currentIndex());
-    o.quality.codec_quality=quality_->value();o.quality.jxl_distance=static_cast<float>(distance_->value());o.quality.avif_depth=avifDepth_->currentIndex()==0?10:avifDepth_->currentIndex()==1?12:8;o.quality.downsize_gainmap=downsize_->isChecked();o.quality.auto_bit_depth=autoBitDepth_->isChecked();o.quality.png_depth=pngDepth_->currentIndex()?16:8;
+    o.quality.codec_quality=quality_->value();o.quality.jxl_distance=static_cast<float>(distance_->value());o.quality.avif_depth=avifDepth_->currentIndex()==0?10:avifDepth_->currentIndex()==1?12:8;o.quality.downsize_gainmap=o.mode==Mode::process&&o.quality.preset==Preset::custom&&downsize_->isChecked();o.quality.auto_bit_depth=autoBitDepth_->isChecked();o.quality.png_depth=pngDepth_->currentIndex()?16:8;
     o.quality.jxl_xyb=jxlXyb_->isChecked();
     o.quality.jxl_effort=static_cast<uint8_t>(jxlEffort_->value());
     o.keep_exif=exif_->isChecked();o.overwrite=overwrite_->isEnabled()&&overwrite_->isChecked();o.jpeg_transcoding=transcode_->isChecked()&&target==Target::jxl&&(o.mode==Mode::preserve||(!exposure_->value()&&!maxEdge_->value()&&!srgbClamp_->isChecked()));
     if(o.mode==Mode::process) {
-        stillTone_.apply(o);
+        if(!isHdrTarget(target)||target==Target::jpeg_gainmap||target==Target::avif_gainmap||target==Target::jxl_gainmap)
+            stillTone_.apply(o);
         o.srgb_clamp=srgbClamp_->isChecked();o.exposure=static_cast<float>(exposure_->value());o.max_edge=maxEdge_->value();o.extended_bt2020=bt2020_->isChecked();o.convert_gamut=convertGamut_->isChecked();o.raw.hdr_mode=RawHdrMode(rawMode_->currentIndex());o.raw.auto_exposure=rawAutoExposure_->isChecked();o.raw.auto_exposure_protect_highlights=rawProtectHighlights_->isChecked();o.raw.shoulder=static_cast<float>(shoulder_->value());
         if(o.raw.hdr_mode!=RawHdrMode::source)o.raw.target_nits=static_cast<float>(nits_->value());
         if(o.raw.hdr_mode==RawHdrMode::custom){o.raw.exposure=static_cast<float>(rawExposure_->value());o.raw.white_balance=wb_->currentIndex();o.raw.kelvin=kelvin_->value();o.raw.highlight_stops=static_cast<float>(highlight_->value());o.raw.shoulder=static_cast<float>(shoulder_->value());o.raw.target_nits=static_cast<float>(nits_->value());o.raw.shadows=static_cast<float>(shadows_->value());o.raw.midtones=static_cast<float>(midtones_->value());o.raw.highlights=static_cast<float>(highlights_->value());o.raw.camera_look=cameraLook_->isChecked();o.raw.linear_hdr=linearHdr_->isChecked();if(disableRawBoost_->isChecked())o.raw.shoulder=0.f;}

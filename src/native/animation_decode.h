@@ -7,6 +7,8 @@ struct DecodedAnimationFrame {
     RegularImage image;
     // When set, floating_pixels already contains display-linear working RGB.
     std::optional<uhdr_color_gamut_t> linear_gamut;
+    double duration_seconds = 0;
+    uint32_t plays = 1; // Total plays, zero means infinite.
 };
 
 using AnimationFrameReader = std::function<void(DecodedAnimationFrame&&)>;

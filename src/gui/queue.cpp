@@ -139,7 +139,13 @@ QString outputFolder(const QString& input,const QString& directory,const QString
     else for(const auto& part:parts)folder=QDir(folder).filePath(part);
     return QDir(folder).absolutePath();
 }
-QVector<Job> makeJobs(const QStringList& inputs,const QString& directory,const Options& options,const OutputLayout& layout,bool* numbered) {
+QVector<Job> makeJobs(const QStringList& inputs,const QString& directory,const Options& requested,const OutputLayout& layout,bool* numbered) {
+    auto options=requested;
+    switch(options.target) {
+    case Target::png_hdr: case Target::png_hlg: case Target::avif_pq: case Target::avif_hlg:
+    case Target::jxl_pq: case Target::jxl_hlg: options.sdr_tone_map=false;break;
+    default: break;
+    }
     validate(options);QVector<Job> result;QSet<QString> outputs;QHash<QString,int> nextSuffix;
     if(numbered)*numbered=false;
     const int target=int(options.target);
@@ -190,7 +196,7 @@ QVector<Job> makeJobs(const QStringList& inputs,const QString& directory,const O
 }
 QVector<Job> makeVideoJobs(const QStringList& inputs,const QString& directory,const Options& options,
                            const VideoOutput& target,const OutputLayout& layout) {
-    validate(options);
+    auto processing=options;processing.target=Target::png;validate(processing);
     QVector<Job> jobs;
     QSet<QString> outputs;
     QHash<QString,int> nextSuffix;
@@ -366,6 +372,7 @@ void ConversionQueue::pump() {
             auto& stored=sessions_[job.input];
             if(!stored)stored=std::make_shared<ConversionSession>(nativePath(job.input));
             session=stored;
+            session->set_render_reuse(remaining_.value(job.input)>1);
         }
         emit outputStarted(job.batch,job.input,job.output);
         updateJobStatus(job,"Converting");

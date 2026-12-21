@@ -529,7 +529,10 @@ QString videoTransferName(VideoTransfer transfer) {
 bool convertVideo(const QString& input,const std::filesystem::path& output,const Options& options,
                   const VideoOutput& target,const std::function<bool()>& cancelled,
                   const std::function<void(int)>& reportProgress) {
-    validate(options);
+    // The video or animation transfer supersedes the still-image target.
+    auto processing = options;
+    processing.target = Target::png;
+    validate(processing);
     checkCancelled(cancelled);
     const auto ffmpeg=video::executable("ffmpeg");
     if(ffmpeg.isEmpty())throw std::runtime_error("Video conversion requires ffmpeg and ffprobe on PATH.");
@@ -720,7 +723,10 @@ struct AnimationSource {
 
 bool convertAnimation(const std::filesystem::path& output,const Options& options,const AnimationOutput& target,
                       const std::function<bool()>& cancelled,const std::function<void(int)>& progress) {
-    validate(options);
+    // The video or animation transfer supersedes the still-image target.
+    auto processing = options;
+    processing.target = Target::png;
+    validate(processing);
     checkCancelled(cancelled);
     const auto& placement=target.placement;
     if(target.inputs.isEmpty()||target.delayUs<1000||target.delayUs>600000000||

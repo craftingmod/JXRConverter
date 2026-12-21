@@ -114,6 +114,12 @@ void hdr_input_tests(const std::filesystem::path& dir) {
         const auto info=jxrc::inspect(source);check(info.hdr&&!info.raw&&info.transfer=="Linear","Linear HDR input classification");
         const auto preview=jxrc::preview(source,4);check(preview.width&&preview.height&&preview.width<=4&&preview.height<=4,"Linear HDR thumbnail");
         auto data=bytes(source);auto raster=decode_regular(data.data(),data.size());std::vector<float> reference;uhdr_color_gamut_t cg;regular_to_linear(raster,reference,cg);
+        const auto* storage=raster.floating_pixels.data();
+        std::vector<float> consumed;
+        uhdr_color_gamut_t consumed_gamut;
+        regular_to_linear(std::move(raster),consumed,consumed_gamut);
+        check(consumed.data()==storage,"Owned F32 conversion allocated a second frame");
+        check(consumed_gamut==cg&&consumed==reference,"In-place HDR transform changed pixels or gamut");
         jxrc::Options options;options.mode=jxrc::Mode::process;options.target=jxrc::Target::jxl_linear;options.quality.preset=jxrc::Preset::lossless;
         const auto output=dir/(source.filename().string()+".jxl");jxrc::convert(source,output,options);
         data=bytes(output);std::vector<float> decoded;unsigned w=0,h=0;bool hdr=false;int transfer=0;

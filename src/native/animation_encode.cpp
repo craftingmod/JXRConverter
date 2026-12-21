@@ -1,4 +1,5 @@
 #include "animation.h"
+#include "avif_chroma.h"
 #include "codec_api.h"
 #include "image_size.h"
 #include "render_analysis.h"
@@ -14,7 +15,9 @@
 #include <fstream>
 #include <limits>
 #include <numeric>
+#include <ostream>
 #include <stdexcept>
+#include <streambuf>
 
 namespace jxrc {
 namespace {
@@ -34,6 +37,9 @@ unsigned cicpTransfer(AnimationTransfer transfer) {
 }
 const skiv::Matrix& matrix(unsigned primaries) {
     return primaries==9?skiv::rgb2020_xyz:primaries==12?skiv::rgbp3_xyz:skiv::rgb709_xyz;
+}
+uhdr_color_gamut_t animation_gamut(unsigned primaries) {
+    return primaries==9?UHDR_CG_BT_2100:primaries==12?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_709;
 }
 float unit(float value) {
     return std::isfinite(value)?std::clamp(value,0.f,1.f):0.f;
@@ -90,11 +96,11 @@ public:
         if(format.transfer==AnimationTransfer::sdr) {
             if(format.primaries==1)chunk(file_,"sRGB",{1});
             else {
-                auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,UHDR_CG_BT_2100);
+                auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,animation_gamut(format.primaries));
                 require(profile&&profile->getLength()>ultrahdr::kICCIdentifierSize,"Cannot create PNG animation color profile.");
                 const auto length=uLong(profile->getLength()-ultrahdr::kICCIdentifierSize);
                 const auto* data=static_cast<const Bytef*>(profile->getData())+ultrahdr::kICCIdentifierSize;
-                std::vector<uint8_t> payload={'B','T','.','2','0','2','0',0,0};
+                std::vector<uint8_t> payload={'R','G','B',0,0};
                 const auto headerSize=payload.size();
                 uLongf compressed=compressBound(length);
                 payload.resize(headerSize+compressed);
@@ -126,8 +132,9 @@ public:
         numerator/=divisor;
         denominator/=divisor;
         if(numerator>65535||denominator>65535) {
-            denominator=std::clamp(unsigned(65535.*1000000./delay_us),1u,10000u);
-            numerator=unsigned(std::lround(delay_us/1000000.*denominator));
+            // Keep common video rates exact and very short delays nonzero.
+            denominator=unsigned(std::min<uint64_t>(60000,65535ULL*1000000/delay_us));
+            numerator=std::max(1u,unsigned(std::lround(delay_us/1000000.*denominator)));
         }
         append16(control,numerator);
         append16(control,denominator);
@@ -198,7 +205,7 @@ public:
         file_.seekp(countOffset_);
         std::vector<uint8_t> count;
         append32(count,frames_);
-        append32(count,0);
+        append32(count,format_.plays);
         chunk(file_,"acTL",count);
     }
 private:
@@ -339,7 +346,7 @@ std::vector<float> compose_animation_frame(AnimationFrame&& frame, const Animati
 
     const bool flatten=animation_flattens_alpha(format,o);
     const bool white=animation_white_background(format,o);
-    const auto gamut=format.primaries==9?UHDR_CG_BT_2100:UHDR_CG_BT_709;
+    const auto gamut=animation_gamut(format.primaries);
     const auto fromXyz=skiv::inverse(matrix(format.primaries));
     const auto& toXyz=matrix(frame.primaries);
     const auto channel=[&](float v) {
@@ -498,10 +505,56 @@ void update_gif_frame_controls(const std::filesystem::path& path,bool clear_canv
     check();
 }
 
+struct VectorStreamBuf final : std::streambuf {
+    std::vector<uint8_t>& vec;
+    size_t pos = 0;
+    explicit VectorStreamBuf(std::vector<uint8_t>& v) : vec(v) { vec.clear(); }
+
+    int_type overflow(int_type ch) override {
+        if (traits_type::eq_int_type(ch, traits_type::eof())) return traits_type::not_eof(ch);
+        const uint8_t b = static_cast<uint8_t>(ch);
+        if (pos == vec.size()) {
+            vec.push_back(b);
+        } else {
+            if (pos > vec.size()) vec.resize(pos, 0);
+            vec[pos] = b;
+        }
+        ++pos;
+        return ch;
+    }
+
+    std::streamsize xsputn(const char* s, std::streamsize count) override {
+        if (count <= 0) return 0;
+        const size_t n = static_cast<size_t>(count);
+        if (pos + n > vec.size()) vec.resize(pos + n, 0);
+        std::memcpy(vec.data() + pos, s, n);
+        pos += n;
+        return count;
+    }
+
+    pos_type seekoff(off_type off, std::ios_base::seekdir dir, std::ios_base::openmode which) override {
+        if (!(which & std::ios_base::out)) return pos_type(off_type(-1));
+        off_type base = 0;
+        if (dir == std::ios_base::cur) base = static_cast<off_type>(pos);
+        else if (dir == std::ios_base::end) base = static_cast<off_type>(vec.size());
+        const off_type target = base + off;
+        if (target < 0) return pos_type(off_type(-1));
+        pos = static_cast<size_t>(target);
+        return pos_type(target);
+    }
+
+    pos_type seekpos(pos_type sp, std::ios_base::openmode which) override {
+        return seekoff(off_type(sp), std::ios_base::beg, which);
+    }
+};
+
 struct AnimationEncoder::Impl {
     const AnimationEncoding format;
     const StillEncodeQuality quality;
     std::ofstream file;
+    std::unique_ptr<VectorStreamBuf> mem_buf;
+    std::unique_ptr<std::ostream> mem_stream;
+    std::ostream& out;
     std::unique_ptr<ApngWriter> png;
     std::unique_ptr<WebPAnimEncoder,decltype(&WebPAnimEncoderDelete)> webp{nullptr,WebPAnimEncoderDelete};
     std::unique_ptr<avifEncoder,decltype(&avifEncoderDestroy)> avif{nullptr,avifEncoderDestroy};
@@ -514,33 +567,50 @@ struct AnimationEncoder::Impl {
 
     Impl(const std::filesystem::path& path, const AnimationEncoding& encoding, const Options& o)
         : format(encoding),quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,
-                                   o.quality.downsize_gainmap,o.quality.jxl_effort),
-          file(path,std::ios::binary) {
+                                   o.quality.downsize_gainmap,o.quality.jxl_effort,o.quality.avif_speed,o.quality.avif_chroma),
+          file(path,std::ios::binary), out(file) {
         require(bool(file),"Cannot open animation output.");
+        init(o);
+    }
+
+    Impl(std::vector<uint8_t>& output, const AnimationEncoding& encoding, const Options& o)
+        : format(encoding),quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,
+                                   o.quality.downsize_gainmap,o.quality.jxl_effort,o.quality.avif_speed,o.quality.avif_chroma),
+          mem_buf(std::make_unique<VectorStreamBuf>(output)),
+          mem_stream(std::make_unique<std::ostream>(mem_buf.get())),
+          out(*mem_stream) {
+        init(o);
+    }
+
+    void init(const Options& o) {
         require(fits_working_image(format.width,format.height),"Invalid animation dimensions.");
         const unsigned threads=std::clamp(o.threads,1u,4u);
         switch(format.format) {
         case AnimationFormat::png:
-            png=std::make_unique<ApngWriter>(file,format);
+            png=std::make_unique<ApngWriter>(out,format);
             break;
         case AnimationFormat::webp: {
             require(format.width<=WEBP_MAX_DIMENSION&&format.height<=WEBP_MAX_DIMENSION,"WebP animation exceeds the codec dimensions.");
             WebPAnimEncoderOptions settings{};
             require(WebPAnimEncoderOptionsInit(&settings)!=0,"Cannot initialize WebP animation.");
+            require(format.plays<=65535,"WebP animation play count exceeds 65535.");
+            settings.anim_params.loop_count=int(format.plays);
             webp.reset(WebPAnimEncoderNew(int(format.width),int(format.height),&settings));
             require(bool(webp),"Cannot create WebP animation.");
             break;
         }
         case AnimationFormat::avif:
             avif.reset(avifEncoderCreate());
-            image.reset(avifImageCreate(format.width,format.height,format.bits,AVIF_PIXEL_FORMAT_YUV444));
+            image.reset(avifImageCreate(format.width,format.height,format.bits,avif_pixel_format(quality.avif_chroma)));
             require(bool(avif)&&bool(image),"Cannot create AVIF animation.");
             avif->codecChoice=AVIF_CODEC_CHOICE_AOM;
             avif->timescale=1000000;
+            require(format.plays<=uint32_t(std::numeric_limits<int>::max()),"AVIF animation play count is too large.");
+            avif->repetitionCount=format.plays?int(format.plays-1):AVIF_REPETITION_COUNT_INFINITE;
             avif->quality=quality.avif();
             avif->qualityAlpha=AVIF_QUALITY_LOSSLESS;
             avif->maxThreads=int(threads);
-            avif->speed=6;
+            avif->speed=quality.avif_speed;
             image->colorPrimaries=avifColorPrimaries(format.primaries);
             image->transferCharacteristics=avifTransferCharacteristics(cicpTransfer(format.transfer));
             image->matrixCoefficients=quality.avif_lossless()?AVIF_MATRIX_COEFFICIENTS_IDENTITY:
@@ -559,15 +629,15 @@ struct AnimationEncoder::Impl {
             output.opaque=this;
             output.get_buffer=[](void* context,size_t* size)->void* {
                 auto& self=*static_cast<Impl*>(context);
-                *size=self.file?self.jxlBuffer.size():0;
+                *size=self.out?self.jxlBuffer.size():0;
                 return *size?self.jxlBuffer.data():nullptr;
             };
             output.release_buffer=[](void* context,size_t size) {
                 auto& self=*static_cast<Impl*>(context);
-                self.file.write(reinterpret_cast<const char*>(self.jxlBuffer.data()),std::streamsize(size));
+                self.out.write(reinterpret_cast<const char*>(self.jxlBuffer.data()),std::streamsize(size));
             };
             output.seek=[](void* context,uint64_t position) {
-                static_cast<Impl*>(context)->file.seekp(std::streamoff(position));
+                static_cast<Impl*>(context)->out.seekp(std::streamoff(position));
             };
             output.set_finalized_position=[](void*,uint64_t){};
             jxlCheck(JxlEncoderSetOutputProcessor(jxl.get(),output));
@@ -584,7 +654,7 @@ struct AnimationEncoder::Impl {
             info.have_animation=JXL_TRUE;
             info.animation.tps_numerator=1000000;
             info.animation.tps_denominator=1;
-            info.animation.num_loops=0;
+            info.animation.num_loops=format.plays;
             if(isFloat||format.width>262144||format.height>262144||uint64_t(format.width)*format.height>268435456u)
                 jxlCheck(JxlEncoderSetCodestreamLevel(jxl.get(),10));
             jxlCheck(JxlEncoderSetBasicInfo(jxl.get(),&info));
@@ -674,15 +744,15 @@ struct AnimationEncoder::Impl {
 
     void finish(const std::function<bool()>& cancelled) {
         require(frames>0,"No animation frames were decoded.");
-        require(!cancelled(),"Animation conversion cancelled.");
+        require(!cancelled||!cancelled(),"Animation conversion cancelled.");
         if(png)png->finish();
         else if(webp) {
             WebPBytes result;
             require(WebPAnimEncoderAdd(webp.get(),nullptr,webpTime(),nullptr)!=0&&
                     WebPAnimEncoderAssemble(webp.get(),&result.data)!=0,"Cannot finalize WebP animation.");
-            if(format.primaries==9) {
+            if(format.primaries!=1) {
                 // WebP carries wide-gamut SDR in its container ICC chunk.
-                auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,UHDR_CG_BT_2100);
+                auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,animation_gamut(format.primaries));
                 const size_t prefix=ultrahdr::kICCIdentifierSize;
                 require(profile&&profile->getLength()>prefix,"Cannot create WebP animation color profile.");
                 const WebPData icc{static_cast<const uint8_t*>(profile->getData())+prefix,profile->getLength()-prefix};
@@ -690,23 +760,30 @@ struct AnimationEncoder::Impl {
                 WebPBytes tagged;
                 require(mux&&WebPMuxSetChunk(mux.get(),"ICCP",&icc,0)==WEBP_MUX_OK&&
                         WebPMuxAssemble(mux.get(),&tagged.data)==WEBP_MUX_OK,"Cannot store WebP animation color profile.");
-                write(file,tagged.data.bytes,tagged.data.size);
-            } else write(file,result.data.bytes,result.data.size);
+                write(out,tagged.data.bytes,tagged.data.size);
+            } else write(out,result.data.bytes,result.data.size);
         } else if(avif) {
             AvifBytes result;
             avifCheck(avifEncoderFinish(avif.get(),&result.data));
-            write(file,result.data.data,result.data.size);
+            write(out,result.data.data,result.data.size);
         } else {
             JxlEncoderCloseInput(jxl.get());
             jxlCheck(JxlEncoderFlushInput(jxl.get()));
         }
-        file.close();
-        require(bool(file),"Cannot close animation output.");
+        out.flush();
+        if(!mem_stream) {
+            file.close();
+            require(bool(file),"Cannot close animation output.");
+        } else {
+            require(bool(out),"Cannot finalize animation output.");
+        }
     }
 };
 
 AnimationEncoder::AnimationEncoder(const std::filesystem::path& path, const AnimationEncoding& encoding, const Options& options)
     : impl_(std::make_unique<Impl>(path,encoding,options)) {}
+AnimationEncoder::AnimationEncoder(std::vector<uint8_t>& out, const AnimationEncoding& encoding, const Options& options)
+    : impl_(std::make_unique<Impl>(out,encoding,options)) {}
 AnimationEncoder::~AnimationEncoder()=default;
 void AnimationEncoder::add(const std::vector<float>& frame,unsigned delay_us) {impl_->add(frame,delay_us?delay_us:impl_->format.delay_us);}
 void AnimationEncoder::add(const std::vector<uint8_t>& frame,unsigned delay_us) {impl_->add(frame,delay_us?delay_us:impl_->format.delay_us);}

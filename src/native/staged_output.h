@@ -23,8 +23,16 @@ struct Staging {
     void publish(const std::filesystem::path& output,bool overwrite) {
         if(!overwrite) {std::filesystem::create_hard_link(file,output);return;}
 #ifdef _WIN32
-        if(!MoveFileExW(file.c_str(),output.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
-            throw std::runtime_error("Cannot publish output");
+        // A recently read destination can briefly resist replacement. Retry
+        // the same move for up to 75 ms of backoff, never deleting the original.
+        for(DWORD delay=5;;delay*=2) {
+            if(MoveFileExW(file.c_str(),output.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))return;
+            const DWORD error=GetLastError();
+            if(delay>40 || (error!=ERROR_ACCESS_DENIED && error!=ERROR_SHARING_VIOLATION))
+                throw std::filesystem::filesystem_error("Cannot publish output",file,output,
+                    std::error_code(static_cast<int>(error),std::system_category()));
+            Sleep(delay);
+        }
 #else
         std::filesystem::rename(file,output);
 #endif

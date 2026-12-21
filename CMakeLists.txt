@@ -16,21 +16,21 @@ if(MSVC)
     add_compile_definitions(NOMINMAX _CRT_SECURE_NO_WARNINGS)
 endif()
 option(JXRC_BUILD_GUI "Build the Qt desktop image converter" OFF)
+option(JXRC_SHARED_ENGINE "Share the codec engine between GUI and CLI" ON)
 option(JXRC_BUILD_TESTS "Build conversion integration tests" ON)
 include(cmake/Dependencies.cmake)
 include(cmake/Exif.cmake)
 find_package(Threads REQUIRED)
 add_library(skcms STATIC "${libjxl_SOURCE_DIR}/third_party/skcms/skcms.cc" "${libjxl_SOURCE_DIR}/third_party/skcms/src/skcms_TransformBaseline.cc")
 target_compile_definitions(skcms PRIVATE SKCMS_DISABLE_HSW SKCMS_DISABLE_SKX)
-option(JXRC_SHARED_ENGINE "Share the codec engine between GUI and CLI" ON)
 if(JXRC_SHARED_ENGINE)
     set(jxrc_library_type SHARED)
 else()
     set(jxrc_library_type STATIC)
 endif()
-add_library(jxrc ${jxrc_library_type} src/converter.cpp src/inspect.cpp src/native/hdr_convert.cpp src/native/jxl_hdr.cpp
+add_library(jxrc ${jxrc_library_type} src/converter.cpp src/c_api.cpp src/inspect.cpp src/native/hdr_convert.cpp src/native/jxl_hdr.cpp
     src/native/avif_hdr.cpp src/native/gain_map.cpp src/native/still_jxl.cpp src/native/still_avif.cpp
-    src/native/exif_metadata.cpp src/native/heif_decode.cpp src/native/source_export.cpp src/native/raw_still.cpp src/native/regular_decode.cpp src/native/jpeg_decode.cpp src/native/linear_decode.cpp src/native/png_encode.cpp src/native/webp_encode.cpp src/native/thread_budget.cpp
+    src/native/exif_metadata.cpp src/native/heif_decode.cpp src/native/source_export.cpp src/native/raw_still.cpp src/native/regular_decode.cpp src/native/jpeg_decode.cpp src/native/linear_decode.cpp src/native/output_file.cpp src/native/png_encode.cpp src/native/webp_encode.cpp src/native/thread_budget.cpp
     src/native/mpcvr_tone_map.cpp src/native/video_color.cpp src/native/animation_encode.cpp src/native/animation_decode.cpp)
 add_library(jxrc::jxrc ALIAS jxrc)
 set_target_properties(jxrc PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON VERSION ${PROJECT_VERSION} SOVERSION 0)
@@ -97,6 +97,7 @@ if(JXRC_BUILD_TESTS)
     add_test(NAME conversion COMMAND jxrc_tests)
     add_test(NAME transparency COMMAND jxrc_tests --transparency)
     add_test(NAME gain_map_f32 COMMAND jxrc_tests --gainmap-f32)
+    add_test(NAME gain_map_policy COMMAND jxrc_tests --gainmap-policy)
     add_test(NAME hdr_inputs COMMAND jxrc_tests --hdr-inputs)
     add_test(NAME hdr_png COMMAND jxrc_tests --hdr-png)
     add_test(NAME sdr_tone_map COMMAND jxrc_tests --sdr-tone-map)
@@ -115,6 +116,21 @@ if(JXRC_BUILD_TESTS)
         "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-output.avif"
         --target avif --preset lossless --overwrite)
     set_tests_properties(cli_convert PROPERTIES FIXTURES_REQUIRED cli_input)
+    add_test(NAME cli_gainmap_piecewise COMMAND jxrconvert
+        "${jpegxr_src_SOURCE_DIR}/samples/panel-hdr.jxr" cli-gainmap.avif
+        --mode process --target avif-gainmap --max-edge 128 --overwrite
+        --avif-speed 9 --avif-chroma 444 --gain-map scale=2,quality=75,depth=8
+        --export-color-space srgb --sdr-tone-map --sdr-tone-mapper skiv-piecewise
+        --sdr-auto-tone-curve --sdr-auto-hdr-threshold --sdr-code-values)
+    add_test(NAME cli_animation_fixture COMMAND jxrc_tests --animation-fixture cli-animation.gif)
+    set_tests_properties(cli_animation_fixture PROPERTIES FIXTURES_SETUP animation_input)
+    add_test(NAME cli_animated COMMAND jxrconvert cli-animation.gif cli-animation.avif --target avif --animated --overwrite)
+    set_tests_properties(cli_animated PROPERTIES FIXTURES_REQUIRED animation_input FIXTURES_SETUP animation_output)
+    add_test(NAME animation COMMAND jxrc_tests --animation cli-animation.avif)
+    set_tests_properties(animation PROPERTIES FIXTURES_REQUIRED animation_output)
+    add_executable(jxrc_c_tests tests/c_api.cpp)
+    target_link_libraries(jxrc_c_tests PRIVATE jxrc)
+    add_test(NAME c_api COMMAND jxrc_c_tests)
 endif()
 if(JXRC_BUILD_GUI)
     add_subdirectory(src/gui)

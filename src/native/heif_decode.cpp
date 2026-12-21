@@ -279,13 +279,20 @@ jxrc::ImageInfo inspect_heif(const uint8_t* data,size_t size){
     }
     Input input(std::move(context));const auto* base=input.base.get();jxrc::ImageInfo info;info.format="HEIC";info.width=heif_image_handle_get_width(base);info.height=heif_image_handle_get_height(base);info.bits=heif_image_handle_get_luma_bits_per_pixel(base);
     info.gainmap=bool(input.gain)||proxdr(data,size).jpeg;heif_color_profile_nclx* color=nullptr;
-    if(heif_image_handle_get_nclx_color_profile(base,&color).code==heif_error_Ok&&color){info.transfer=color->transfer_characteristics==16?"PQ":color->transfer_characteristics==18?"HLG":color->transfer_characteristics==8?"Linear":"SDR";info.primaries=color->color_primaries==9?"BT.2020":color->color_primaries==12?"Display P3":"BT.709";heif_nclx_color_profile_free(color);}else{info.transfer="SDR";info.primaries="ICC";}
+    if(heif_image_handle_get_nclx_color_profile(base,&color).code==heif_error_Ok&&color) {
+        info.source_primaries=source_primaries(color->color_primaries);
+        info.transfer=color->transfer_characteristics==16?"PQ":color->transfer_characteristics==18?"HLG":color->transfer_characteristics==8?"Linear":"SDR";
+        info.primaries=color->color_primaries==9?"BT.2020":color->color_primaries==12?"Display P3":"BT.709";
+        heif_nclx_color_profile_free(color);
+    }else{info.transfer="SDR";info.primaries="ICC";}
     info.wide_gamut=info.primaries=="BT.2020"||info.primaries=="Display P3";
     const auto iccSize=heif_image_handle_get_raw_color_profile_size(base);
-    if(!info.wide_gamut&&iccSize&&iccSize<=16u*1024*1024) {
+    if(iccSize&&iccSize<=16u*1024*1024) {
         std::vector<uint8_t> icc(iccSize);
-        if(heif_image_handle_get_raw_color_profile(base,icc.data()).code==heif_error_Ok)
-            info.wide_gamut=icc_needs_wide_gamut(icc.data(),icc.size());
+        if(heif_image_handle_get_raw_color_profile(base,icc.data()).code==heif_error_Ok) {
+            if(info.transfer=="SDR")info.source_primaries=source_primaries(2,icc.data(),icc.size());
+            info.wide_gamut|=icc_needs_wide_gamut(icc.data(),icc.size());
+        }
     }
     info.hdr=info.gainmap||info.transfer=="PQ"||info.transfer=="HLG"||info.transfer=="Linear";if(info.gainmap)info.transfer="Gain map";return info;
 }
@@ -295,12 +302,16 @@ bool decode_heif_animation(const uint8_t* data,size_t size,const AnimationFrameR
     const auto track=visual_track(context.get());
     if(!track)return false;
     Sequence sequence(track.get());
+    const auto timescale=heif_track_get_timescale(track.get());
+    const auto repeats=heif_track_get_number_of_repetitions(track.get());
+    const uint32_t plays=repeats==heif_sequence_track_number_of_repetitions_infinite?0u:std::max(1u,repeats);
     bool decoded=false;
     for(;;) {
         if(cancelled&&cancelled())throw std::runtime_error("HEIF sequence decode cancelled");
         const auto image=sequence.next();
         if(!image)break;
-        frame({sequence_frame(image.get(),true),{}});
+        const double duration=timescale?double(heif_image_get_duration(image.get()))/timescale:0.;
+        frame({sequence_frame(image.get(),true),{},duration,plays});
         decoded=true;
         if(first_only)break;
     }

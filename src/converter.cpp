@@ -8,6 +8,8 @@
 #include "codec_api.h"
 #include "render_analysis.h"
 #include "native/sdr_mapping.h"
+#include "native/output_color.h"
+#include "native/output_file.h"
 #include "native/staged_output.h"
 #include "working_pixels.h"
 #include "input_format.h"
@@ -23,6 +25,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -43,7 +46,7 @@ void range(double value,double low,double high,const char* name) {
 bool linear_jxl(Target t) {return t==Target::jxl_linear||t==Target::jxl_scrgb;}
 bool hlg_target(Target t) {return t==Target::png_hlg||t==Target::jxl_hlg||t==Target::avif_hlg;}
 bool gain_target(Target t) {return t==Target::jpeg_gainmap||t==Target::avif_gainmap||t==Target::jxl_gainmap;}
-bool hdr_target(Target t) {return gain_target(t)||linear_jxl(t)||t==Target::avif_pq||t==Target::jxl_pq||t==Target::png_hdr||hlg_target(t);}
+bool hdr_target(Target t) {return gain_target(t)||linear_jxl(t)||output_color::display_hdr(t);}
 std::vector<uint8_t> read(const std::filesystem::path& path,const std::function<bool()>& cancelled={}) {
     if(cancelled&&cancelled())throw std::runtime_error("Image read cancelled");
     std::ifstream f(path,std::ios::binary|std::ios::ate);
@@ -105,10 +108,9 @@ void jpeg_linear(const std::vector<uint8_t>& bytes,std::vector<Sample>& pixels,u
     if(uhdr_dec_set_image(dec.get(),&compressed).error_code==UHDR_CODEC_OK&&uhdr_dec_probe(dec.get()).error_code==UHDR_CODEC_OK) {
         require(uhdr_dec_get_image_width(dec.get())>0&&uhdr_dec_get_image_height(dec.get())>0&&fits_working_image(uhdr_dec_get_image_width(dec.get()),uhdr_dec_get_image_height(dec.get())),"JPEG dimensions exceed limit");
         if constexpr(std::is_same_v<Sample,float>) {
-            auto source=decode_jpeg_gain_map(bytes.data(),bytes.size());
+            auto source=decode_jpeg_gain_map(bytes.data(),bytes.size(),thumbnail_edge);
             require(bool(source)&&reconstruct_gain_map_f32(source.get(),pixels,gamut,sdr),"JPEG gain-map F32 reconstruction failed");
             w=source->width;h=source->height;hdr=true;
-            if(thumbnail_edge)scale_rgba_f32_max_edge(pixels,w,h,thumbnail_edge);
             return;
         }
         status=uhdr_decode(dec.get());
@@ -131,14 +133,51 @@ void jpeg_linear(const std::vector<uint8_t>& bytes,std::vector<Sample>& pixels,u
 }
 }
 void validate(const Options& o) {
+    output_color::validate_request(o);
     range(static_cast<int>(o.transparency_background),0,3,"transparency background");
     range(static_cast<int>(o.gain_map_reconstruction),0,2,"gain map reconstruction");
     range(static_cast<int>(o.mode),0,1,"mode");range(static_cast<int>(o.target),0,static_cast<int>(Target::jxl_gainmap),"target");
     range(static_cast<int>(o.quality.preset),0,4,"preset");
     range(o.quality.jxl_distance,0,3,"JXL distance");range(o.quality.codec_quality,1,100,"codec quality");
     range(o.quality.jxl_effort,0,10,"JXL effort");
+    range(o.quality.avif_speed,0,10,"AVIF speed");
+    const auto chroma=o.quality.avif_chroma;
+    range(static_cast<int>(chroma),0,static_cast<int>(AvifChroma::yuv422),"AVIF chroma");
+    if(chroma!=AvifChroma::automatic) {
+        if(o.target!=Target::avif&&o.target!=Target::avif_pq&&o.target!=Target::avif_hlg&&o.target!=Target::avif_gainmap)
+            throw std::invalid_argument("--avif-chroma requires an AVIF target");
+        const bool lossless=o.quality.preset==Preset::lossless||
+            (o.quality.preset==Preset::custom&&o.quality.codec_quality==100);
+        if(lossless&&chroma!=AvifChroma::yuv444)
+            throw std::invalid_argument("Lossless AVIF requires --avif-chroma 444 when explicitly selecting chroma");
+    }
     if(o.quality.avif_depth!=8&&o.quality.avif_depth!=10&&o.quality.avif_depth!=12)throw std::invalid_argument("AVIF depth must be 8, 10 or 12");
     if(o.quality.png_depth!=8&&o.quality.png_depth!=16)throw std::invalid_argument("PNG depth must be 8 or 16");
+    if(o.gain_map.scale!=0)range(o.gain_map.scale,1,128,"Gain map scale");
+    if(o.gain_map.distance!=-1.f)range(o.gain_map.distance,0,15,"Gain map distance");
+    if(o.gain_map.quality!=0)range(o.gain_map.quality,1,100,"Gain map quality");
+    if(o.gain_map.depth!=0&&o.gain_map.depth!=8&&o.gain_map.depth!=10&&o.gain_map.depth!=12)
+        throw std::invalid_argument("Gain map depth must be 8, 10 or 12");
+    range(static_cast<int>(o.gain_map.channels),0,static_cast<int>(GainMapChannels::mono),"Gain map channels");
+    range(static_cast<int>(o.gain_map.jxl_mode),0,static_cast<int>(GainMapJxlMode::non_xyb_vardct),"Gain map jxl-mode");
+    if(o.gain_map.distance>=0.f&&o.gain_map.quality!=0)
+        throw std::invalid_argument("Gain map distance and quality cannot both be set");
+    if(o.gain_map.explicitly_set()) {
+        if(!gain_target(o.target))
+            throw std::invalid_argument("--gain-map requires a gain-map target (jpeg-gainmap, avif-gainmap, jxl-gainmap)");
+        if(o.mode==Mode::preserve)
+            throw std::invalid_argument("--gain-map cannot be used with --mode preserve; use --mode process");
+        if(o.gain_map.distance>=0.f&&o.target!=Target::jxl_gainmap)
+            throw std::invalid_argument("Gain map distance is only supported for jxl-gainmap");
+        if(o.gain_map.jxl_mode!=GainMapJxlMode::automatic&&o.target!=Target::jxl_gainmap)
+            throw std::invalid_argument("Gain map jxl-mode is only supported for jxl-gainmap");
+        if(o.gain_map.depth!=0&&o.gain_map.depth!=8&&o.target==Target::jpeg_gainmap)
+            throw std::invalid_argument("JPEG gain map only supports 8-bit depth");
+        if(o.quality.downsize_gainmap&&o.gain_map.scale!=0)
+            throw std::invalid_argument("--downsize-gainmap conflicts with --gain-map scale");
+    }
+    if(o.mode==Mode::preserve&&o.quality.downsize_gainmap)
+        throw std::invalid_argument("--downsize-gainmap cannot be used with --mode preserve; use --mode process");
     range(o.threads,0,65535,"threads");
     range(o.exposure,-3,3,"exposure");range(o.max_edge,0,65535,"max edge");
     range(static_cast<int>(o.sdr_tone_mapper),0,static_cast<int>(SdrToneMapper::mpcvr),"SDR tone mapper");range(static_cast<int>(o.sdr_color_mapping),0,static_cast<int>(SdrColorMapping::ictcp),"SDR color mapping");
@@ -153,12 +192,14 @@ void validate(const Options& o) {
         if(o.srgb_clamp||o.exposure||o.max_edge||o.sdr_tone_map||r.hdr_mode!=RawHdrMode::source||r.exposure||r.auto_exposure||r.white_balance||r.kelvin!=d.kelvin||r.highlight_stops||r.shoulder!=d.shoulder||r.target_nits!=d.target_nits||r.shadows||r.midtones||r.highlights||!r.camera_look||r.linear_hdr||!o.extended_bt2020)
             throw std::invalid_argument("Pixel and RAW controls require --mode process");
         if(o.target==Target::jxl_gainmap)throw std::invalid_argument("JXL gain-map output requires Process pixels mode");
-        if(o.target==Target::jxl_pq||o.target==Target::avif_pq||o.target==Target::png_hdr||hlg_target(o.target))
+        if(output_color::display_hdr(o.target))
             throw std::invalid_argument("An explicit transfer conversion requires --mode process; preserve uses the source transfer");
     }
 }
 struct ConversionSession::Impl {
     std::filesystem::path input;
+    bool from_memory = false;
+    bool reuse_render = true;
     std::vector<uint8_t> bytes,exif;
     std::vector<float> linear,sdr_base;
     std::vector<float> mapped_sdr;
@@ -171,13 +212,31 @@ struct ConversionSession::Impl {
     bool mapped_threshold=false;
     int mapped_cap=0;
     RenderAnalysis analysis;
-    unsigned w=0,h=0,bits=32,input_width=0,input_height=0;
-    bool half_jxr=false,scrgb=false,integer_sdr=false,gainmap=false,source_hdr=false;
+    unsigned w=0,h=0;
+    bool half_jxr=false,scrgb=false,integer_sdr=false;
     uhdr_color_gamut_t gamut=UHDR_CG_BT_709;
     int format=-1;
-    bool ready=false,animated=false;
-    std::string source_transfer;
+    bool ready=false;
+    ImageInfo source;
+    std::optional<uhdr_color_gamut_t> destination;
     Options previous;
+
+    // Reuse the previous allocation but keep an incomplete edit out of the cache.
+    std::vector<float> copy_for_tone_mapping() {
+        std::vector<float> pixels;
+        pixels.swap(mapped_sdr);
+        pixels=linear;
+        return pixels;
+    }
+
+    void discard_render() {
+        ready=false;
+        analysis=RenderAnalysis{};
+        std::vector<float>().swap(linear);
+        std::vector<float>().swap(sdr_base);
+        std::vector<float>().swap(mapped_sdr);
+        std::vector<uint8_t>().swap(exif);
+    }
 };
 namespace {
 bool remove_alpha(const Options& o) {return o.transparency_background==TransparencyBackground::white_remove_alpha||o.transparency_background==TransparencyBackground::black_remove_alpha;}
@@ -222,30 +281,58 @@ auto processing_key(const Options& o,int format) {
 }
 }
 ConversionSession::ConversionSession(const std::filesystem::path& input):impl_(new Impl) {impl_->input=input;}
+ConversionSession::ConversionSession(std::vector<uint8_t> input_bytes):impl_(new Impl) {
+    impl_->from_memory=true;
+    impl_->bytes=std::move(input_bytes);
+}
 ConversionSession::~ConversionSession()=default;
+void ConversionSession::set_render_reuse(bool enabled) { impl_->reuse_render=enabled; }
 Result convert(const std::filesystem::path& input,const std::filesystem::path& output,const Options& o) {
-    return ConversionSession(input).convert(output,o);
+    ConversionSession session(input);
+    session.set_render_reuse(false);
+    return session.convert(output,o);
+}
+BufferResult convert_bytes(const uint8_t* input,size_t size,const Options& o,const std::function<bool()>& cancelled) {
+    require(input&&size>0&&size<=512u*1024*1024,"Input must be 1 byte to 512 MiB");
+    ConversionSession session(std::vector<uint8_t>(input,input+size));
+    session.set_render_reuse(false);
+    return session.convert_bytes(o,cancelled);
+}
+BufferResult convert_bytes(const std::vector<uint8_t>& input,const Options& o,const std::function<bool()>& cancelled) {
+    return convert_bytes(input.data(),input.size(),o,cancelled);
 }
 Result ConversionSession::convert(const std::filesystem::path& output,const Options& o) {
     return convert_frames(output,o,false,{},{});
+}
+BufferResult ConversionSession::convert_bytes(const Options& o,const std::function<bool()>& cancelled) {
+    validate(o);
+    load(cancelled);
+    BufferResult out;
+    out.result=run({},o,nullptr,cancelled,nullptr,nullptr,&out.data);
+    return out;
 }
 
 void ConversionSession::load(const std::function<bool()>& cancelled) {
     auto& cache=*impl_;
     if(cache.format>=0)return;
-    require(std::filesystem::is_regular_file(cache.input),"Input must be a regular file");
-    auto source=read(cache.input,cancelled);
+    if(cancelled&&cancelled())throw std::runtime_error("Image read cancelled");
+    std::vector<uint8_t> source;
+    if(cache.from_memory) {
+        require(!cache.bytes.empty()&&cache.bytes.size()<=512u*1024*1024,"Input must be 1 byte to 512 MiB");
+        source=std::move(cache.bytes);
+    } else {
+        require(std::filesystem::is_regular_file(cache.input),"Input must be a regular file");
+        source=read(cache.input,cancelled);
+    }
     const int format=kind(source);
     const bool sequence_capable_raster=format==6&&
         ((source.size()>=6&&!std::memcmp(source.data(),"GIF",3))||
          (source.size()>=12&&!std::memcmp(source.data()+8,"WEBP",4))||
          (source.size()>=8&&!std::memcmp(source.data(),"\x89PNG\r\n\x1a\n",8)));
     if(format!=5&&(format!=6||sequence_capable_raster)) {
-        const auto info=inspect_bytes(source);
-        cache.gainmap=info.gainmap;cache.source_hdr=info.hdr;cache.bits=info.bits;
-        cache.input_width=info.width;cache.input_height=info.height;
+        cache.source=inspect_bytes(source);
+        const auto& info=cache.source;
         cache.half_jxr=format==4&&info.hdr&&info.bits==16;
-        cache.animated=info.animated;cache.source_transfer=info.transfer;
         cache.integer_sdr=!info.hdr&&(format==0||format==1||format==7||
             (format==3&&!info.animated&&is_integer_jxl(source.data(),source.size())));
     }
@@ -266,28 +353,18 @@ void ConversionSession::read_frames(const Options& o,const AnimationFrameReader&
     }
     const int rc=cache.format==1?decode_avif_animation(bytes.data(),bytes.size(),frame,cancelled):
         decode_jxl_animation(bytes.data(),bytes.size(),
-            is_scrgb_jxl(bytes.data(),bytes.size())?convert_gamut(o):(o.extended_bt2020&&!o.srgb_clamp),frame,cancelled);
+            cache.source.scrgb?convert_gamut(o):(o.extended_bt2020&&!o.srgb_clamp),frame,cancelled);
     require(rc==0,"Animation decode failed (codec "+std::to_string(rc)+")");
 }
 
-Result ConversionSession::convert_frames(const std::filesystem::path& output,const Options& o,bool rename_conflicts,
-                                          const std::function<bool()>& cancelled,
-                                          const std::function<void(const std::filesystem::path&)>& published) {
-    validate(o);
-    require(!output.empty(),"Empty output path");
-    load(cancelled);
-    if(!impl_->animated) {
-        const auto result=run(output,o,nullptr,cancelled);
-        if(published&&!result.skipped)published(output);
-        return result;
-    }
-
+namespace {
+Options animation_options(const Options& o,const ImageInfo& source) {
     auto frame_options=o;
     if(o.mode==Mode::preserve) {
         // Coalesced JXL/AVIF frames and blended APNG frames may need encoding
         // from linear working pixels. Retain the source transfer when possible.
-        const bool pq=impl_->source_transfer=="PQ",hlg=impl_->source_transfer=="HLG";
-        if(impl_->source_hdr) {
+        const bool pq=source.transfer=="PQ",hlg=source.transfer=="HLG";
+        if(source.hdr) {
             require(o.target==Target::png||o.target==Target::jxl||o.target==Target::avif||linear_jxl(o.target),
                 "This target cannot preserve the animated HDR source; use Process pixels mode");
             if(o.target==Target::jxl)
@@ -296,8 +373,155 @@ Result ConversionSession::convert_frames(const std::filesystem::path& output,con
             if(o.target==Target::avif)frame_options.target=hlg?Target::avif_hlg:Target::avif_pq;
         }
         frame_options.mode=Mode::process;
+        frame_options.export_color_space=ExportColorSpace::preserve;
         frame_options.jpeg_transcoding=false;
     }
+    return frame_options;
+}
+
+AnimationEncoding animation_encoding(const Options& o,const ImageInfo& source,Result& result) {
+    using T=Target;
+    using A=AnimationTransfer;
+    AnimationEncoding encoding{};
+    switch(o.target) {
+    case T::avif:case T::avif_pq:case T::avif_hlg:
+        encoding.format=AnimationFormat::avif;result.encoding="Animated AVIF";break;
+    case T::jxl:case T::jxl_pq:case T::jxl_hlg:case T::jxl_linear:case T::jxl_scrgb:
+        encoding.format=AnimationFormat::jxl;result.encoding="Animated JXL";break;
+    case T::png:case T::png_hdr:case T::png_hlg:
+        encoding.format=AnimationFormat::png;result.encoding="APNG";break;
+    case T::webp:
+        encoding.format=AnimationFormat::webp;result.encoding="Animated WebP";break;
+    default:throw std::invalid_argument("--animated requires an AVIF, JXL, PNG or WebP target without a gain map");
+    }
+    encoding.transfer=hlg_target(o.target)?A::hlg:output_color::display_hdr(o.target)?A::pq:
+        scrgb_output(o)?A::scrgb:linear_jxl(o.target)?A::linear:A::sdr;
+    const bool sdr=encoding.transfer==A::sdr;
+    result.transfer=sdr?13:encoding.transfer==A::pq?16:encoding.transfer==A::hlg?18:8;
+    const auto policy=output_color::resolve(o,source.source_primaries,source.scrgb,source.extended_rgb);
+    if(source.source_primaries==ColorPrimaries::custom) {
+        require(!policy.strict,"Cannot preserve a custom profile in an animation. Use --mode process");
+        result.color_fallback=!policy.force_render;
+    }
+    const auto gamut=policy.destination.value_or(source.wide_gamut?UHDR_CG_BT_2100:UHDR_CG_BT_709);
+    encoding.primaries=scrgb_output(o)?1:gamut==UHDR_CG_BT_2100?9:gamut==UHDR_CG_DISPLAY_P3?12:1;
+    encoding.bits=sdr&&source.bits<=8?8:16;
+    if(encoding.format==AnimationFormat::webp)encoding.bits=8;
+    if(encoding.format==AnimationFormat::png&&sdr&&!o.quality.auto_bit_depth)encoding.bits=o.quality.png_depth;
+    if(encoding.format==AnimationFormat::avif) {
+        StillEncodeQuality quality(int(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth);
+        quality.source_bits=sdr?source.bits:std::max(10u,source.bits);
+        encoding.bits=quality.avif_depth();
+        if(!sdr&&encoding.bits<10)throw std::invalid_argument("HDR AVIF animation requires at least 10 bits");
+    }
+    encoding.width=source.width;
+    encoding.height=source.height;
+    encoding.delay_us=100000; // No positive delay in the input.
+    return encoding;
+}
+}
+
+Result ConversionSession::convert_animation(const std::filesystem::path& output,const Options& o,
+                                             const std::function<bool()>& cancelled) {
+    validate(o);
+    if(o.jpeg_transcoding||o.keep_exif)
+        throw std::invalid_argument("--animated does not support JPEG transcoding or EXIF retention");
+    require(!output.empty(),"Empty output path");
+    std::error_code ec;
+    require(!std::filesystem::equivalent(impl_->input,output,ec),"Input and output refer to the same file");
+    load(cancelled);
+    const auto& source=impl_->source;
+    require(source.animated,"--animated requires an animated input");
+    const auto options=animation_options(o,source);
+    Result result;
+    auto encoding=animation_encoding(options,source,result);
+    if(!o.overwrite&&std::filesystem::exists(std::filesystem::symlink_status(output))) {
+        result.skipped=true;
+        return result;
+    }
+    Staging stage(output);
+    std::unique_ptr<AnimationEncoder> encoder;
+    std::vector<float> stack;
+    double remainder_us=0;
+    read_frames(options,[&](DecodedAnimationFrame&& decoded) {
+        auto frame=AnimationImageRenderer::render_frame(*this,options,encoding,{},cancelled,&decoded);
+        if(!encoder) {
+            // Use the actual oriented, resized canvas, including odd dimensions.
+            result.width=encoding.width=frame.width;
+            result.height=encoding.height=frame.height;
+            encoding.plays=decoded.plays;
+            encoder=std::make_unique<AnimationEncoder>(stage.file,encoding,options);
+        }
+        require(frame.width==encoding.width&&frame.height==encoding.height,"Animation canvas changed size");
+        // Carry fractional ticks forward so non-integral frame rates stay in sync.
+        const double minimum_us=encoding.format==AnimationFormat::webp?1000.:1.;
+        const double duration=decoded.duration_seconds>0?decoded.duration_seconds*1e6:encoding.delay_us;
+        const double us=std::max(minimum_us,duration)+remainder_us;
+        require(us<=std::numeric_limits<unsigned>::max(),"Animation frame duration is too long");
+        const auto delay=unsigned(std::round(us));
+        remainder_us=us-delay;
+        if(!frame.rgba8.empty())encoder->add(frame.rgba8,delay);
+        else encoder->add(compose_animation_frame(std::move(frame),encoding,{},options,stack),delay);
+    },cancelled);
+    require(bool(encoder),"Animation contains no image frames");
+    encoder->finish(cancelled);
+    if(cancelled&&cancelled())throw std::runtime_error("Animation conversion cancelled");
+    stage.publish(output,o.overwrite);
+    return result;
+}
+
+BufferResult ConversionSession::convert_animation_bytes(const Options& o,const std::function<bool()>& cancelled) {
+    validate(o);
+    if(o.jpeg_transcoding||o.keep_exif)
+        throw std::invalid_argument("--animated does not support JPEG transcoding or EXIF retention");
+    load(cancelled);
+    const auto& source=impl_->source;
+    require(source.animated,"--animated requires an animated input");
+    const auto options=animation_options(o,source);
+    BufferResult out;
+    auto& result=out.result;
+    auto encoding=animation_encoding(options,source,result);
+    std::unique_ptr<AnimationEncoder> encoder;
+    std::vector<float> stack;
+    double remainder_us=0;
+    read_frames(options,[&](DecodedAnimationFrame&& decoded) {
+        auto frame=AnimationImageRenderer::render_frame(*this,options,encoding,{},cancelled,&decoded);
+        if(!encoder) {
+            result.width=encoding.width=frame.width;
+            result.height=encoding.height=frame.height;
+            encoding.plays=decoded.plays;
+            encoder=std::make_unique<AnimationEncoder>(out.data,encoding,options);
+        }
+        require(frame.width==encoding.width&&frame.height==encoding.height,"Animation canvas changed size");
+        const double minimum_us=encoding.format==AnimationFormat::webp?1000.:1.;
+        const double duration=decoded.duration_seconds>0?decoded.duration_seconds*1e6:encoding.delay_us;
+        const double us=std::max(minimum_us,duration)+remainder_us;
+        require(us<=std::numeric_limits<unsigned>::max(),"Animation frame duration is too long");
+        const auto delay=unsigned(std::round(us));
+        remainder_us=us-delay;
+        if(!frame.rgba8.empty())encoder->add(frame.rgba8,delay);
+        else encoder->add(compose_animation_frame(std::move(frame),encoding,{},options,stack),delay);
+    },cancelled);
+    require(bool(encoder),"Animation contains no image frames");
+    encoder->finish(cancelled);
+    if(cancelled&&cancelled())throw std::runtime_error("Animation conversion cancelled");
+    require(!out.data.empty(),"Encoder produced no output");
+    return out;
+}
+
+Result ConversionSession::convert_frames(const std::filesystem::path& output,const Options& o,bool rename_conflicts,
+                                          const std::function<bool()>& cancelled,
+                                          const std::function<void(const std::filesystem::path&)>& published) {
+    validate(o);
+    require(!output.empty(),"Empty output path");
+    load(cancelled);
+    if(!impl_->source.animated) {
+        const auto result=run(output,o,nullptr,cancelled);
+        if(published&&!result.skipped)published(output);
+        return result;
+    }
+
+    const auto frame_options=animation_options(o,impl_->source);
     Result first;
     bool wrote=false;
     unsigned index=0;
@@ -319,6 +543,7 @@ Result ConversionSession::convert_frames(const std::filesystem::path& output,con
         }
         const auto result=run(path,frame_options,nullptr,cancelled,nullptr,&frame);
         if(!wrote)first=result;
+        first.color_fallback|=result.color_fallback;
         if(!result.skipped) {
             wrote=true;
             if(published)published(path);
@@ -341,7 +566,7 @@ void AnimationImageRenderer::render_frames(const std::filesystem::path& input,co
                                            const std::function<bool()>& cancelled) {
     ConversionSession session(input);
     session.load(cancelled);
-    if(!session.impl_->animated) {
+    if(!session.impl_->source.animated) {
         consume(render_frame(session,options,encoding,placement,cancelled,nullptr));
         return;
     }
@@ -358,10 +583,13 @@ AnimationFrame AnimationImageRenderer::render_frame(ConversionSession& session,c
     const bool sdr=encoding.transfer==AnimationTransfer::sdr;
     if(o.sdr_shoulder_gamma&&encoding.video)o.sdr_shoulder_gamma=encoding.video_gamma;
     o.target=sdr?Target::png:Target::png_hdr;
+    o.quality.avif_chroma=AvifChroma::automatic;
     o.keep_exif=false;
     o.jpeg_transcoding=false;
     // The animation's shared gamut is applied after HDR tone mapping.
     o.srgb_clamp=false;
+    o.export_color_space=ExportColorSpace::automatic;
+    if(!sdr)o.sdr_tone_map=false;
     AnimationFrame frame;
     const bool direct=sdr&&(encoding.primaries==1||encoding.primaries==9)&&
         (encoding.video||encoding.format==AnimationFormat::gif||encoding.format==AnimationFormat::webp)&&
@@ -369,31 +597,79 @@ AnimationFrame AnimationImageRenderer::render_frame(ConversionSession& session,c
     session.run({},o,&frame,cancelled,direct?&encoding:nullptr,decoded);
     return frame;
 }
-Result ConversionSession::run(const std::filesystem::path& output,const Options& o,AnimationFrame* frame,
-                              const std::function<bool()>& cancelled,const AnimationEncoding* direct_frame,DecodedAnimationFrame* decoded) {
+Result ConversionSession::run(const std::filesystem::path& output,const Options& requested,AnimationFrame* frame,
+                              const std::function<bool()>& cancelled,const AnimationEncoding* direct_frame,DecodedAnimationFrame* decoded,
+                              std::vector<uint8_t>* memory_output) {
+    auto o=requested;
     auto& cache=*impl_;const auto& input=cache.input;
 
     JxrcThreadBudget thread_budget(o.threads);
-    validate(o);require(frame||!output.empty(),"Empty output path");
+    validate(o);require(frame||memory_output||!output.empty(),"Empty output path");
     std::error_code ec;
-    require(frame||!std::filesystem::equivalent(input,output,ec),"Input and output refer to the same file");
-    if(!frame&&!o.overwrite && std::filesystem::exists(std::filesystem::symlink_status(output))) {
+    require(frame||memory_output||!std::filesystem::equivalent(input,output,ec),"Input and output refer to the same file");
+    if(!frame&&!memory_output&&!o.overwrite && std::filesystem::exists(std::filesystem::symlink_status(output))) {
         Result skipped;skipped.skipped=true;return skipped;
     }
     load(cancelled);
     const auto& bytes=cache.bytes;
     const int format=decoded?6:cache.format;
-    if(decoded)cache.ready=false;
+    if(decoded)cache.discard_render();
+    if(!o.sdr_tone_map)std::vector<float>().swap(cache.mapped_sdr);
+    std::optional<RegularImage> raster_storage;
+    auto* regular=decoded?&decoded->image:nullptr;
+    const auto load_regular=[&] {
+        if(regular)return;
+        raster_storage.emplace(format==0?decode_jpeg(bytes.data(),bytes.size()):decode_regular(bytes.data(),bytes.size()));
+        regular=&*raster_storage;
+    };
+    if(format==6 && !decoded && !cache.source.width) {
+        if(o.max_edge && !o.exposure && o.mode==Mode::process)
+            cache.source=inspect_regular(bytes.data(),bytes.size());
+        else {
+            load_regular();
+            cache.source=inspect_regular(*regular);
+        }
+    }
+    // A limit that does not reduce the image must not invalidate direct ICC
+    // or gain-map transfer. RAW dimensions are resolved by the RAW renderer.
+    const auto edge=decoded?std::max(regular->width,regular->height):std::max(cache.source.width,cache.source.height);
+    if(edge && edge<=o.max_edge)o.max_edge=0;
+    const auto source=decoded&&!decoded->linear_gamut?inspect_regular(*regular).source_primaries:cache.source.source_primaries;
+    // Animation canvas rendering owns its own final color conversion.
+    const auto policy=frame?output_color::Policy{}:output_color::resolve(o,source,cache.source.scrgb,
+        cache.source.extended_rgb && (format!=3 || o.extended_bt2020));
+    o.srgb_clamp=policy.clamp;
+    if(policy.strict && cache.source.scrgb)o.convert_gamut=true;
     std::optional<Staging> stage;
-    if(!frame)stage.emplace(output);
+    std::optional<ScopedMemoryOutput> memory_scope;
+    if(memory_output) {
+        memory_output->clear();
+        memory_scope.emplace(*memory_output);
+    } else if(!frame) {
+        stage.emplace(output);
+    }
     const auto path=stage?stage->file.u8string():std::string{};
-    StillEncodeQuality q(static_cast<int>(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,o.quality.avif_depth,o.quality.downsize_gainmap,o.quality.jxl_effort);
+    StillEncodeQuality q(static_cast<int>(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,
+                         o.quality.avif_depth,o.quality.downsize_gainmap,o.quality.jxl_effort,
+                         o.quality.avif_speed,o.quality.avif_chroma);
+    q.gain_map=o.gain_map;
     q.transparency_background_white=white_background(o);q.remove_alpha=remove_alpha(o);
     q.jxl_xyb=o.quality.jxl_xyb;
     q.png_bits=o.quality.png_depth;q.png_auto_bits=o.quality.auto_bit_depth;
+    const bool gainmap=!decoded&&cache.source.gainmap;
+    // A changed base cannot reuse the original gain map. Reconstruct both
+    // renditions for an explicit gain-map target unless the user opted out.
+    if(gainmap && gain_target(o.target) && o.mode==Mode::process && o.gain_map.explicitly_set()) {
+        require(o.gain_map_reconstruction!=GainMapReconstruction::off,
+            "Cannot modify gain map when gain-map reconstruction is off");
+        o.gain_map_reconstruction=GainMapReconstruction::full_image;
+    }
+    if(gainmap && gain_target(o.target) && o.mode==Mode::process &&
+       o.gain_map_reconstruction==GainMapReconstruction::automatic &&
+       (policy.force_render || o.max_edge || o.sdr_tone_map))
+        o.gain_map_reconstruction=GainMapReconstruction::full_image;
     q.gain_map_reconstruction=static_cast<int>(o.gain_map_reconstruction);
-    const bool gainmap=!decoded&&cache.gainmap;
-    const bool source_hdr=decoded?(cache.source_hdr||decoded->image.hdr()):cache.source_hdr;
+    const bool source_hdr=cache.source.hdr||(decoded&&decoded->image.hdr());
     const bool full_gainmap=gainmap&&o.gain_map_reconstruction==GainMapReconstruction::full_image;
     if(full_gainmap)require(o.mode==Mode::process,"Full gain-map reconstruction requires Process pixels mode");
     const bool sdr_target=o.target==Target::jpeg||o.target==Target::jxl||o.target==Target::avif||o.target==Target::png||o.target==Target::webp;
@@ -407,17 +683,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         const bool source_target=sdr_target||o.target==Target::jpeg_gainmap||o.target==Target::avif_gainmap;
         // Off/Auto can edit the stored SDR base, but rebuilding a gain map
         // or producing an HDR target requires the complete reconstruction.
-        require(source_target&&(base_only||(!o.exposure&&!o.max_edge&&!o.srgb_clamp)),
+        require(source_target&&(base_only||(!o.exposure&&!o.max_edge&&!policy.force_render&&!o.sdr_tone_map)),
             "Select Full gain-map reconstruction for HDR output or pixel processing that retains the gain map");
     }
     Result result;
-    std::optional<RegularImage> raster_storage;
-    auto* regular=decoded?&decoded->image:nullptr;
-    const auto load_regular=[&] {
-        if(regular)return;
-        raster_storage.emplace(format==0?decode_jpeg(bytes.data(),bytes.size()):decode_regular(bytes.data(),bytes.size()));
-        regular=&*raster_storage;
-    };
     // Match each source to the shared canvas independently. HDR elsewhere in
     // an SDR animation does not require linearizing a compatible SDR raster.
     if(direct_frame&&!o.exposure&&!tonal_edits&&!source_hdr&&!gainmap&&(format==0||format==6)) {
@@ -436,20 +705,20 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         }
     }
     bool direct_sdr=false;
-    if(!frame && o.mode==Mode::process && sdr_target && !o.exposure && !o.max_edge && !o.srgb_clamp && !tonal_edits) {
+    if(!frame && o.mode==Mode::process && sdr_target && !o.exposure && !o.max_edge && !policy.force_render && !tonal_edits) {
         if(format==6&&!source_hdr) {
             load_regular();
             direct_sdr=!regular->hdr()&&regular->floating_pixels.empty()&&
                 (!decoded||regular->transfer==13||!regular->icc.empty());
         } else direct_sdr=!decoded&&cache.integer_sdr;
     }
-    if(direct_sdr && format==1 && o.target==Target::avif && cache.bits>q.avif_depth())direct_sdr=false;
+    if(direct_sdr && format==1 && o.target==Target::avif && cache.source.bits>q.avif_depth())direct_sdr=false;
     // Off/Auto export the stored base to SDR/source targets, retaining an
     // existing map in JPEG/AVIF. Full renders HDR before encoding any target.
-    const bool direct_gainmap=gainmap && !full_gainmap && !o.exposure && !o.max_edge && !o.srgb_clamp &&
+    const bool direct_gainmap=gainmap && !full_gainmap && !o.exposure && !o.max_edge && !policy.force_render &&
         !(base_only&&tonal_edits);
     const bool direct_jxl=format==3 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) &&
-        !o.exposure && !o.max_edge && (!convert_gamut(o) || o.mode==Mode::preserve) && is_scrgb_jxl(bytes.data(),bytes.size());
+        !o.exposure && !o.max_edge && !policy.force_render && (!convert_gamut(o) || o.mode==Mode::preserve) && cache.source.scrgb;
     if(o.mode==Mode::preserve && linear_jxl(o.target))require(format==4||direct_jxl,"Preserved linear HDR JXL requires a scRGB JXR source");
     if(o.target==Target::webp && o.mode==Mode::preserve && source_hdr && !base_only)
         throw std::runtime_error("WebP is SDR; use Process pixels mode for HDR input");
@@ -475,6 +744,14 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(o.target==Target::webp)require(!regular->hdr(),"WebP is SDR; use Process pixels mode for HDR input");
                 require(regular->floating_pixels.empty(),"Floating-point HDR input requires Process pixels mode");
                 if(o.keep_exif&&regular->format=="TIFF")regular->exif=portable_source_exif(bytes.data(),bytes.size(),regular->width,regular->height,regular->orientation);
+                if(direct_sdr && requested.max_edge && regular->orientation!=1) {
+                    // Keep processed resize orientation semantics even for a
+                    // no-op limit. Rotate integer samples without losing ICC.
+                    orient_image(regular->pixels,regular->width,regular->height,regular->orientation,
+                                 regular->channels*(regular->bits>8?2u:1u));
+                    regular->orientation=1;
+                    prepare_export_exif(regular->exif,regular->width,regular->height);
+                }
                 rc=convert_regular_source(*regular,target,path.c_str(),q,o.keep_exif,info);
             } else rc=convert_source(bytes.data(),bytes.size(),format,target,path.c_str(),q,o.keep_exif,info);
             // Try the integer/source path first: opaque images need no color
@@ -495,43 +772,70 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(regular) {
                     result.width=regular->width;result.height=regular->height;
                     if(regular->orientation>=5)std::swap(result.width,result.height);
-                } else {result.width=cache.input_width;result.height=cache.input_height;}
+                } else {result.width=cache.source.width;result.height=cache.source.height;}
             }
             if(o.target==Target::jpeg_gainmap||o.target==Target::avif_gainmap)require(result.gainmap,"Source has no transferable gain map; use --mode process to generate one");
             result.encoding=direct_sdr?"sdr":direct_jxl?"linear":result.gainmap?"gainmap":result.transfer==16?"pq":result.transfer==18?"hlg":"source";
+            if(source==ColorPrimaries::custom) {
+                // Some integer paths (e.g. CMYK JPEG to RGB) convert even
+                // without a linear render. Check before publishing the file.
+                result.color_fallback=inspect(stage->file).source_primaries!=ColorPrimaries::custom;
+                require(!policy.strict || !result.color_fallback,"Cannot retain the custom color profile in this output");
+            }
         }
     }
     if(!source_done) {
+        if(source==ColorPrimaries::custom) {
+            require(!policy.strict,"Cannot preserve the custom source gamut when rendering pixels. Use auto or select an output gamut");
+            result.color_fallback=!policy.force_render;
+        }
         auto& linear=cache.linear;auto& sdr_base=cache.sdr_base;auto& exif=cache.exif;
         auto& w=cache.w;auto& h=cache.h;auto& gamut=cache.gamut;
-        if(!cache.ready || processing_key(cache.previous,format)!=processing_key(o,format)) {
-            cache.ready=false;cache.scrgb=false;linear.clear();sdr_base.clear();cache.mapped_sdr.clear();cache.mapped_shoulder=cache.mapped_range=-1.f;exif.clear();w=h=0;gamut=UHDR_CG_BT_709;
+        // Only gain-map encoders consume the paired SDR rendition. A later
+        // request for that plane must rebuild a render decoded without it.
+        const bool need_base=full_gainmap&&gain_target(o.target);
+        if(!cache.ready || (need_base&&sdr_base.empty()) || cache.destination!=policy.destination || processing_key(cache.previous,format)!=processing_key(o,format)) {
+            cache.discard_render();
+            struct DiscardIncomplete {
+                Impl& cache;
+                ~DiscardIncomplete(){if(!cache.ready)cache.discard_render();}
+            } cleanup{cache};
+            cache.scrgb=false;w=h=0;gamut=UHDR_CG_BT_709;
+            auto* paired_base=need_base?&sdr_base:nullptr;
             bool hdr=false;int gain=0,transfer=0,rc=0;unsigned raster_orientation=1;
+            // Exposure must precede filtering. Paired gain-map planes must stay aligned.
+            const unsigned resize_edge=o.exposure||gainmap?0:o.max_edge;
             if(base_only)rc=decode_gain_map_base_f32(bytes.data(),bytes.size(),format,linear,w,h,&gamut,o.keep_exif?&exif:nullptr);
+            else if(resize_edge && !regular && (format==0||format==6)) {
+                auto metadata=decode_raster_for_resize(bytes.data(),bytes.size(),format==0,resize_edge,linear,w,h,gamut);
+                raster_orientation=metadata.orientation;
+                if(o.keep_exif)exif=metadata.format=="TIFF"?
+                    portable_source_exif(bytes.data(),bytes.size(),metadata.width,metadata.height,metadata.orientation):
+                    std::move(metadata.exif);
+            }
             else if(format==0) {
                 if(regular) {
                     w=regular->width;h=regular->height;
                     regular_to_linear(*regular,linear,gamut);
-                } else jpeg_linear(bytes,linear,w,h,gamut,hdr,0,&sdr_base);
+                } else jpeg_linear(bytes,linear,w,h,gamut,hdr,o.max_edge,paired_base);
             }
-            else if(format==1)rc=decode_avif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gain,&transfer,&gamut,o.keep_exif?&exif:nullptr,&sdr_base);
-            else if(format==7)rc=decode_heif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,o.keep_exif?&exif:nullptr,&sdr_base);
-            else if(format==3)rc=decode_jxl_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,&hdr,&transfer,(is_scrgb_jxl(bytes.data(),bytes.size())?convert_gamut(o):(o.extended_bt2020&&!o.srgb_clamp)),o.keep_exif?&exif:nullptr);
+            else if(format==1)rc=decode_avif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gain,&transfer,&gamut,o.keep_exif?&exif:nullptr,paired_base,resize_edge);
+            else if(format==7)rc=decode_heif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,o.keep_exif?&exif:nullptr,paired_base,resize_edge);
+            else if(format==3)rc=decode_jxl_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,&hdr,&transfer,(cache.source.scrgb?convert_gamut(o):(o.extended_bt2020&&!o.srgb_clamp)),o.keep_exif?&exif:nullptr,paired_base,resize_edge);
             else if(format==4) {
-                if((linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !o.max_edge && (!convert_gamut(o) || o.mode==Mode::preserve))
+                if(!policy.force_render && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !o.max_edge && (!convert_gamut(o) || o.mode==Mode::preserve))
                     cache.scrgb=decode_jxr_scrgb(bytes.data(),bytes.size(),linear,w,h,cache.half_jxr);
                 require(o.mode!=Mode::preserve || cache.scrgb,"JXR source is not preservable scRGB; use --mode process");
-                if(!cache.scrgb)rc=decode_jxr_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,convert_gamut(o));
+                if(!cache.scrgb)rc=decode_jxr_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,convert_gamut(o),resize_edge);
             }
             else if(format==6) {
                 load_regular();
                 auto& raster=*regular;
-                w=raster.width;h=raster.height;raster_orientation=raster.orientation;cache.bits=raster.bits;
-                if(!decoded)cache.source_hdr=raster.hdr();
+                w=raster.width;h=raster.height;raster_orientation=raster.orientation;
                 if(o.keep_exif)exif=raster.format=="TIFF"?portable_source_exif(bytes.data(),bytes.size(),w,h,raster.orientation):raster.exif;
                 if(decoded&&decoded->linear_gamut) {
                     linear=std::move(raster.floating_pixels);gamut=*decoded->linear_gamut;
-                } else regular_to_linear(raster,linear,gamut);
+                } else regular_to_linear(std::move(raster),linear,gamut);
             }
             else {
                 int cg=0;const bool previous=paired_sdr;paired_sdr=gain_target(o.target);
@@ -539,6 +843,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 rc=decode_raw_f32(bytes.data(),bytes.size(),o.raw,hdr_target(o.target),o.max_edge,linear,sdr_base,w,h,cg);
                 gamut=cg==2?UHDR_CG_BT_2100:cg==1?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_709;
             }
+            // The owned raster is no longer needed once the linear pixels exist.
+            raster_storage.reset();
             require(rc==0&&w&&h&&fits_working_image(w,h)&&
                     linear.size()==size_t(w)*h*4,
                     "Image decode failed (codec "+std::to_string(rc)+")");
@@ -561,19 +867,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 unsigned sw=w,sh=h;if(!sdr_base.empty())scale_rgba_f32_max_edge(sdr_base,sw,sh,o.max_edge);
                 scale_rgba_f32_max_edge(linear,w,h,o.max_edge);
             }
-            if(o.srgb_clamp&&!cache.scrgb) {
-                // Rematrix both HDR and paired SDR pixels before encoding.
-                // Keep HDR headroom above 1; SDR encoders apply their normal
-                // [0,1] range. Untouched scRGB retains its direct signed path.
-                auto clampGamut=[&](std::vector<float>& pixels) {
-                    for(size_t i=0;i<pixels.size();i+=4) {
-                        auto& r=pixels[i];auto& g=pixels[i+1];auto& b=pixels[i+2];
-                        if(gamut==UHDR_CG_BT_2100)linear_bt2020_to_bt709(r,g,b);
-                        else if(gamut==UHDR_CG_DISPLAY_P3)linear_p3_to_bt709(r,g,b);
-                        for(unsigned c=0;c<3;++c)if(!std::isfinite(pixels[i+c])||pixels[i+c]<0.f)pixels[i+c]=0.f;
-                    }
-                };
-                clampGamut(linear);clampGamut(sdr_base);gamut=UHDR_CG_BT_709;
+            if(policy.destination && !cache.scrgb) {
+                output_color::rematrix(linear,gamut,*policy.destination,policy.clamp);
+                output_color::rematrix(sdr_base,gamut,*policy.destination,policy.clamp);
+                gamut=*policy.destination;
             }
             if(remove_alpha(o)) {
                 // Preserved scRGB JXR uses 80 nits per unit; other working
@@ -589,20 +886,21 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 flatten(linear);flatten(sdr_base);
             }
             cache.analysis.bind(linear.data(),size_t(w)*h,gamut);
-            cache.previous=o;cache.ready=true;
+            cache.previous=o;cache.destination=policy.destination;cache.ready=true;
         }
         auto output_exif=exif;prepare_export_exif(output_exif,w,h);
         q.exif=output_exif.data();q.exif_size=output_exif.size();
         // A reconstructed base + gain map has F32 precision, regardless of
         // either encoded plane's depth. Quantize it at the selected export depth.
-        q.source_bits=full_gainmap?32:cache.bits;
+        q.source_bits=full_gainmap||policy.hdr_precision||format==5?32:decoded?decoded->image.bits:cache.source.bits;
         q.analysis=&cache.analysis;
         const bool gain_output=gain_target(o.target);
         if(o.sdr_tone_map&&(sdr_target||gain_output)&&!cache.scrgb) {
             const float peak=cache.analysis.peak();
             if(mpcvr&&peak>1.f) {
                 if(cache.mapped_sdr.empty()||cache.mapped_mapper!=o.sdr_tone_mapper) {
-                    cache.mapped_sdr=tone_map_mpcvr_base(linear,gamut,double(peak)*kSdrWhiteNits);
+                    auto mapped=cache.copy_for_tone_mapping();
+                    cache.mapped_sdr=tone_map_mpcvr_base(std::move(mapped),gamut,double(peak)*kSdrWhiteNits);
                     cache.mapped_mapper=o.sdr_tone_mapper;
                 }
             } else if(peak>1.f||tonal_edits) {
@@ -613,12 +911,14 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(cache.mapped_sdr.empty()||cache.mapped_shoulder!=o.sdr_shoulder||cache.mapped_range!=range||cache.mapped_mapper!=o.sdr_tone_mapper||cache.mapped_color_mapping!=o.sdr_color_mapping||cache.mapped_zones!=zones||cache.mapped_auto_range!=o.sdr_auto_hdr_range||cache.mapped_cap!=o.sdr_hdr_range_nits||cache.mapped_auto_curve!=o.sdr_auto_tone_curve||
                    cache.mapped_shoulder_gamma!=o.sdr_shoulder_gamma||cache.mapped_threshold!=o.sdr_auto_hdr_threshold) {
                     const int cg=gamut==UHDR_CG_BT_2100?2:gamut==UHDR_CG_DISPLAY_P3?1:0;
-                    cache.mapped_sdr=map_sdr_pixels(linear,cg,range,o);
                     cache.mapped_shoulder_gamma=o.sdr_shoulder_gamma;
                     cache.mapped_threshold=o.sdr_auto_hdr_threshold;
+                    auto mapped=cache.copy_for_tone_mapping();
+                    map_sdr_pixels_inplace(mapped,cg,range,o);
+                    cache.mapped_sdr=std::move(mapped);
                     cache.mapped_shoulder=o.sdr_shoulder;cache.mapped_range=range;cache.mapped_mapper=o.sdr_tone_mapper;cache.mapped_color_mapping=o.sdr_color_mapping;cache.mapped_zones=zones;cache.mapped_auto_range=o.sdr_auto_hdr_range;cache.mapped_cap=o.sdr_hdr_range_nits;cache.mapped_auto_curve=o.sdr_auto_tone_curve;
                 }
-            } else cache.mapped_sdr.clear();
+            } else std::vector<float>().swap(cache.mapped_sdr);
         }
         if(frame) {
             frame->width=w;frame->height=h;
@@ -629,6 +929,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         const float* export_pixels=sdr_target&&o.sdr_tone_map&&!cache.mapped_sdr.empty()?cache.mapped_sdr.data():linear.data();
         const float* export_base=gain_output&&o.sdr_tone_map&&!cache.mapped_sdr.empty()?cache.mapped_sdr.data():sdr_base.empty()?nullptr:sdr_base.data();
         const int cg=gamut==UHDR_CG_BT_2100?2:gamut==UHDR_CG_DISPLAY_P3?1:0;
+        const bool single_use = decoded || !cache.reuse_render;
+        if (single_use) q.release_input = [&cache] { cache.discard_render(); };
         int rc;
         if(cache.scrgb) {
             StillSourceColor color;color.bits=cache.half_jxr?16:32;color.exponent_bits=cache.half_jxr?5:8;
@@ -641,8 +943,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         } else if(scrgb_output(o)) {
             // Working pixels use 203 nits per unit. scRGB uses 80 nits and
             // BT.709 primaries; retain signed/extended samples and straight alpha.
-            // Encode a copy so other targets can reuse the prepared render.
-            auto scrgb=linear;
+            // Only reusable sessions need a copy of the unmodified render.
+            auto scrgb = single_use ? std::move(linear) : linear;
+            if (single_use) cache.discard_render();
+            q.release_input = [&scrgb] { std::vector<float>().swap(scrgb); };
             for(size_t i=0;i<scrgb.size();i+=4) {
                 float& r=scrgb[i];float& g=scrgb[i+1];float& b=scrgb[i+2];
                 if(gamut==UHDR_CG_BT_2100)linear_bt2020_to_bt709(r,g,b);
@@ -668,6 +972,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         result.width=w;result.height=h;result.gainmap=gain_output;
         result.transfer=hlg_target(o.target)?18:o.target==Target::avif_pq||o.target==Target::jxl_pq||o.target==Target::png_hdr?16:0;
         result.encoding=result.gainmap?"gainmap":result.transfer==18?"hlg":result.transfer==16?"pq":(linear_jxl(o.target)||cache.scrgb)?"linear":"sdr";
+    }
+    if(memory_output) {
+        require(!memory_output->empty(),"Encoder produced no output");
+        return result;
     }
     require(std::filesystem::file_size(stage->file)>0,"Encoder produced no output");stage->publish(output,o.overwrite);return result;
 }

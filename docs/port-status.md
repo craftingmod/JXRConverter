@@ -77,8 +77,9 @@ black/white grayscale, contiguous or planar, strips or tiles. Floating samples
 use Process pixels mode, retain extended values in F32, and support straight or
 associated alpha. LogL/LogLuv (SGILog) and PixarLog decode directly to float;
 LogLuv XYZ is converted to linear RGB. STONITS is honored when present. Palette,
-YCbCr/CMYK, integer associated alpha and multipage TIFF are rejected. TIFF-based sensor files continue through LibRaw. Animated PNG/WebP/GIF
-and unsupported PNG CICP encodings are rejected. Calibrated BMP requires an embedded
+YCbCr/CMYK, integer associated alpha and multipage TIFF are rejected. TIFF-based sensor files continue through LibRaw.
+Animated PNG, WebP, GIF, AVIF, JXL and HEIF sequences can be extracted as numbered frames or converted
+to one AVIF, JXL, APNG or WebP file with `--animated`. Unsupported PNG CICP encodings are rejected. Calibrated BMP requires an embedded
 ICC profile; external linked profiles are rejected. Thumbnails use the same native
 pipeline, with sRGB conversion only for display.
 

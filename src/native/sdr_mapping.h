@@ -25,10 +25,3 @@ inline void map_sdr_pixels_inplace(std::vector<float>& linear,int gamut,
     tone_map_sdr_inplace(linear,shoulder,range_nits,mapper,options.sdr_color_mapping,luma,zones,
                          options.sdr_auto_hdr_range,gamut);
 }
-
-inline std::vector<float> map_sdr_pixels(const std::vector<float>& linear,int gamut,
-                                         float range_nits,const jxrc::Options& options) {
-    std::vector<float> out=linear;
-    map_sdr_pixels_inplace(out,gamut,range_nits,options);
-    return out;
-}

@@ -1,7 +1,8 @@
 #include "output_file.h"
 #include "image_size.h"
-#include "regular_decode.h"
+#include "raster_resize.h"
 #include "skcms.h"
+#include <algorithm>
 #include <cstdio>
 #include <jpeglib.h>
 #include <csetjmp>
@@ -24,7 +25,12 @@ void jpeg_failure(j_common_ptr info) {
 }
 }
 
-RegularImage decode_jpeg(const uint8_t* data,size_t size,bool metadata_only,bool native_color) {
+RegularImage decode_jpeg(const uint8_t* data,size_t size,bool metadata_only,bool native_color,unsigned max_edge) {
+    return decode_jpeg_rows(data,size,metadata_only,native_color,nullptr,max_edge);
+}
+
+RegularImage decode_jpeg_rows(const uint8_t* data,size_t size,bool metadata_only,bool native_color,
+                              RasterResize* resize,unsigned max_edge) {
     // Keep all objects alive across libjpeg's setjmp error boundary. In
     // particular, never longjmp across a locally constructed scanline vector.
     auto state=std::make_unique<JpegState>();
@@ -53,12 +59,32 @@ RegularImage decode_jpeg(const uint8_t* data,size_t size,bool metadata_only,bool
     if(metadata_only)return std::move(image);
     const bool cmyk=image.cmyk;
     decoder.out_color_space=cmyk?JCS_CMYK:native_color?(decoder.num_components==1?JCS_GRAYSCALE:JCS_RGB):JCS_EXT_RGBA;
+    const unsigned source_edge=std::max(image.width,image.height);
+    if(max_edge && max_edge<source_edge) {
+        const unsigned target_short=std::max(1u,unsigned(uint64_t(std::min(image.width,image.height))*max_edge/source_edge));
+        // Leave at least 1.5x headroom for the final filter and preserve the
+        // output dimensions calculated from the original aspect ratio.
+        for(unsigned denominator:{8u,4u,2u}) {
+            decoder.scale_num=1;
+            decoder.scale_denom=denominator;
+            jpeg_calc_output_dimensions(&decoder);
+            const unsigned edge=std::max(decoder.output_width,decoder.output_height);
+            const unsigned short_edge=std::min(decoder.output_width,decoder.output_height);
+            if(uint64_t(edge)*2>=uint64_t(max_edge)*3 &&
+               std::max(1u,unsigned(uint64_t(short_edge)*max_edge/edge))==target_short)break;
+            decoder.scale_denom=1;
+        }
+    }
     jpeg_start_decompress(&decoder);
+    image.width=decoder.output_width;image.height=decoder.output_height;
     image.channels=decoder.output_components;image.cmyk=cmyk&&native_color;
-    image.pixels.resize(size_t(image.width)*image.height*image.channels);
+    const bool stream=resize&&!cmyk&&!native_color&&resize->start(image);
+    image.pixels.resize(size_t(image.width)*(stream?1:image.height)*image.channels);
     while(decoder.output_scanline<decoder.output_height) {
-        JSAMPROW row=image.pixels.data()+size_t(decoder.output_scanline)*image.width*image.channels;
+        const unsigned y=decoder.output_scanline;
+        JSAMPROW row=image.pixels.data()+size_t(stream?0:y)*image.width*image.channels;
         if(jpeg_read_scanlines(&decoder,&row,1)!=1)throw std::runtime_error("Truncated JPEG pixels");
+        if(stream)resize->add(image,y);
     }
     jpeg_finish_decompress(&decoder);
     if(cmyk) {
@@ -92,20 +118,27 @@ struct JpegWriter {
     jpeg_error_mgr error{};
     std::jmp_buf jump;
     FILE* file=nullptr;
+    unsigned char* mem_data=nullptr;
+    unsigned long mem_size=0;
     std::vector<uint8_t> row;
-    ~JpegWriter() { jpeg_destroy_compress(&encoder);if(file)std::fclose(file); }
+    ~JpegWriter() { jpeg_destroy_compress(&encoder);if(file)std::fclose(file);std::free(mem_data); }
 };
 void jpeg_write_failure(j_common_ptr info) {
     std::longjmp(static_cast<JpegWriter*>(info->client_data)->jump,1);
 }
 }
 int encode_cmyk_jpeg(unsigned w,unsigned h,const uint8_t* pixels,const StillSourceColor& color,const char* path,StillEncodeQuality quality) {
+    auto* mem_out = active_memory_output();
     auto state=std::make_unique<JpegWriter>();auto& encoder=state->encoder;
     encoder.err=jpeg_std_error(&state->error);state->error.error_exit=jpeg_write_failure;encoder.client_data=state.get();
     if(setjmp(state->jump))return -86;
     jpeg_create_compress(&encoder);
-    state->file=open_output_file(path);if(!state->file)return -83;
-    jpeg_stdio_dest(&encoder,state->file);
+    if(mem_out) {
+        jpeg_mem_dest(&encoder,&state->mem_data,&state->mem_size);
+    } else {
+        state->file=open_output_file(path);if(!state->file)return -83;
+        jpeg_stdio_dest(&encoder,state->file);
+    }
     encoder.image_width=w;encoder.image_height=h;encoder.input_components=4;encoder.in_color_space=JCS_CMYK;
     jpeg_set_defaults(&encoder);jpeg_set_quality(&encoder,quality.jpeg(),TRUE);
     if(color.bits>8)state->row.resize(size_t(w)*4);
@@ -131,6 +164,11 @@ int encode_cmyk_jpeg(unsigned w,unsigned h,const uint8_t* pixels,const StillSour
         jpeg_write_scanlines(&encoder,&row,1);
     }
     jpeg_finish_compress(&encoder);
+    if(mem_out) {
+        if(state->mem_data && state->mem_size)
+            mem_out->insert(mem_out->end(),state->mem_data,state->mem_data+state->mem_size);
+        return 1;
+    }
     const bool wrote=std::ferror(state->file)==0;
     const bool closed=std::fclose(state->file)==0;state->file=nullptr;
     return wrote&&closed?1:-83;

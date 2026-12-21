@@ -24,6 +24,7 @@ std::vector<float> tone_map_mpcvr_base(std::vector<float>,uhdr_color_gamut_t,dou
 int encode_webp_f32(unsigned,unsigned,const float*,uhdr_color_gamut_t,const char*,StillEncodeQuality);
 int encode_png_f32(unsigned,unsigned,const float*,uhdr_color_gamut_t,int,int,const char*,StillEncodeQuality);
 struct avifImage;
+struct avifGainMap;
 struct avifRGBImage;
 struct ContentLightLevels;
 bool complete_avif_color_metadata(avifImage*,const avifRGBImage* = nullptr,bool preserve_hdr_metadata = false,ContentLightLevels* measured = nullptr);
@@ -31,9 +32,12 @@ bool complete_avif_color_metadata(avifImage*,const avifRGBImage* = nullptr,bool 
 
 jxrc::ImageInfo inspect_jxr(const uint8_t*,size_t);
 
-int decode_jxl_to_linear_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,uhdr_color_gamut_t*,bool*,int*,bool,std::vector<uint8_t>*);
-int decode_avif_to_linear_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,int*,int*,uhdr_color_gamut_t*,std::vector<uint8_t>*,std::vector<float>* sdr = nullptr);
-int decode_jxr_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,uhdr_color_gamut_t*,bool to_bt2020 = false);
+int decode_jxl_to_linear_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,uhdr_color_gamut_t*,bool*,int*,bool,std::vector<uint8_t>*,std::vector<float>* sdr = nullptr,unsigned max_edge_hint = 0);
+bool has_jxl_gain_map(const uint8_t*,size_t);
+int decode_jxl_base_to_linear_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,uhdr_color_gamut_t*,std::vector<uint8_t>* = nullptr);
+bool decode_jxl_gain_map_for_export(const uint8_t*,size_t,avifGainMap*,std::vector<float>&,unsigned&,unsigned&,unsigned&,bool&,int);
+int decode_avif_to_linear_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,int*,int*,uhdr_color_gamut_t*,std::vector<uint8_t>*,std::vector<float>* sdr = nullptr,unsigned max_edge_hint = 0);
+int decode_jxr_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,uhdr_color_gamut_t*,bool to_bt2020 = false,unsigned max_edge_hint = 0);
 int decode_raw_f32(const uint8_t*,size_t,const jxrc::RawControls&,bool,unsigned,std::vector<float>&,std::vector<float>&,unsigned&,unsigned&,int&);
 
 // Full-range, straight-alpha integer RGB to the same HDR working values as AVIF.
@@ -45,7 +49,7 @@ bool is_scrgb_jxl(const uint8_t*,size_t);
 
 bool is_integer_jxl(const uint8_t*,size_t);
 
-int decode_heif_to_linear_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,uhdr_color_gamut_t*,std::vector<uint8_t>*,std::vector<float>* sdr = nullptr);
+int decode_heif_to_linear_f32(const uint8_t*,size_t,std::vector<float>&,unsigned&,unsigned&,uhdr_color_gamut_t*,std::vector<uint8_t>*,std::vector<float>* sdr = nullptr,unsigned max_edge_hint = 0);
 int decode_heif_to_linear_f16(const uint8_t*,size_t,std::vector<uint16_t>&,unsigned&,unsigned&,uhdr_color_gamut_t*,unsigned);
 
 // Decode only the stored base of gain-map sources (kind: JPEG=0, AVIF=1, HEIF=7).

@@ -10,6 +10,8 @@
 #include <exiv2/exiv2.hpp>
 namespace ultrahdr { unsigned int GetCPUCoreCount(); }
 void gain_map_f32_tests(const std::filesystem::path&);
+void gain_map_policy_tests(const std::filesystem::path&);
+void gain_map_benchmark(const std::filesystem::path&);
 void hdr_input_tests(const std::filesystem::path&);
 #include <jxl/decode.h>
 #include <jxl/decode_cxx.h>
@@ -142,6 +144,17 @@ static void raw_auto_exposure(const fs::path& dir) {
     check(blackOff==blackAuto,"RAW auto exposure changed an unmeterable black image");
 }
 
+static void check_raster_resize(const std::vector<uint8_t>& data,bool jpeg,const RegularImage& source,unsigned edge) {
+    unsigned w=source.width,h=source.height,sw=0,sh=0;
+    uhdr_color_gamut_t gamut,small_gamut;
+    std::vector<float> full,small;
+    regular_to_linear(source,full,gamut);
+    scale_rgba_f32_max_edge(full,w,h,edge);
+    const auto metadata=decode_raster_for_resize(data.data(),data.size(),jpeg,edge,small,sw,sh,small_gamut);
+    check(metadata.orientation==source.orientation&&metadata.exif==source.exif,"Raster resize changed metadata");
+    check(w==sw&&h==sh&&gamut==small_gamut&&full==small,"Raster resize differs from linear area filter");
+}
+
 // Preserve raster samples through the public API, including low 16-bit bits and
 // RGB hidden behind zero alpha. A half-float or 8-bit intermediate fails this.
 static void regular_images(const fs::path& dir) {
@@ -153,6 +166,7 @@ static void regular_images(const fs::path& dir) {
         const auto input=dir/fixture.name,output=dir/(std::string(fixture.name)+".jxl");write(input,fixture.data);
         const auto source=decode_regular(fixture.data.data(),fixture.data.size());
         check(source.width==3 && source.height==2 && source.bits==fixture.bits,"Raster decoder dimensions/depth");
+        check_raster_resize(fixture.data,false,source,1);
         const auto info=jxrc::inspect(input);check(!info.raw && info.bits==fixture.bits,"Raster inspection");
         jxrc::Options options;options.target=jxrc::Target::jxl;options.quality.preset=jxrc::Preset::lossless;
         jxrc::convert(input,output,options);
@@ -245,9 +259,32 @@ static void signed_float_jxl(const fs::path& dir) {
         check(info.bits==32 && info.hdr && info.transfer=="Linear" && info.primaries=="BT.709","Preset changed scRGB encoding");
     }
     options.quality.preset=jxrc::Preset::lossless;
+    // A negative scRGB channel can be inside BT.2020. Clipping it before
+    // rematrixing would change the color even if the output tags were correct.
+    {
+        const float signedRgb[]={-.1f,.6f,.25f,.75f};
+        const auto signedSource=dir/"extended-red.jxl";
+        check(encode_jxl_source(1,1,signedRgb,true,color,signedSource.string().c_str(),StillEncodeQuality(0))==0,"Signed scRGB color fixture");
+        jxrc::ConversionSession signedSession(signedSource);
+        float r=signedRgb[0],g=signedRgb[1],b=signedRgb[2];
+        linear_bt709_to_bt2020(r,g,b);
+        const float expected[]={r*80/203,g*80/203,b*80/203,signedRgb[3]};
+        for(auto space:{jxrc::ExportColorSpace::automatic,jxrc::ExportColorSpace::preserve}) {
+            auto pq=options;pq.target=jxrc::Target::png_hdr;pq.export_color_space=space;
+            const auto output=dir/("extended-"+std::to_string(int(space))+".png");
+            signedSession.convert(output,pq);
+            const auto data=bytes(output);
+            const auto png=decode_regular(data.data(),data.size());
+            check(png.transfer==16 && png.primaries==9,"scRGB exported with bounded BT.709 primaries");
+            regular_to_linear(png,working,gamut);
+            for(unsigned c=0;c<4;++c)check(std::abs(working[c]-expected[c])<.0003f,"Signed color or scRGB reference white lost");
+        }
+    }
     options.srgb_clamp=true;options.target=jxrc::Target::jxl_linear;
     const auto clampedDirect=dir/"scrgb-clamp-direct.jxl";jxrc::convert(path,clampedDirect,options);
-    check(bytes(clampedDirect)==copy,"sRGB clamp altered the direct scRGB path");
+    const auto clamped=bytes(clampedDirect);
+    check(decode_jxl_to_linear_f32(clamped.data(),clamped.size(),working,width,height,&gamut,&hdr,&transfer,false,nullptr)==0 &&
+          gamut==UHDR_CG_BT_709&&working[0]>=0.f&&working[7]==.5f,"sRGB clamp bypassed on direct scRGB path");
     options.srgb_clamp=false;
     options.convert_gamut=false;
     check(jxrc::Options{}.convert_gamut,"scRGB gamut conversion must default on");
@@ -291,7 +328,7 @@ static void signed_float_jxl(const fs::path& dir) {
         const auto queued=dir/("after-scrgb-"+std::to_string(primaries)+".jxl"),single=dir/("single-pq-"+std::to_string(primaries)+".jxl");
         session.convert(queued,options);jxrc::convert(inputPath,single,options);
         check(bytes(queued)==bytes(single),"scRGB output mutated shared pixels");
-        check(jxrc::inspect(queued).primaries==(primaries==9?"BT.2020":primaries==12?"Display P3":"BT.709"),"scRGB toggle affected PQ output");
+        check(jxrc::inspect(queued).primaries=="BT.2020","Auto PQ output must use BT.2020");
     }
 
 }
@@ -338,6 +375,200 @@ static void pq_jxl_peak(const fs::path& dir) {
         check(decode_jxl_to_linear_f16(encoded.data(),encoded.size(),outputHalf,w,h,&gamut,&hdr,&transfer,false,0,false,nullptr,nullptr)==0,"PQ peak half decode");
         check(std::abs(half_to_float(outputHalf[0])-expected)<std::max(.002f,expected*.02f),"PQ half decode raised content below SDR white");
     }
+}
+
+static void resize_color_policy(const fs::path& dir) {
+    // Cross decoder group boundaries with fractional footprints and straight alpha.
+    {
+        constexpr unsigned width=517,height=273;
+        std::vector<float> input(width*height*4);
+        for(size_t i=0;i<width*height;++i) {
+            input[4*i]=float(i%23)/5;
+            input[4*i+1]=float(i%11)/9;
+            input[4*i+2]=.25f;
+            input[4*i+3]=i%width<32?0.f:float(i%7)/6;
+        }
+        const auto path=dir/"resize-stream-pq.jxl";
+        check(encode_jxl_f32(width,height,input.data(),UHDR_CG_BT_2100,true,path.string().c_str(),StillEncodeQuality(2),true)==0,"Resize JXL fixture");
+        const auto data=bytes(path);
+        auto decode=[&](unsigned edge,unsigned& w,unsigned& h) {
+            std::vector<float> rgba;
+            uhdr_color_gamut_t gamut;bool hdr;int transfer;
+            check(decode_jxl_to_linear_f32(data.data(),data.size(),rgba,w,h,&gamut,&hdr,&transfer,false,nullptr,nullptr,edge)==0,"Resize JXL decode");
+            check(gamut==UHDR_CG_BT_2100&&hdr&&transfer==16,"Resize lost JXL HDR metadata");
+            return rgba;
+        };
+        unsigned w=0,h=0;
+        const auto full=decode(0,w,h);
+        for(unsigned edge:{1u,113u}) {
+            unsigned rw=w,rh=h,sw=0,sh=0;
+            auto reference=full;
+            scale_rgba_f32_max_edge(reference,rw,rh,edge);
+            const auto small=decode(edge,sw,sh);
+            check(sw==rw&&sh==rh&&small.size()==reference.size(),"JXL decoder did not resize");
+            for(size_t i=0;i<small.size();++i)
+                check(std::abs(small[i]-reference[i])<1e-6f,"JXL streaming area filter differs from full frame");
+        }
+        // Odd dimensions, alpha and high-frequency color across strip boundaries.
+        const auto avif_path=dir/"resize-strip-pq.avif";
+        check(encode_avif_f32(width,height,input.data(),UHDR_CG_BT_2100,1,avif_path.string().c_str(),StillEncodeQuality(2))==0,"Resize AVIF fixture");
+        const auto avif=bytes(avif_path);
+        auto decode_avif=[&](unsigned edge,unsigned& aw,unsigned& ah) {
+            std::vector<float> rgba;
+            uhdr_color_gamut_t gamut;int gain,transfer;
+            check(decode_avif_to_linear_f32(avif.data(),avif.size(),rgba,aw,ah,&gain,&transfer,&gamut,nullptr,nullptr,edge)==0,"Resize AVIF decode");
+            check(!gain&&transfer==16&&gamut==UHDR_CG_BT_2100,"Resize lost AVIF metadata");
+            return rgba;
+        };
+        auto reference=decode_avif(0,w,h);
+        scale_rgba_f32_max_edge(reference,w,h,113);
+        unsigned sw=0,sh=0;
+        const auto small=decode_avif(113,sw,sh);
+        check(sw==w&&sh==h&&small==reference,"AVIF strip resize differs from full frame");
+    }
+    jxrc::Options o;o.mode=jxrc::Mode::process;o.quality.preset=jxrc::Preset::lossless;
+    o.overwrite=true;
+    const auto output=dir/"resize-policy.avif";
+    auto render=[&](jxrc::ConversionSession& session,unsigned edge,jxrc::Target target,uhdr_color_gamut_t expected) {
+        o.max_edge=edge;o.target=target;session.convert(output,o);
+        const auto data=bytes(output);
+        std::vector<float> pixels;unsigned w=0,h=0;int gain=0,transfer=0;uhdr_color_gamut_t gamut;
+        check(decode_avif_to_linear_f32(data.data(),data.size(),pixels,w,h,&gain,&transfer,&gamut,nullptr)==0,"Resize AVIF decode");
+        check(w==(edge==16?16:32)&&h==w*3/4,"Unexpected max-edge dimensions");
+        check(gamut==expected&&!gain,"Resize changed AVIF gamut or added a gain map");
+        const auto info=jxrc::inspect(output);
+        check(info.hdr==(target==jxrc::Target::avif_pq)&&(!info.hdr||info.transfer=="PQ"),"Target transfer ignored");
+        return pixels;
+    };
+    std::vector<float> pixels(32*24*4,1.f);
+    for(size_t i=0;i<pixels.size();i+=4)if(i/4%32<16)
+        pixels[i]=pixels[i+1]=pixels[i+2]=.18f;
+    const auto jpeg=dir/"resize-srgb.jpg";
+    check(encode_still_export_f32(pixels.data(),32,24,0,0,jpeg.string().c_str(),StillEncodeQuality(0))==0,"Resize JPEG fixture");
+    const auto jpeg_data=bytes(jpeg);
+    check_raster_resize(jpeg_data,true,decode_jpeg(jpeg_data.data(),jpeg_data.size()),13);
+    jxrc::ConversionSession photo(jpeg);
+    for(unsigned edge:{0u,64u,16u}) {
+        const auto sdr=render(photo,edge,jxrc::Target::avif,UHDR_CG_BT_709);
+        const auto pq=render(photo,edge,jxrc::Target::avif_pq,UHDR_CG_BT_2100);
+        check(jxrc::inspect(output).bits>=10,"Auto PQ inherited 8-bit SDR precision");
+        o.export_color_space=jxrc::ExportColorSpace::preserve;
+        render(photo,edge,jxrc::Target::avif_pq,UHDR_CG_BT_709);
+        o.export_color_space=jxrc::ExportColorSpace::automatic;
+        check(std::abs(sdr.front()-.18f)<.01f&&std::abs(pq.front()-.18f)<.01f&&
+              std::abs(pq[pq.size()-4]-1.f)<.015f,"SDR to PQ changed gray or 203 nit white");
+    }
+    const auto png=dir/"resize-p3.png";
+    for(size_t i=0;i<pixels.size();i+=4){pixels[i]=.6f;pixels[i+1]=.3f;pixels[i+2]=.2f;}
+    check(encode_png_f32(32,24,pixels.data(),UHDR_CG_DISPLAY_P3,13,16,png.string().c_str(),StillEncodeQuality(0))==0,"P3 fixture");
+    jxrc::ConversionSession wide(png);
+    const auto p3=render(wide,16,jxrc::Target::avif,UHDR_CG_DISPLAY_P3);
+    using Space=jxrc::ExportColorSpace;
+    for(unsigned edge:{0u,64u,16u}) {
+        const auto pq=render(wide,edge,jxrc::Target::avif_pq,UHDR_CG_BT_2100);
+        float r=.6f,g=.3f,b=.2f;
+        linear_p3_to_bt709(r,g,b);linear_bt709_to_bt2020(r,g,b);
+        check(std::abs(pq[0]-r)<.005f && std::abs(pq[1]-g)<.005f && std::abs(pq[2]-b)<.005f,"Auto PQ retagged P3 samples");
+        o.export_color_space=Space::preserve;
+        check(std::abs(render(wide,edge,jxrc::Target::avif_pq,UHDR_CG_DISPLAY_P3)[0]-.6f)<.005f,"Strict P3 PQ pixels");
+        o.export_color_space=Space::bt2020;
+        check(std::abs(render(wide,edge,jxrc::Target::avif,UHDR_CG_BT_2100)[0]-r)<.005f,"Explicit BT.2020 conversion bypassed");
+        o.export_color_space=Space::srgb;
+        render(wide,edge,jxrc::Target::avif_pq,UHDR_CG_BT_709);
+        o.export_color_space=Space::automatic;
+    }
+    o.srgb_clamp=true;
+    const auto clamped=render(wide,16,jxrc::Target::avif,UHDR_CG_BT_709);
+    linear_p3_to_bt709(pixels[0],pixels[1],pixels[2]);
+    check(std::abs(p3[0]-.6f)<.005f&&std::abs(clamped[0]-pixels[0])<.005f,"P3 pixels disagree with gamut tags");
+    o.srgb_clamp=false;
+    const auto hdr=dir/"resize-pq.png";
+    for(size_t i=0;i<pixels.size();i+=4)
+        pixels[i]=pixels[i+1]=pixels[i+2]=i/4%32<16?2.f:5.f;
+    check(encode_png_f32(32,24,pixels.data(),UHDR_CG_BT_2100,16,16,hdr.string().c_str(),StillEncodeQuality(0))==0,"PQ fixture");
+    jxrc::ConversionSession bright(hdr);
+    check(render(bright,16,jxrc::Target::avif_pq,UHDR_CG_BT_2100)[0]>1.9f,"Resize clipped PQ highlights");
+    const auto clipped=render(bright,16,jxrc::Target::avif,UHDR_CG_BT_2100);
+    check(std::abs(clipped.front()-1.f)<.005f,"Default SDR highlight clipping");
+    o.sdr_tone_map=true;
+    const auto mapped=render(bright,16,jxrc::Target::avif,UHDR_CG_BT_2100);
+    check(mapped.front()<mapped[mapped.size()-4]&&mapped[mapped.size()-4]<=1.001f,"SDR lost tone-mapped highlight detail");
+}
+
+static void export_color_policy(const fs::path& dir) {
+    using Space=jxrc::ExportColorSpace;
+    using Target=jxrc::Target;
+    jxrc::Options o;
+    check(o.export_color_space==Space::automatic,"Default output color policy changed");
+    o.export_color_space=Space::bt2020;
+    fails([&]{jxrc::validate(o);});
+    o.mode=jxrc::Mode::process;o.srgb_clamp=true;
+    for(auto space:{Space::bt2020,Space::display_p3,Space::preserve}) {
+        o.export_color_space=space;fails([&]{jxrc::validate(o);});
+    }
+    o.export_color_space=Space::srgb;jxrc::validate(o);
+    o.srgb_clamp=false;o.target=Target::jxl_scrgb;
+    for(auto space:{Space::bt2020,Space::display_p3}) {
+        o.export_color_space=space;fails([&]{jxrc::validate(o);});
+    }
+    o.target=Target::jxl;o.jpeg_transcoding=true;fails([&]{jxrc::validate(o);});
+    o.jpeg_transcoding=false;o.quality.preset=jxrc::Preset::lossless;o.overwrite=true;
+    const auto source=dir/"policy-red.png";
+    std::vector<float> pixels(8*8*4,1.f);
+    for(size_t i=0;i<pixels.size();i+=4){pixels[i+1]=0;pixels[i+2]=0;pixels[i+3]=.5f;}
+    check(encode_png_f32(8,8,pixels.data(),UHDR_CG_BT_709,13,8,source.string().c_str(),StillEncodeQuality(0))==0,"Red fixture");
+    jxrc::ConversionSession session(source);
+    for(auto target:{Target::png_hdr,Target::png_hlg,Target::jxl_pq,Target::jxl_hlg,Target::avif_pq,Target::avif_hlg}) {
+        o.target=target;
+        for(auto space:{Space::automatic,Space::preserve,Space::display_p3,Space::bt2020,Space::srgb}) {
+            const auto out=dir/("policy-"+std::to_string(int(target))+"-"+std::to_string(int(space)));
+            o.export_color_space=space;session.convert(out,o);
+            const auto info=jxrc::inspect(out);
+            const unsigned cp=(space==Space::automatic||space==Space::bt2020)?9:space==Space::display_p3?12:1;
+            check(info.primaries==(cp==9?"BT.2020":cp==12?"Display P3":"BT.709"),"HDR policy primaries");
+            check(info.transfer==((target==Target::png_hlg||target==Target::avif_hlg||target==Target::jxl_hlg)?"HLG":"PQ"),"HDR policy transfer");
+            if(target==Target::png_hdr||target==Target::png_hlg) {
+                const auto data=bytes(out);const auto image=decode_regular(data.data(),data.size());
+                check(image.bits==16,"Auto HDR PNG must not inherit 8-bit SDR precision");
+                std::vector<float> decoded;uhdr_color_gamut_t gamut;
+                regular_to_linear(image,decoded,gamut);
+                const float expected[]={cp==9?.627404f:cp==12?.822462f:1.f,cp==9?.069097f:cp==12?.033194f:0.f,
+                    cp==9?.016391f:cp==12?.017083f:0.f,128.f/255};
+                for(unsigned c=0;c<4;++c)check(std::abs(decoded[c]-expected[c])<.001f,"HDR rematrix, brightness or alpha");
+            }
+        }
+    }
+    // Perturb the red colorant of a valid matrix ICC. It remains renderable
+    // by the CMS but cannot be expressed by the encoder's three RGB gamuts.
+    const auto profileSource=dir/"policy-icc.jpg";
+    encode(profileSource,0,false);
+    auto jpeg=bytes(profileSource);
+    constexpr char redTag[]="rXYZ";
+    const auto red=std::search(jpeg.begin(),jpeg.end(),redTag,redTag+4);
+    check(red!=jpeg.end() && jpeg.end()-red>=12,"ICC red tag missing");
+    const auto profile=source_jpeg_icc(jpeg.data(),jpeg.size());
+    auto icc=std::search(jpeg.begin(),jpeg.end(),profile.begin(),profile.end());
+    const size_t offset=(size_t(red[4])<<24)|(size_t(red[5])<<16)|(size_t(red[6])<<8)|red[7];
+    check(icc!=jpeg.end() && offset+12<profile.size(),"ICC colorant offset");
+    icc[offset+10]^=0x08;
+    write(profileSource,jpeg);
+    check(jxrc::inspect(profileSource).source_primaries==jxrc::ColorPrimaries::custom,"Custom ICC misidentified as sRGB");
+    jxrc::ConversionSession custom(profileSource);
+    const auto out=dir/"policy-custom.avif";
+    o.target=Target::avif;o.export_color_space=Space::preserve;
+    for(unsigned edge:{0u,128u}) {
+        o.max_edge=edge;custom.convert(out,o);
+        check(jxrc::inspect(out).source_primaries==jxrc::ColorPrimaries::custom,"No-op resize discarded custom ICC");
+    }
+    o.max_edge=16;
+    const auto original=bytes(out);
+    fails([&]{custom.convert(out,o);});
+    check(bytes(out)==original,"Strict rejection replaced existing output");
+    o.export_color_space=Space::automatic;
+    check(custom.convert(out,o).color_fallback && jxrc::inspect(out).source_primaries==jxrc::ColorPrimaries::bt709,
+          "Automatic ICC fallback missing or incorrectly tagged");
+    o.export_color_space=Space::preserve;
+    fails([&]{custom.convert(out,o);});
 }
 
 static void srgb_clamping(const fs::path& dir) {
@@ -684,6 +915,18 @@ static void jpeg_avif_paths(const fs::path& dir) {
     check(copied->yuvFormat==image->yuvFormat && copied->yuvRange==image->yuvRange && copied->matrixCoefficients==image->matrixCoefficients && copied->colorPrimaries==image->colorPrimaries,"Untouched AVIF YUV layout or color tags changed");
     for(unsigned c=0;c<3;++c)for(unsigned y=0;y<(c?4u:8u);++y)
         check(!std::memcmp(copied->yuvPlanes[c]+y*copied->yuvRowBytes[c],image->yuvPlanes[c]+y*image->yuvRowBytes[c],c?4:8),"Untouched AVIF YUV samples changed");
+
+    jxrc::Options subsampled;
+    subsampled.quality.avif_chroma=jxrc::AvifChroma::yuv422;
+    const auto resampled=dir/"native-yuv-422.avif";
+    jxrc::convert(input,resampled,subsampled);
+    const auto resampled_bytes=bytes(resampled);
+    check(avifDecoderSetIOMemory(decoder.get(),resampled_bytes.data(),resampled_bytes.size())==AVIF_RESULT_OK&&
+          avifDecoderParse(decoder.get())==AVIF_RESULT_OK&&avifDecoderNextImage(decoder.get())==AVIF_RESULT_OK,
+          "Resampled AVIF decode");
+    check(decoder->image->yuvFormat==AVIF_PIXEL_FORMAT_YUV422&&decoder->image->yuvRange==image->yuvRange&&
+          decoder->image->matrixCoefficients==image->matrixCoefficients&&decoder->image->colorPrimaries==image->colorPrimaries,
+          "Explicit AVIF subsampling or preserved color tags");
     // Both adapter precisions must present tightly packed bytes to libavif
     // when the source-depth cap requests an 8-bit output.
     const float values[]={0.f,.25f,1.f,1.f,.5f,.75f,.125f,.5f,1.f,.5f,.25f,1.f,.125f,0.f,.75f,0.f};
@@ -799,6 +1042,37 @@ static void hdr_png(const fs::path& dir) {
     }
     auto bad=png_chunk(raster_png16,"cICP",{9,16,0,1});bad[45]^=1;
     fails([&]{decode_regular(bad.data(),bad.size());}); // CRC, not just chunk contents.
+
+    // Video-derived SDR CICP transfer curves (BT.709, BT.601, BT.2020 10/12-bit).
+    for(unsigned depth:{8u,16u})for(unsigned cp:{1u,9u,12u})for(unsigned tc:{1u,6u,14u,15u}) {
+        const auto name="sdr-cicp-"+std::to_string(depth)+"-"+std::to_string(cp)+"-"+std::to_string(tc);
+        auto png=png_chunk(depth==16?raster_png16:raster_png8,"cICP",{uint8_t(cp),uint8_t(tc),0,1});
+        png=png_chunk(png,"gAMA",{0,0,177,143});
+        const auto input=dir/(name+".png");write(input,png);
+        const auto source=decode_regular(png.data(),png.size());
+        check(!source.hdr() && source.transfer==tc && source.primaries==cp && source.icc.empty(),"SDR PNG video cICP priority");
+        const auto info=jxrc::inspect(input);
+        const std::string expected_tf=tc==1?"BT.709":tc==6?"BT.601":"BT.2020";
+        check(!info.hdr && info.bits==depth && info.transfer==expected_tf,"SDR PNG video cICP inspection");
+        std::vector<float> linear;uhdr_color_gamut_t gamut;regular_to_linear(source,linear,gamut);
+        check(gamut==(cp==9?UHDR_CG_BT_2100:cp==12?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_709),"SDR PNG video cICP primaries");
+        const auto& codes=depth==16?expected_png16:expected_png8;const double max=depth==16?65535:255;
+        for(size_t i=0;i<6;++i) {
+            for(unsigned c=0;c<3;++c) {
+                const double v=codes[i*4+c]/max;
+                const double expected=v<4.5*0.018053968510807?v/4.5:
+                    std::pow((v+0.09929682680944)/1.09929682680944,1.0/0.45);
+                check(std::abs(linear[i*4+c]-expected)<std::max(1e-6,std::abs(expected)*.0003),"SDR PNG video cICP transfer");
+            }
+            check(std::abs(linear[i*4+3]-codes[i*4+3]/max)<1e-7,"SDR PNG video cICP straight alpha");
+        }
+        jxrc::Options options;options.mode=jxrc::Mode::preserve;options.target=jxrc::Target::png;
+        const auto output=dir/(name+"-out.png");
+        check(jxrc::convert(input,output,options).transfer==int(tc),"SDR PNG video cICP preserve result");
+        const auto out_bytes=bytes(output);
+        const auto roundtrip=decode_regular(out_bytes.data(),out_bytes.size());
+        check(roundtrip.primaries==cp && roundtrip.transfer==tc,"SDR PNG video cICP roundtrip");
+    }
 }
 
 // Exercise the direct source path separately from the F32 processing boundary.
@@ -888,6 +1162,12 @@ static void webp_outputs(const fs::path& dir) {
         return decode_regular(data.data(),data.size());
     };
     const auto input=dir/"webp-source.png";
+    const float rgba[]={1,0,0,0, 0,1,0,.5f, 0,0,1,1, 1,1,0,.25f};
+    const auto packed=dir/"webp-f32.webp";
+    check(encode_webp_f32(2,2,rgba,UHDR_CG_BT_709,packed.string().c_str(),StillEncodeQuality(0))==0,
+          "WebP F32 encoding failed");
+    check(load(packed).pixels==std::vector<uint8_t>{255,0,0,0, 0,255,0,128, 0,0,255,255, 255,255,0,64},
+          "WebP F32 packing changed channel order, hidden RGB or alpha");
     Exiv2::ExifData metadata;
     metadata["Exif.Image.Orientation"]=uint16_t(6);
     metadata["Exif.Image.Make"]="JXRC Camera";
@@ -935,6 +1215,14 @@ static void webp_outputs(const fs::path& dir) {
     o.target=jxrc::Target::png;o.quality.auto_bit_depth=false;o.quality.png_depth=8;
     const auto reference=dir/"webp-tone-reference.png";session.convert(reference,o);
     check(load(reference).pixels==after.pixels,"WebP and PNG SDR quantization differ");
+    for(auto mapper:{jxrc::SdrToneMapper::mpcvr,jxrc::SdrToneMapper::extended_reinhard}) {
+        o.sdr_tone_mapper=mapper;
+        for(bool enabled:{true,false,true}) {
+            o.sdr_tone_map=enabled;
+            check(session.convert_bytes(o).data==jxrc::ConversionSession(hdr).convert_bytes(o).data,
+                  "Replacing or disabling the cached tone map changed the output");
+        }
+    }
 }
 
 static void png_outputs(const fs::path& dir) {
@@ -1162,6 +1450,7 @@ static void output_color_metadata(const fs::path& dir) {
         jxrc::ConversionSession session(source);
         for(auto preset:{jxrc::Preset::lossless,jxrc::Preset::medium})for(int id=0;id<=13;++id) {
             jxrc::Options options;options.mode=jxrc::Mode::process;options.target=static_cast<jxrc::Target>(id);options.quality.preset=preset;options.extended_bt2020=false;options.convert_gamut=false;
+            if(id!=8)options.export_color_space=jxrc::ExportColorSpace::preserve;
             const auto output=dir/("color-audit-"+std::to_string(cp)+"-"+std::to_string(int(preset))+"-"+std::to_string(id));
             try{session.convert(output,options);}catch(const std::exception& error){throw std::runtime_error(output.filename().string()+": "+error.what());}const auto data=bytes(output);
             if(id==0||id==1) {
@@ -1410,6 +1699,15 @@ static void heif_source_color(const fs::path& dir) {
             check(small.primaries==cp&&small.transfer==tc,"HEIC thumbnail lost source color tags");
             std::vector<float> actual,expected;unsigned w=0,h=0;uhdr_color_gamut_t gamut,expectedGamut;
             check(decode_heif_to_linear_f32(fixture.data(),fixture.size(),actual,w,h,&gamut,nullptr)==0,"HEIC linear decode");
+            if(cp==9 && tc==16) {
+                auto reference=actual;
+                unsigned rw=w,rh=h,sw=0,sh=0;
+                scale_rgba_f32_max_edge(reference,rw,rh,1);
+                std::vector<float> resized;
+                uhdr_color_gamut_t resized_gamut;
+                check(decode_heif_to_linear_f32(fixture.data(),fixture.size(),resized,sw,sh,&resized_gamut,nullptr,nullptr,1)==0 &&
+                      rw==sw&&rh==sh&&resized_gamut==gamut&&resized==reference,"HEIC strip resize changed PQ pixels");
+            }
             cicp_rgb_to_linear(original.pixels.data(),size_t(original.width)*original.height,original.bits,cp,tc,expected,expectedGamut);
             // Ordinary SDR BT.709 can use the ICC pipeline's BT.2020 working
             // gamut. HDR and wide-gamut source tags must reach the CICP path.
@@ -1429,6 +1727,17 @@ static void heif_source_color(const fs::path& dir) {
 }
 static void heif_gainmaps(const fs::path& dir,const fs::path& jpeg_gain) {
     heif_source_color(dir);
+    {
+        jxrc::ConversionSession session(jpeg_gain);
+        jxrc::Options options;
+        options.mode=jxrc::Mode::process;
+        options.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;
+        for(auto target:{jxrc::Target::jpeg,jxrc::Target::jpeg_gainmap,jxrc::Target::jpeg}) {
+            options.target=target;
+            check(session.convert_bytes(options).data==jxrc::ConversionSession(jpeg_gain).convert_bytes(options).data,
+                  "Switching gain-map output changed the reconstructed base");
+        }
+    }
     const auto sdr=dir/"sdr.heic",apple=dir/"apple.heic",oppo=dir/"oppo.heic";write(sdr,heic_sdr_fixture);write(apple,heic_apple_fixture);
     check(is_heif_input(heic_sdr_fixture.data(),heic_sdr_fixture.size()),"HEIC brand detection");
     auto info=jxrc::inspect(sdr);check(info.width==2&&info.height==2&&!info.hdr&&info.bits==8,"HEIC source inspection");
@@ -1489,8 +1798,8 @@ static void non_gain_full_routes(const fs::path& dir) {
         check(!jxrc::inspect(input).gainmap,"Non-gain-map routing fixture has a gain map");
         jxrc::Options options;options.mode=jxrc::Mode::process;options.target=jxrc::Target::jxl;
         options.quality.preset=jxrc::Preset::lossless;
-        const auto baseline=dir/(input.stem().string()+"-auto.jxl");
-        const auto full=dir/(input.stem().string()+"-full.jxl");
+        const auto baseline=dir/(input.filename().string()+"-auto.jxl");
+        const auto full=dir/(input.filename().string()+"-full.jxl");
         jxrc::convert(input,baseline,options);
         options.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;
         jxrc::convert(input,full,options);
@@ -1656,6 +1965,15 @@ static void transparency_background(const fs::path& dir) {
     }
     const auto xrBytes=bytes(xr);std::vector<float> xrPixels;unsigned xw=0,xh=0;bool halfSource=false;
     check(decode_jxr_scrgb(xrBytes.data(),xrBytes.size(),xrPixels,xw,xh,halfSource)&&halfSource,"Alpha scRGB fixture decode");
+    for(bool wide:{false,true}) {
+        std::vector<float> reference,resized;
+        unsigned rw=0,rh=0,sw=0,sh=0;
+        uhdr_color_gamut_t rcg,scg;
+        check(decode_jxr_f32(xrBytes.data(),xrBytes.size(),reference,rw,rh,&rcg,wide)==0,"JXR resize reference");
+        scale_rgba_f32_max_edge(reference,rw,rh,1);
+        check(decode_jxr_f32(xrBytes.data(),xrBytes.size(),resized,sw,sh,&scg,wide,1)==0&&
+              rw==sw&&rh==sh&&rcg==scg&&resized==reference,"JXR strip resize changed scRGB pixels");
+    }
     for(auto mode:{jxrc::Mode::preserve,jxrc::Mode::process}) {
         jxrc::Options o;o.mode=mode;o.target=jxrc::Target::jxl_linear;o.convert_gamut=false;o.quality.preset=jxrc::Preset::lossless;o.transparency_background=jxrc::TransparencyBackground::white_remove_alpha;
         const auto output=dir/("alpha-scrgb-white-"+std::to_string(int(mode))+".jxl");jxrc::convert(xr,output,o);
@@ -1721,8 +2039,8 @@ static void mpcvr_tone_mapping(const fs::path& dir) {
 
     o.target=jxrc::Target::png_hdr;
     const auto hdr=dir/"mpcvr-hdr.png",reference=dir/"mpcvr-hdr-reference.png";
-    session.convert(hdr,o);o.sdr_tone_map=false;session.convert(reference,o);
-    check(bytes(hdr)==bytes(reference),"MPCVR affected a PQ HDR output");
+    fails([&]{session.convert(hdr,o);});o.sdr_tone_map=false;session.convert(reference,o);
+    check(!fs::exists(hdr),"Conflicting MPCVR request published a PQ output");
 }
 
 static void sdr_tone_mapping(const fs::path& dir) {
@@ -1858,8 +2176,11 @@ static void sdr_tone_mapping(const fs::path& dir) {
         const auto plain=dir/("tone-hdr-off-"+std::to_string(int(target)));
         const auto untouched=dir/("tone-hdr-on-"+std::to_string(int(target)));
         session.convert(plain,hdr);
-        hdr.sdr_tone_map=true;hdr.sdr_auto_hdr_range=true;session.convert(untouched,hdr);
-        check(bytes(plain)==bytes(untouched),"SDR tone controls changed a linear, scRGB, PQ, or HLG output");
+        hdr.sdr_tone_map=true;hdr.sdr_auto_hdr_range=true;
+        if(target==jxrc::Target::jxl_linear||target==jxrc::Target::jxl_scrgb) {
+            session.convert(untouched,hdr);
+            check(bytes(plain)==bytes(untouched),"SDR tone controls changed linear pixels");
+        } else fails([&]{session.convert(untouched,hdr);});
     }
     o.sdr_shoulder=1.f;fails([&]{jxrc::validate(o);});
 }
@@ -1986,7 +2307,9 @@ static void skiv_tone_mapping(const fs::path& dir) {
     o.sdr_tone_mapper=jxrc::SdrToneMapper::skiv_manual;
     for(auto target:{jxrc::Target::png_hdr,jxrc::Target::jxl_linear,jxrc::Target::avif_hlg}) {
         o.target=target;const auto enabled=dir/("skiv-hdr-on-"+std::to_string(int(target))),disabled=dir/("skiv-hdr-off-"+std::to_string(int(target)));
-        o.sdr_tone_map=true;session.convert(enabled,o);o.sdr_tone_map=false;session.convert(disabled,o);check(bytes(enabled)==bytes(disabled),"SKIV changed HDR output");
+        o.sdr_tone_map=true;
+        if(target!=jxrc::Target::jxl_linear){fails([&]{session.convert(enabled,o);});continue;}
+        session.convert(enabled,o);o.sdr_tone_map=false;session.convert(disabled,o);check(bytes(enabled)==bytes(disabled),"SKIV changed linear output");
     }
 }
 
@@ -2013,15 +2336,109 @@ static void unicode_paths(const fs::path& dir) {
     }
 }
 
+// Three one-pixel patches on a transparent 3x3 canvas. The second patch
+// restores the previous canvas, so frame three shows only pixels 0 and 2.
+static std::vector<uint8_t> animated_gif(int repeats=2,uint8_t first_delay=1) {
+    std::vector<uint8_t> gif={'G','I','F','8','9','a',3,0,3,0,128,0,0,0,0,0,255,0,0};
+    if(repeats>=0)gif.insert(gif.end(),{33,255,11,'N','E','T','S','C','A','P','E','2','.','0',
+                                        3,1,uint8_t(repeats),uint8_t(repeats>>8),0});
+    const uint8_t delays[]={first_delay,7,23},controls[]={5,13,9};
+    for(uint8_t x=0;x<3;++x)
+        gif.insert(gif.end(),{33,249,4,controls[x],delays[x],0,0,0,44,x,0,0,0,1,0,1,0,0,2,2,76,1,0});
+    gif.push_back(59);
+    return gif;
+}
+
+static void check_animated_avif(const fs::path& path,int repeats=2,unsigned first_us=10000,
+                                avifPixelFormat format=AVIF_PIXEL_FORMAT_YUV444) {
+    const auto data=bytes(path);
+    std::unique_ptr<avifDecoder,decltype(&avifDecoderDestroy)> dec(avifDecoderCreate(),avifDecoderDestroy);
+    check(dec&&avifDecoderSetIOMemory(dec.get(),data.data(),data.size())==AVIF_RESULT_OK&&
+          avifDecoderParse(dec.get())==AVIF_RESULT_OK,"Animated AVIF parse");
+    check(dec->imageCount==3&&dec->repetitionCount==repeats,"Animated AVIF frame or repeat count");
+    const unsigned delays[]={first_us,70000,230000};
+    for(unsigned i=0;i<3;++i) {
+        check(avifDecoderNextImage(dec.get())==AVIF_RESULT_OK,"Animated AVIF frame decode");
+        check(dec->imageTiming.timescale==1000000&&dec->imageTiming.durationInTimescales==delays[i],
+              "Animated AVIF variable timing");
+        const auto* image=dec->image;
+        check(image->width==3&&image->height==3&&image->depth==8&&image->yuvFormat==format&&
+              image->alphaPlane,"Animated AVIF canvas or alpha");
+        for(unsigned y=0;y<3;++y)for(unsigned x=0;x<3;++x)
+            check(image->alphaPlane[y*image->alphaRowBytes+x]==(!y&&(x==0||x==i)?255:0),"Animated AVIF disposal or alpha");
+    }
+}
+
+static void animation_tests(const fs::path& dir,const fs::path& cli_output) {
+    check_animated_avif(cli_output);
+    const auto input=dir/"input.gif",out=dir/"output.avif";
+    write(input,animated_gif());
+    jxrc::ConversionSession session(input);
+    jxrc::Options subsampled;
+    subsampled.overwrite=true;
+    subsampled.quality.avif_chroma=jxrc::AvifChroma::yuv420;
+    const auto chroma_output=dir/"subsampled.avif";
+    session.convert_animation(chroma_output,subsampled);
+    check_animated_avif(chroma_output,2,10000,AVIF_PIXEL_FORMAT_YUV420);
+    subsampled.quality.avif_chroma=jxrc::AvifChroma::yuv422;
+    session.convert_animation(chroma_output,subsampled);
+    check_animated_avif(chroma_output,2,10000,AVIF_PIXEL_FORMAT_YUV422);
+    subsampled.quality.preset=jxrc::Preset::lossless;
+    fails([&]{session.convert_animation(chroma_output,subsampled);});
+    jxrc::Options o;
+    o.overwrite=true;
+    o.quality.preset=jxrc::Preset::lossless;
+    for(auto target:{jxrc::Target::avif,jxrc::Target::png,jxrc::Target::webp,jxrc::Target::jxl}) {
+        o.target=target;
+        const auto intermediate=dir/"animation";
+        session.convert_animation(intermediate,o);
+        check(jxrc::inspect(intermediate).animated,"Missing encoded animation");
+        o.target=jxrc::Target::avif;
+        jxrc::ConversionSession(intermediate).convert_animation(out,o);
+        check_animated_avif(out);
+        check(session.convert_animation(out).skipped,"Existing animation must be skipped");
+    }
+    o.target=jxrc::Target::png;
+    session.convert(dir/"split.png",o);
+    check(!fs::exists(dir/"split.png")&&fs::exists(dir/"split_frame_000003.png"),"Default animation frame extraction");
+    o.target=jxrc::Target::jpeg;
+    fails([&]{session.convert_animation(out,o);});
+    o.target=jxrc::Target::avif;
+    fails([&]{session.convert_animation(input,o);});
+    fails([&]{jxrc::ConversionSession(dir/"split_frame_000001.png").convert_animation(out,o);});
+    auto broken=animated_gif();broken.pop_back();
+    write(dir/"broken.gif",broken);
+    const auto before=bytes(out);
+    fails([&]{jxrc::ConversionSession(dir/"broken.gif").convert_animation(out,o);});
+    check(bytes(out)==before,"Failed animation replaced destination");
+    for(int repeats:{-1,0}) {
+        write(input,animated_gif(repeats,0));
+        jxrc::ConversionSession(input).convert_animation(out,o);
+        check_animated_avif(out,repeats<0?0:AVIF_REPETITION_COUNT_INFINITE,100000);
+    }
+    o.mode=jxrc::Mode::process;o.max_edge=2;
+    session.convert_animation(out,o);
+    const auto info=jxrc::inspect(out);
+    check(info.animated&&info.width==2&&info.height==2,"Animated process resize");
+    o.max_edge=0;o.transparency_background=jxrc::TransparencyBackground::white_remove_alpha;
+    session.convert_animation(out,o);
+    const auto preview=jxrc::preview(out);
+    check(preview.rgba.size()==36&&preview.rgba[7]==255&&preview.rgba[4]==255,"Animated white background");
+}
+
 int main(int argc,char** argv) try {
+    if(argc==3&&std::string(argv[1])=="--animation-fixture") {write(fs::u8path(argv[2]),animated_gif());return 0;}
     if(argc==3&&std::string(argv[1])=="--fixture") { encode(fs::u8path(argv[2]),0,false);return 0; }
     const auto dir=fs::temp_directory_path()/("jxrc-tests-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));fs::create_directory(dir);
     struct Clean {fs::path p;~Clean(){std::error_code e;fs::remove_all(p,e);}} clean{dir};
+    if(argc==3&&std::string(argv[1])=="--animation") {animation_tests(dir,fs::u8path(argv[2]));return 0;}
     if(argc==2 && std::string(argv[1])=="--unicode-paths") {unicode_paths(dir);return 0;}
     if(argc==2 && std::string(argv[1])=="--heif") {const auto gain=dir/"gain.jpg";encode(gain,1,true);heif_gainmaps(dir,gain);std::cout<<"HEIC tests passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="--jpeg-inputs") {jpeg_inputs(dir);return 0;}
     if(argc==2 && std::string(argv[1])=="--hdr-inputs") {hdr_input_tests(dir);return 0;}
     if(argc==2 && std::string(argv[1])=="--gainmap-f32") {gain_map_f32_tests(dir);non_gain_full_routes(dir);std::cout<<"Gain-map F32 tests passed\n";return 0;}
+    if(argc==2 && std::string(argv[1])=="--gainmap-policy") {gain_map_policy_tests(dir);std::cout<<"Gain-map policy tests passed\n";return 0;}
+    if(argc==2 && std::string(argv[1])=="--gainmap-bench") {gain_map_benchmark(dir);return 0;}
     if(argc==2 && std::string(argv[1])=="--color-metadata") {output_color_metadata(dir);shared_output_analysis(dir);std::cout<<"Output color metadata tests passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="--exif") {exif_retention(dir);std::cout<<"EXIF retention tests passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="--webp") {webp_outputs(dir);return 0;}
@@ -2032,7 +2449,7 @@ int main(int argc,char** argv) try {
     if(argc==2 && std::string(argv[1])=="--sdr-tone-map") {sdr_tone_mapping(dir);mpcvr_tone_mapping(dir);std::cout<<"SDR tone mapping tests passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="--raw-auto-exposure") {raw_auto_exposure(dir);std::cout<<"RAW auto exposure tests passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="--pq-jxl-peak") {pq_jxl_peak(dir);std::cout<<"PQ JXL content-peak tests passed\n";return 0;}
-    if(argc==2 && std::string(argv[1])=="--srgb-clamp") {srgb_clamping(dir);signed_float_jxl(dir);std::cout<<"sRGB clamp tests passed\n";return 0;}
+    if(argc==2 && std::string(argv[1])=="--srgb-clamp") {resize_color_policy(dir);srgb_clamping(dir);signed_float_jxl(dir);std::cout<<"sRGB clamp tests passed\n";return 0;}
     // BMFF is a container, not an AVIF signature. Canon CR3 must reach LibRaw.
     const std::vector<uint8_t> cr3_header={0,0,0,24,'f','t','y','p','c','r','x',' ',0,0,0,1,'c','r','x',' ','i','s','o','m'};
     check(!is_avif_input(cr3_header.data(),cr3_header.size()),"CR3 routed to AVIF decoder");
@@ -2042,7 +2459,7 @@ int main(int argc,char** argv) try {
     check(is_avif_input(avif_header.data(),avif_header.size()),"AVIF compatible brand rejected");
     check(!is_avif_input(cr3_header.data(),8),"Truncated BMFF identified as AVIF");
     transparency_background(dir);
-    srgb_clamping(dir);
+    resize_color_policy(dir);export_color_policy(dir);srgb_clamping(dir);
     shared_render(dir);shared_output_analysis(dir);
     signed_float_jxl(dir);
     pq_jxl_peak(dir);
@@ -2079,13 +2496,17 @@ int main(int argc,char** argv) try {
         check(bytes(preserved)==bytes(processed),"Automatic source base/gain map was processed");
         automatic.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;automatic.exposure=1;check(!jxrc::convert(input,dir/(name+"-exposure"),automatic).gainmap,"Exposure bypassed pixel processing");
     }
-    // Per-channel ISO metadata must survive AVIF -> JPEG; Ultra HDR's XMP
-    // writer cannot represent it, so this output must use its ISO packet.
+    // Per-channel ISO metadata must survive AVIF -> JPEG while also emitting
+    // Ultra HDR XMP fallback for maximum compatibility; decoders prefer ISO.
     {
         auto avif=bytes(dir/"fixture6");std::unique_ptr<avifDecoder,decltype(&avifDecoderDestroy)> decoder(avifDecoderCreate(),avifDecoderDestroy);
         check(decoder&&avifDecoderSetIOMemory(decoder.get(),avif.data(),avif.size())==AVIF_RESULT_OK&&avifDecoderParse(decoder.get())==AVIF_RESULT_OK,"Multichannel source parse");
         const auto* map=decoder->image->gainMap;check(map,"Missing multichannel source map");
-        auto jpeg=bytes(dir/"fixture6-0-auto");std::unique_ptr<uhdr_codec_private_t,decltype(&uhdr_release_decoder)> output(uhdr_create_decoder(),uhdr_release_decoder);
+        auto jpeg=bytes(dir/"fixture6-0-auto");
+        const auto has_marker=[&](const std::string& marker){return std::search(jpeg.begin(),jpeg.end(),marker.begin(),marker.end())!=jpeg.end();};
+        check(has_marker("urn:iso:std:iso:ts:21496:-1"),"Multichannel JPEG missing ISO 21496-1 metadata");
+        check(has_marker("http://ns.adobe.com/xap/1.0/")&&has_marker("hdrgm:Version"),"Multichannel JPEG missing Ultra HDR XMP metadata");
+        std::unique_ptr<uhdr_codec_private_t,decltype(&uhdr_release_decoder)> output(uhdr_create_decoder(),uhdr_release_decoder);
         uhdr_compressed_image_t compressed{jpeg.data(),jpeg.size(),jpeg.size(),UHDR_CG_UNSPECIFIED,UHDR_CT_UNSPECIFIED,UHDR_CR_FULL_RANGE};
         check(output&&uhdr_dec_set_image(output.get(),&compressed).error_code==UHDR_CODEC_OK&&uhdr_dec_probe(output.get()).error_code==UHDR_CODEC_OK,"Multichannel JPEG map parse");
         const auto* metadata=uhdr_dec_get_gainmap_metadata(output.get());check(metadata,"Multichannel JPEG metadata lost");

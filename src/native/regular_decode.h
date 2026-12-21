@@ -23,12 +23,14 @@ bool is_regular_image(const uint8_t* data, size_t size);
 RegularImage decode_regular(const uint8_t* data, size_t size);
 // JPEG uses the general libjpeg decoder; Ultra HDR's helper only accepts
 // grayscale/RGB images up to 8192 pixels per side.
-RegularImage decode_jpeg(const uint8_t*, size_t, bool metadata_only=false, bool native_color=false);
+RegularImage decode_jpeg(const uint8_t*, size_t, bool metadata_only=false, bool native_color=false,
+                         unsigned max_edge=0);
 int encode_cmyk_jpeg(unsigned,unsigned,const uint8_t*,const StillSourceColor&,const char*,StillEncodeQuality);
 jxrc::ImageInfo inspect_regular(const RegularImage& image);
 jxrc::ImageInfo inspect_regular(const uint8_t* data, size_t size);
 void regular_to_linear(const RegularImage&, std::vector<uint16_t>&, uhdr_color_gamut_t&);
 void regular_to_linear(const RegularImage&, std::vector<float>&, uhdr_color_gamut_t&);
+void regular_to_linear(RegularImage&&, std::vector<float>&, uhdr_color_gamut_t&);
 unsigned regular_orientation(const std::vector<uint8_t>& exif);
 int convert_regular_source(const RegularImage&, int target, const char*, StillEncodeQuality, bool keep_exif, int* info);
 
@@ -36,3 +38,6 @@ bool is_linear_image(const uint8_t*, size_t);
 RegularImage decode_linear_image(const uint8_t*, size_t, bool metadata_only=false);
 
 RegularImage decode_png_frame(const uint8_t*, size_t);
+
+RegularImage decode_raster_for_resize(const uint8_t*, size_t, bool jpeg, unsigned edge,
+                                      std::vector<float>&, unsigned&, unsigned&, uhdr_color_gamut_t&);

@@ -1,4 +1,5 @@
 #include "output_file.h"
+#include "avif_chroma.h"
 #include "image_size.h"
 // Derived from LocalViewer; see NOTICE and COPYING. Android entry points removed.
 #include "codec_api.h"
@@ -43,7 +44,7 @@ bool set_sdr_profile(avifImage* image, uhdr_color_gamut_t gamut,uhdr_color_trans
 }
 
 Image make_image(unsigned w, unsigned h, unsigned depth, uhdr_color_gamut_t gamut, bool pq, StillEncodeQuality quality) {
-    Image image(avifImageCreate(w, h, depth, AVIF_PIXEL_FORMAT_YUV444), avifImageDestroy);
+    Image image(avifImageCreate(w, h, depth, avif_pixel_format(quality.avif_chroma)), avifImageDestroy);
     if (image) {
         image->colorPrimaries = primaries(gamut);
         image->transferCharacteristics = pq ? AVIF_TRANSFER_CHARACTERISTICS_PQ : AVIF_TRANSFER_CHARACTERISTICS_SRGB;
@@ -56,19 +57,21 @@ Image make_image(unsigned w, unsigned h, unsigned depth, uhdr_color_gamut_t gamu
     return image;
 }
 
-int write_avif(avifImage* image, const char* path, StillEncodeQuality quality,const avifRGBImage* rgb=nullptr,bool color_metadata_ready=false,RenderAnalysis* analysis=nullptr) {
-    if(quality.remove_alpha)avifImageFreePlanes(image,AVIF_PLANES_A);
-    if(!color_metadata_ready) {
-        const auto* cached=analysis?analysis->cached_light(image->transferCharacteristics,image->depth):nullptr;
-        if(cached) {
-            image->clli.maxCLL=static_cast<uint16_t>(std::ceil(cached->peak));
-            image->clli.maxPALL=static_cast<uint16_t>(std::ceil(cached->average));
-        } else {
-            ContentLightLevels light;
-            if(!complete_avif_color_metadata(image,rgb,false,&light))return -77;
-            if(analysis&&image->transferCharacteristics==18)analysis->record_hlg(image->depth,light);
-        }
+bool prepare_color_metadata(avifImage* image,const avifRGBImage& rgb,RenderAnalysis* analysis) {
+    const auto* cached=analysis?analysis->cached_light(image->transferCharacteristics,image->depth):nullptr;
+    if(cached) {
+        image->clli.maxCLL=static_cast<uint16_t>(std::ceil(cached->peak));
+        image->clli.maxPALL=static_cast<uint16_t>(std::ceil(cached->average));
+        return true;
     }
+    ContentLightLevels light;
+    if(!complete_avif_color_metadata(image,&rgb,false,&light))return false;
+    if(analysis&&image->transferCharacteristics==18)analysis->record_hlg(image->depth,light);
+    return true;
+}
+
+int write_avif(avifImage* image, const char* path, StillEncodeQuality quality) {
+    if(quality.remove_alpha)avifImageFreePlanes(image,AVIF_PLANES_A);
     if (quality.exif_size && avifImageSetMetadataExif(image, quality.exif, quality.exif_size) != AVIF_RESULT_OK) return -78;
     Encoder encoder(avifEncoderCreate(), avifEncoderDestroy);
     if (!encoder) return -71;
@@ -76,8 +79,8 @@ int write_avif(avifImage* image, const char* path, StillEncodeQuality quality,co
     encoder->codecChoice = AVIF_CODEC_CHOICE_AOM;
     encoder->quality = quality.avif();
     encoder->qualityAlpha = AVIF_QUALITY_LOSSLESS;
-    encoder->qualityGainMap = encoder->quality;
-    encoder->speed = 6;
+    encoder->qualityGainMap = quality.avif_gain_map_quality();
+    encoder->speed = quality.avif_speed;
     encoder->maxThreads = static_cast<int>(std::min(4u, hdr_pixel_jobs(static_cast<size_t>(image->width) * image->height)));
     encoder->autoTiling = AVIF_TRUE;
     EncodedBytes output;
@@ -86,11 +89,7 @@ int write_avif(avifImage* image, const char* path, StillEncodeQuality quality,co
         
         return -72;
     }
-    FILE* file = open_output_file(path);
-    if (!file) return -73;
-    const bool written = fwrite(output.data.data, 1, output.data.size, file) == output.data.size;
-    const bool closed = fclose(file) == 0;
-    return written && closed ? 0 : -74;
+    return write_output_bytes(path, output.data.data, output.data.size) ? 0 : -74;
 }
 
 avifRGBImage rgb_view(const avifImage* image, uint8_t* pixels, unsigned depth, unsigned bytes_per_channel) {
@@ -193,7 +192,12 @@ int encode_avif_f16(unsigned w, unsigned h, uint16_t* rgba, uhdr_color_gamut_t g
         codes[i] = static_cast<uint16_t>(std::lround(code * maximum));
         if (gain_map) hdr_codes[i] = static_cast<uint16_t>(std::lround(hdr_code * 65535.f));
     }
-    std::vector<uint16_t> encoded(pixels * 4);
+    std::vector<uint16_t> encoded(depth>8?pixels*4:0);
+    std::vector<uint8_t> encoded8(depth==8?pixels*4:0);
+    const auto store=[&](size_t index,uint16_t value) {
+        if(depth==8)encoded8[index]=static_cast<uint8_t>(value);
+        else encoded[index]=value;
+    };
     std::array<float, 8> peaks{};
     std::array<double, 8> averages{};
     const unsigned jobs = hdr_pixel_jobs(pixels);
@@ -204,8 +208,8 @@ int encode_avif_f16(unsigned w, unsigned h, uint16_t* rgba, uhdr_color_gamut_t g
             float luminance[3];
             for (unsigned c = 0; c < 3; ++c) {
                 const auto code = rgba[i * 4 + c];
-                encoded[i * 4 + c] = gain_map && sdr_base ?
-                    static_cast<uint16_t>((sdr_base[i * 4 + c] * maximum + 127u) / 255u) : codes[code];
+                store(i * 4 + c, gain_map && sdr_base ?
+                    static_cast<uint16_t>((sdr_base[i * 4 + c] * maximum + 127u) / 255u) : codes[code]);
                 rgba[i * 4 + c] = sanitized[code];
                 luminance[c] = half_to_float(rgba[i * 4 + c]);
                 peak = std::max(peak, luminance[c]);
@@ -216,7 +220,7 @@ int encode_avif_f16(unsigned w, unsigned h, uint16_t* rgba, uhdr_color_gamut_t g
             if (!std::isfinite(alpha)) alpha = 0.f;
             alpha = std::clamp(alpha, 0.f, 1.f);
             rgba[i * 4 + 3] = float_to_half(alpha);
-            encoded[i * 4 + 3] = static_cast<uint16_t>(std::lround(alpha * maximum));
+            store(i * 4 + 3, static_cast<uint16_t>(std::lround(alpha * maximum)));
         }
         peaks[job] = peak;
         averages[job] = sum;
@@ -225,8 +229,6 @@ int encode_avif_f16(unsigned w, unsigned h, uint16_t* rgba, uhdr_color_gamut_t g
     clli.maxCLL = static_cast<uint16_t>(std::lround(*std::max_element(peaks.begin(), peaks.end()) * kSdrWhiteNits));
     clli.maxPALL = static_cast<uint16_t>(std::lround(std::accumulate(averages.begin(), averages.end(), 0.0) / pixels * kSdrWhiteNits));
     if (pq) image->clli = clli;
-    std::vector<uint8_t> encoded8;
-    if(depth==8) {encoded8.resize(encoded.size());std::transform(encoded.begin(),encoded.end(),encoded8.begin(),[](uint16_t v){return uint8_t(v);});}
     auto base_rgb = rgb_view(image.get(), depth==8?encoded8.data():reinterpret_cast<uint8_t*>(encoded.data()), depth, depth==8?1:2);
     if (avifImageRGBToYUV(image.get(), &base_rgb) != AVIF_RESULT_OK) return -75;
 
@@ -236,10 +238,13 @@ int encode_avif_f16(unsigned w, unsigned h, uint16_t* rgba, uhdr_color_gamut_t g
         // Compute metadata from the full images; libavif then box-filters the
         // map to the requested size using its bundled scaling implementation.
         const unsigned scale = quality.avif_gain_map_scale();
+        const unsigned map_depth = quality.avif_gain_map_depth();
+        const avifPixelFormat map_fmt = quality.gain_map_rgb() ? AVIF_PIXEL_FORMAT_YUV444 : AVIF_PIXEL_FORMAT_YUV400;
+        const bool map_lossless = quality.avif_gain_map_quality() == 100;
         image->gainMap->image = avifImageCreate((w + scale - 1) / scale, (h + scale - 1) / scale,
-                                               depth, AVIF_PIXEL_FORMAT_YUV444);
+                                               map_depth, map_fmt);
         if (!image->gainMap->image) return -71;
-        image->gainMap->image->matrixCoefficients = quality.avif_lossless() ?
+        image->gainMap->image->matrixCoefficients = (map_lossless && map_fmt != AVIF_PIXEL_FORMAT_YUV400) ?
             AVIF_MATRIX_COEFFICIENTS_IDENTITY : AVIF_MATRIX_COEFFICIENTS_BT709;
         image->gainMap->image->yuvRange = AVIF_RANGE_FULL;
         // libavif clamps the LINEAR transfer to [0,1]. Pass 16-bit PQ instead,
@@ -272,7 +277,8 @@ int encode_avif_f16(unsigned w, unsigned h, uint16_t* rgba, uhdr_color_gamut_t g
     // YUV and gain-map planes now own all pixels needed by the encoder.
     if(!complete_avif_color_metadata(image.get(),&base_rgb))return -77;
     std::vector<uint16_t>().swap(encoded);
-    return write_avif(image.get(), path, quality,nullptr,true);
+    std::vector<uint8_t>().swap(encoded8);
+    return write_avif(image.get(), path, quality);
 }
 
 // Quantize once, after transfer conversion, directly to the requested AV1 depth.
@@ -321,6 +327,12 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
         peaks[job]=peak;averages[job]=sum;
     });
     if(collect)analysis->record_pq(statistics);
+    // Gain-map computation only reads the packed base and HDR codes. Retire
+    // the float pair before libavif allocates its full-resolution scratch.
+    if (gain_map && quality.release_input) {
+        quality.release_input();
+        analysis = nullptr;
+    }
     avifContentLightLevelInformationBox clli{};
     clli.maxCLL=static_cast<uint16_t>(std::lround(*std::max_element(peaks.begin(),peaks.end())*kSdrWhiteNits));
     clli.maxPALL=static_cast<uint16_t>(std::lround(std::accumulate(averages.begin(),averages.end(),0.0)/pixels*kSdrWhiteNits));
@@ -330,10 +342,13 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
     if(gain_map) {
         image->gainMap=avifGainMapCreate();if(!image->gainMap)return -71;
         const unsigned scale=quality.avif_gain_map_scale();
+        const unsigned map_depth=quality.avif_gain_map_depth();
+        const avifPixelFormat map_fmt=quality.gain_map_rgb()?AVIF_PIXEL_FORMAT_YUV444:AVIF_PIXEL_FORMAT_YUV400;
+        const bool map_lossless=quality.avif_gain_map_quality()==100;
         auto* map=image->gainMap;
-        map->image=avifImageCreate((w+scale-1)/scale,(h+scale-1)/scale,depth,AVIF_PIXEL_FORMAT_YUV444);
+        map->image=avifImageCreate((w+scale-1)/scale,(h+scale-1)/scale,map_depth,map_fmt);
         if(!map->image)return -71;
-        map->image->matrixCoefficients=quality.avif_lossless()?AVIF_MATRIX_COEFFICIENTS_IDENTITY:AVIF_MATRIX_COEFFICIENTS_BT709;
+        map->image->matrixCoefficients=(map_lossless&&map_fmt!=AVIF_PIXEL_FORMAT_YUV400)?AVIF_MATRIX_COEFFICIENTS_IDENTITY:AVIF_MATRIX_COEFFICIENTS_BT709;
         map->image->yuvRange=AVIF_RANGE_FULL;
         auto hdr_rgb=rgb_view(image.get(),reinterpret_cast<uint8_t*>(hdr_codes.data()),16,2);
         avifDiagnostics diagnostics{};
@@ -344,5 +359,11 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
         map->altMatrixCoefficients=image->matrixCoefficients;
         map->altYUVRange=AVIF_RANGE_FULL;map->altDepth=depth;map->altPlaneCount=3;map->altCLLI=clli;
     }
-    return write_avif(image.get(),path,quality,&base_rgb,false,analysis);
+    // Finish measuring the quantized RGB before AV1 allocates its working buffers.
+    if(!prepare_color_metadata(image.get(),base_rgb,analysis))return -77;
+    if (!gain_map && quality.release_input) quality.release_input();
+    std::vector<uint16_t>().swap(hdr_codes);
+    std::vector<uint16_t>().swap(encoded);
+    std::vector<uint8_t>().swap(encoded8);
+    return write_avif(image.get(),path,quality);
 }

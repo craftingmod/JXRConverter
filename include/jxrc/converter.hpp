@@ -12,6 +12,8 @@ struct DecodedAnimationFrame;
 
 namespace jxrc {
 enum class Mode { preserve, process };
+enum class ExportColorSpace : uint8_t { automatic, preserve, srgb, display_p3, bt2020 };
+enum class ColorPrimaries : uint8_t { unspecified, bt709, display_p3, bt2020, custom };
 enum class TransparencyBackground { white, black, white_remove_alpha, black_remove_alpha };
 enum class GainMapReconstruction { off, automatic, full_image };
 // Append targets to retain saved GUI target identifiers.
@@ -20,6 +22,21 @@ enum class SdrVideoGamma : uint8_t { automatic, rec709, gamma22, gamma24, srgb }
 enum class SdrColorMapping { max_rgb, luminance, per_channel, ictcp };
 enum class SdrToneMapper { reinhard, extended_reinhard, logarithmic, skiv, skiv_custom, skiv_manual, mpcvr };
 enum class Preset { lossless, high, medium, low, custom };
+enum class AvifChroma : uint8_t { automatic, yuv444, yuv420, yuv422 };
+enum class GainMapChannels : uint8_t { automatic, rgb, mono };
+enum class GainMapJxlMode : uint8_t { automatic, modular, xyb_vardct, non_xyb_vardct };
+struct GainMapOptions {
+    unsigned scale = 0;       // 0 = preset default; 1..128 explicit
+    float distance = -1.f;    // <0 = unset; >=0 = JXL only (0..15)
+    int quality = 0;          // 0 = unset; 1..100 (JPEG/AVIF direct; JXL via JxlEncoderDistanceFromQuality)
+    int depth = 0;            // 0 = preset default; 8|10|12 (JPEG only allows 8)
+    GainMapChannels channels = GainMapChannels::automatic;
+    GainMapJxlMode jxl_mode = GainMapJxlMode::automatic;
+    bool explicitly_set() const {
+        return scale != 0 || distance >= 0.f || quality != 0 || depth != 0 ||
+               channels != GainMapChannels::automatic || jxl_mode != GainMapJxlMode::automatic;
+    }
+};
 struct Quality {
     Preset preset = Preset::high;
     float jxl_distance = 0.5f;
@@ -29,6 +46,8 @@ struct Quality {
     bool auto_bit_depth = true; // PNG: 8-bit sources use 8; deeper/reconstructed sources use 16.
     bool downsize_gainmap = false;
     uint8_t jxl_effort = 0; // Custom effort 1–10. Zero uses the default for the encoding mode.
+    int avif_speed = 6; // AVIF encoder speed, independent of preset.
+    AvifChroma avif_chroma = AvifChroma::automatic;
     bool jxl_xyb = true; // Allow equivalent sRGB and Display P3 ICC profiles to use lossy XYB.
 };
 enum class RawHdrMode { source, boost, custom };
@@ -60,6 +79,8 @@ struct Options {
     int sdr_hdr_range_nits = 2000; // Ceiling in nits; a lower image peak maps to SDR white.
     bool sdr_auto_tone_curve = false; // SKIV piecewise highlight rolloff.
     bool sdr_auto_hdr_threshold = false;
+    // Independent of mode and transfer. Preserve requires a representable source gamut.
+    ExportColorSpace export_color_space = ExportColorSpace::automatic;
     bool sdr_auto_hdr_range = false; // Use the prepared F32 image peak instead.
     unsigned max_edge = 0;
     unsigned threads = 0; // Per-conversion codec budget; 0 uses automatic defaults.
@@ -74,6 +95,7 @@ struct Options {
     // Gain-map inputs only: transfer source, repair source, or reconstruct F32.
     // Ordinary SDR/HDR sources keep their normal conversion behavior.
     GainMapReconstruction gain_map_reconstruction = GainMapReconstruction::automatic;
+    GainMapOptions gain_map;
 };
 struct Result {
     unsigned width = 0, height = 0;
@@ -81,10 +103,19 @@ struct Result {
     int transfer = 0;
     std::string encoding;
     bool skipped = false; // Existing output with overwrite disabled; no image work performed.
+    bool color_fallback = false; // Auto rendered a non-native gamut through the CMS.
+};
+struct BufferResult {
+    Result result;
+    std::vector<uint8_t> data;
 };
 // Throws std::invalid_argument for invalid controls, std::runtime_error for codec/I/O errors.
 // Options are captured per call. Output is staged beside the destination before publication.
 JXRC_API Result convert(const std::filesystem::path& input, const std::filesystem::path& output, const Options& options = {});
+JXRC_API BufferResult convert_bytes(const uint8_t* input, size_t size, const Options& options = {},
+                                    const std::function<bool()>& cancelled = {});
+JXRC_API BufferResult convert_bytes(const std::vector<uint8_t>& input, const Options& options = {},
+                                    const std::function<bool()>& cancelled = {});
 struct AnimationFrame;
 struct AnimationEncoding;
 // A batch-scoped, thread-confined source. Compatible outputs share immutable
@@ -92,10 +123,19 @@ struct AnimationEncoding;
 class JXRC_API ConversionSession {
 public:
     explicit ConversionSession(const std::filesystem::path& input);
+    explicit ConversionSession(std::vector<uint8_t> input_bytes);
     ~ConversionSession();
     ConversionSession(const ConversionSession&) = delete;
     ConversionSession& operator=(const ConversionSession&) = delete;
+    // Allow encoders to release working pixels early on the last output.
+    // The source remains available if another conversion is requested.
+    void set_render_reuse(bool enabled);
     Result convert(const std::filesystem::path& output, const Options& options = {});
+    BufferResult convert_bytes(const Options& options = {}, const std::function<bool()>& cancelled = {});
+    // Require an animated input and publish a single file with its timing and play count.
+    Result convert_animation(const std::filesystem::path& output, const Options& options = {},
+                             const std::function<bool()>& cancelled = {});
+    BufferResult convert_animation_bytes(const Options& options = {}, const std::function<bool()>& cancelled = {});
     // Still inputs retain the requested path. Animations publish numbered stills.
     Result convert_frames(const std::filesystem::path& output, const Options& options,
                           bool rename_conflicts, const std::function<bool()>& cancelled,
@@ -103,7 +143,8 @@ public:
 private:
     friend struct AnimationImageRenderer;
     Result run(const std::filesystem::path&, const Options&, AnimationFrame*, const std::function<bool()>&,
-               const AnimationEncoding* direct_frame = nullptr, ::DecodedAnimationFrame* decoded = nullptr);
+               const AnimationEncoding* direct_frame = nullptr, ::DecodedAnimationFrame* decoded = nullptr,
+               std::vector<uint8_t>* memory_output = nullptr);
     void load(const std::function<bool()>& cancelled);
     void read_frames(const Options&, const std::function<void(::DecodedAnimationFrame&&)>&,
                      const std::function<bool()>& cancelled);
@@ -115,6 +156,9 @@ struct ImageInfo {
     bool raw = false, gainmap = false, hdr = false, wide_gamut = false;
     std::string format, transfer, primaries;
     bool animated = false;
+    ColorPrimaries source_primaries = ColorPrimaries::unspecified;
+    bool extended_rgb = false; // Signed linear samples can carry out-of-gamut colors.
+    bool scrgb = false; // Extended BT.709, 80 nits per unit.
 };
 struct Preview {
     unsigned width = 0, height = 0;

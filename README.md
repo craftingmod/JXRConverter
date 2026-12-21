@@ -89,6 +89,8 @@ cmake --build build --target jxrconvert -j 6
 
 ## CLI usage
 
+See the [command reference](docs/cli.md) for animation, gain maps, output color spaces, and codec settings.
+
 Run `jxrconvert --help` for the complete option list. Basic conversion examples:
 
 ```sh

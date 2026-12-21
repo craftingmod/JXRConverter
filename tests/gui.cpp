@@ -3553,6 +3553,7 @@ private slots:
         QCOMPARE(o.quality.avif_depth,12);QCOMPARE(o.quality.jxl_distance,1.25f);QCOMPARE(o.quality.jxl_effort,6);QVERIFY(o.quality.downsize_gainmap);
         QCOMPARE(o.raw.hdr_mode,jxrc::RawHdrMode::custom);QCOMPARE(o.raw.exposure,0.7f);QCOMPARE(o.raw.white_balance,8);QCOMPARE(o.raw.kelvin,6400);
         mode->setCurrentIndex(0);const auto preserved=window.options();QCOMPARE(preserved.mode,jxrc::Mode::preserve);QCOMPARE(preserved.raw.exposure,0.f);QCOMPARE(preserved.raw.hdr_mode,jxrc::RawHdrMode::source);
+        QVERIFY(!preserved.quality.downsize_gainmap);
         QVERIFY(!window.findChild<QDoubleSpinBox*>("rawExposure")->isEnabled());
     }
     void startupFilterPreference() {
