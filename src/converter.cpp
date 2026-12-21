@@ -167,6 +167,7 @@ struct ConversionSession::Impl {
     SdrColorMapping mapped_color_mapping=SdrColorMapping::max_rgb;
     std::array<float,3> mapped_zones{};
     bool mapped_auto_range=false,mapped_auto_curve=false;
+    std::optional<SdrVideoGamma> mapped_shoulder_gamma;
     bool mapped_threshold=false,mapped_curve_v2=false;
     int mapped_cap=0;
     RenderAnalysis analysis;
@@ -355,6 +356,7 @@ AnimationFrame AnimationImageRenderer::render_frame(ConversionSession& session,c
     auto o=options;
     o.mode=Mode::process;
     const bool sdr=encoding.transfer==AnimationTransfer::sdr;
+    if(o.sdr_shoulder_gamma&&encoding.video)o.sdr_shoulder_gamma=encoding.video_gamma;
     o.target=sdr?Target::png:Target::png_hdr;
     o.keep_exif=false;
     o.jpeg_transcoding=false;
@@ -609,9 +611,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 const float range=o.sdr_auto_hdr_range?peak*kSdrWhiteNits:
                     std::min(peak*kSdrWhiteNits,float(o.sdr_hdr_range_nits));
                 if(cache.mapped_sdr.empty()||cache.mapped_shoulder!=o.sdr_shoulder||cache.mapped_range!=range||cache.mapped_mapper!=o.sdr_tone_mapper||cache.mapped_color_mapping!=o.sdr_color_mapping||cache.mapped_zones!=zones||cache.mapped_auto_range!=o.sdr_auto_hdr_range||cache.mapped_cap!=o.sdr_hdr_range_nits||cache.mapped_auto_curve!=o.sdr_auto_tone_curve||
-                   cache.mapped_threshold!=o.sdr_auto_hdr_threshold||cache.mapped_curve_v2!=o.sdr_auto_tone_curve_v2) {
+                   cache.mapped_shoulder_gamma!=o.sdr_shoulder_gamma||cache.mapped_threshold!=o.sdr_auto_hdr_threshold||cache.mapped_curve_v2!=o.sdr_auto_tone_curve_v2) {
                     const int cg=gamut==UHDR_CG_BT_2100?2:gamut==UHDR_CG_DISPLAY_P3?1:0;
                     cache.mapped_sdr=map_sdr_pixels(linear,cg,range,o);
+                    cache.mapped_shoulder_gamma=o.sdr_shoulder_gamma;
                     cache.mapped_threshold=o.sdr_auto_hdr_threshold;
                     cache.mapped_curve_v2=o.sdr_auto_tone_curve_v2;
                     cache.mapped_shoulder=o.sdr_shoulder;cache.mapped_range=range;cache.mapped_mapper=o.sdr_tone_mapper;cache.mapped_color_mapping=o.sdr_color_mapping;cache.mapped_zones=zones;cache.mapped_auto_range=o.sdr_auto_hdr_range;cache.mapped_cap=o.sdr_hdr_range_nits;cache.mapped_auto_curve=o.sdr_auto_tone_curve;

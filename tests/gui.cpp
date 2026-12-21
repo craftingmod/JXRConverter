@@ -379,7 +379,13 @@ private slots:
         auto* threshold=window.findChild<QCheckBox*>("sdrAutoHdrThreshold");
         auto* v2=window.findChild<QCheckBox*>("sdrAutoToneCurveV2");
         QVERIFY(threshold&&v2);
+        auto* codes=window.findChild<QCheckBox*>("sdrCodeValues");
+        QVERIFY(codes&&!codes->isChecked());
+        codes->setChecked(true);
+        QVERIFY(shoulder->invertedAppearance());
+        QVERIFY(window.options().sdr_shoulder_gamma==jxrc::SdrVideoGamma::srgb);
         threshold->setChecked(true);v2->setChecked(true);
+        QVERIFY(codes->isEnabled()&&window.options().sdr_shoulder_gamma.has_value());
         QVERIFY(!shoulder->isEnabled()&&window.options().sdr_auto_hdr_threshold);
         QVERIFY(!window.findChild<QCheckBox*>("sdrAutoToneCurve")->isEnabled());
         QVERIFY(window.options().sdr_auto_tone_curve_v2&&!window.options().sdr_auto_tone_curve);

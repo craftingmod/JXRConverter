@@ -9,6 +9,7 @@
 
 
 #include "ultrahdr_api.h"
+#include "video_gamma.h"
 
 inline float bt709_oetf(float value) {
     if (!(value > 0.f)) return 0.f;
@@ -263,14 +264,6 @@ inline float thumb_peak_nits_from_linear(float peak_linear) {
 }
 
 // ── IEC 61966-2-1 sRGB transfer (shared by pack + JXL/AVIF decode) ───────────
-
-/** Encoded sRGB [0,1] → linear light [0,1]. */
-inline float srgb_eotf(float s) {
-    if (!std::isfinite(s) || s <= 0.f) return 0.f;
-    if (s >= 1.f) return 1.f;
-    if (s <= 0.04045f) return s / 12.92f;
-    return std::pow((s + 0.055f) / 1.055f, 2.4f);
-}
 
 /** Linear light [0,1+] → encoded sRGB [0,1] (clamps above 1). */
 inline float srgb_oetf(float l) {

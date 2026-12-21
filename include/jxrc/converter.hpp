@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 #include <memory>
+#include <optional>
 #include <vector>
 
 struct DecodedAnimationFrame;
@@ -15,6 +16,7 @@ enum class TransparencyBackground { white, black, white_remove_alpha, black_remo
 enum class GainMapReconstruction { off, automatic, full_image };
 // Append targets to retain saved GUI target identifiers.
 enum class Target { jpeg, jpeg_gainmap, jxl, jxl_linear, avif, avif_pq, avif_gainmap, jxl_pq, jxl_scrgb, png, png_hdr, png_hlg, jxl_hlg, avif_hlg, webp, jxl_gainmap };
+enum class SdrVideoGamma : uint8_t { automatic, rec709, gamma22, gamma24, srgb };
 enum class SdrColorMapping { max_rgb, luminance, per_channel, ictcp };
 enum class SdrToneMapper { reinhard, extended_reinhard, logarithmic, skiv, skiv_custom, skiv_manual, mpcvr };
 enum class Preset { lossless, high, medium, low, custom };
@@ -54,7 +56,7 @@ struct Options {
     SdrToneMapper sdr_tone_mapper = SdrToneMapper::skiv_custom; // SKIV with the manual SDR shoulder/range.
     SdrColorMapping sdr_color_mapping = SdrColorMapping::luminance;
     float sdr_shadows = 0, sdr_midtones = 0, sdr_highlights = 0; // SDR-only tonal adjustments, -1..1.
-    float sdr_shoulder = 0.50f; // Linear fraction of 203-nit SDR white left unchanged.
+    float sdr_shoulder = 0.50f; // Fraction preserved below the shoulder, in linear light or output code values.
     int sdr_hdr_range_nits = 2000; // Ceiling in nits; a lower image peak maps to SDR white.
     bool sdr_auto_tone_curve = true; // Dim bright HDR midtones automatically, preserving shadows and highlights.
     bool sdr_auto_hdr_threshold = false;
@@ -69,6 +71,7 @@ struct Options {
     bool srgb_clamp = false; // Process mode: constrain output gamut to sRGB/BT.709; retain HDR transfer/headroom.
     bool extended_bt2020 = true;
     bool convert_gamut = true; // Process mode: convert scRGB to BT.2020 for wider viewer compatibility.
+    std::optional<SdrVideoGamma> sdr_shoulder_gamma; // Empty selects linear light.
     // Gain-map inputs only: transfer source, repair source, or reconstruct F32.
     // Ordinary SDR/HDR sources keep their normal conversion behavior.
     GainMapReconstruction gain_map_reconstruction = GainMapReconstruction::automatic;

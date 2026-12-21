@@ -22,6 +22,7 @@
 // IN THE SOFTWARE.
 #include "jxrc/converter.hpp"
 #include "hdr_parallel.h"
+#include "video_gamma.h"
 #include "sdr_auto_tone.h"
 #include <algorithm>
 #include <array>
@@ -344,7 +345,8 @@ inline HdrDistribution analyze_hdr(const std::vector<float>& pixels,const Matrix
 // Stock follows SKIV export's 120-nit PQ target, 10000-nit cap and 1.18 power.
 // Custom anchors that curve at the manual shoulder and 203-nit SDR white.
 inline void tone_map_skiv_inplace(std::vector<float>& output,int gamut,bool custom,float shoulder,float cap_nits,
-                                  bool auto_threshold=false,bool curve_v2=false) {
+                                  bool auto_threshold=false,bool curve_v2=false,
+        std::optional<jxrc::SdrVideoGamma> shoulder_gamma={}) {
     using namespace skiv;
     const Matrix& space=gamut==2?rgb2020_xyz:gamut==1?rgbp3_xyz:rgb709_xyz;
     const Matrix from_xyz=inverse(space);
@@ -356,7 +358,7 @@ inline void tone_map_skiv_inplace(std::vector<float>& output,int gamut,bool cust
     if((auto_threshold||curve_v2)&&!distribution.peak)return;
     const double peak=curve_v2?distribution.peak:std::min(content_peak(output,space),cap/80.);
     const double white=pq(1.5),peak_pq=std::max(white,pq(peak));
-    const double knee=auto_threshold?distribution.shoulder:std::clamp(double(shoulder),0.,.99);
+    const double knee=jxrc::linear_shoulder(auto_threshold?distribution.shoulder:std::clamp(double(shoulder),0.,.99),shoulder_gamma);
     const double linear_knee=knee*203./80.;
     const double input_knee=pq(linear_knee),output_white=pq(203./80.);
     const double custom_peak=std::max(curve_v2?distribution.rolloff(peak_pq):peak_pq,output_white);
@@ -418,7 +420,8 @@ inline std::vector<float> tone_map_skiv_base(const std::vector<float>& hdr,int g
 inline void tone_map_skiv_manual_inplace(std::vector<float>& adjusted,int gamut,
         float shoulder,float cap_nits,jxrc::SdrColorMapping mapping,
         std::array<float,3> luma,std::array<float,3> zones,bool auto_curve=false,
-        bool auto_threshold=false,bool curve_v2=false) {
+        bool auto_threshold=false,bool curve_v2=false,
+        std::optional<jxrc::SdrVideoGamma> shoulder_gamma={}) {
     using namespace skiv;
     const Matrix& space=gamut==2?rgb2020_xyz:gamut==1?rgbp3_xyz:rgb709_xyz;
     const double cap=std::clamp(double(cap_nits),204.,10000.);
@@ -450,7 +453,7 @@ inline void tone_map_skiv_manual_inplace(std::vector<float>& adjusted,int gamut,
     const double peak=curve_v2?distribution.peak:std::min(content_peak(adjusted,space,peak_rgb),cap/80.);
     const double white=pq(1.5),output_white=pq(203./80.);
     const double peak_pq=std::max(output_white,curve_v2?distribution.rolloff(pq(peak)):pq(peak));
-    const double knee=auto_threshold?distribution.shoulder:std::clamp(double(shoulder),0.,.99);
+    const double knee=jxrc::linear_shoulder(auto_threshold?distribution.shoulder:std::clamp(double(shoulder),0.,.99),shoulder_gamma);
     const double input_knee=pq(knee*203./80.);
     const double curve_knee=intensity(input_knee,peak_pq,white),curve_peak=intensity(peak_pq,peak_pq,white);
     const double curve_scale=(output_white-input_knee)/std::max(curve_peak-curve_knee,1e-12);

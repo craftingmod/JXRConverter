@@ -755,6 +755,9 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     autoCurve->setToolTip(video?
         "Automatically dim midtones in bright HDR scenes while preserving shadows and peak highlights. Dark, backlit, and SDR scenes remain neutral.":
         "Automatically dim bright HDR midtones in bright daylight scenes while preserving shadows and peak highlights. Dark, backlit, and SDR scenes remain neutral. The selected tone mapper, shadows and highlights still apply.");toneForm->addRow(autoCurve);
+    codeValues=check("Reserve HDR code values","sdrCodeValues");
+    codeValues->setToolTip("Reserve a percentage of the encoded SDR range for highlights. Auto HDR threshold uses the same scale.");
+    toneForm->addRow(codeValues);
     autoThreshold=check("Auto HDR threshold","sdrAutoHdrThreshold");
     autoThreshold->setToolTip("Set the SDR shoulder from the area and brightness of pixels above 203 nits.");
     toneForm->addRow(autoThreshold);
@@ -771,13 +774,14 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     mapper->setToolTip("Logarithmic spreads highlight texture over more SDR levels. Extended Reinhard is intermediate. Reinhard gives the softest highlights. SKIV uses its own ICtCp mapping and a 99.94th-percentile peak. SKIV (piecewise) adds shoulder and HDR range controls. SKIV (manual) applies tonal edits first, then uses SKIV’s curve with the selected color mapping.");
     color=combo({"Max RGB","Luminance","Per channel","ICtCp"},"sdrColorMapping");color->setCurrentIndex(int(Options{}.sdr_color_mapping));toneForm->addRow("Color mapping",color);
     color->setToolTip("Max RGB preserves RGB ratios. Luminance scales using the working gamut luminance and clips channels above SDR white. Per channel compresses RGB independently. ICtCp maps perceptual intensity and reduces highlight saturation as needed to fit the SDR gamut.");
-    shoulder=new QSlider(Qt::Horizontal);shoulder->setObjectName("sdrShoulder");shoulder->setRange(0,95);shoulder->setValue(qRound(Options{}.sdr_shoulder*100.f));shoulderValue=new QLabel;auto* sdrShoulderRow=new QHBoxLayout;sdrShoulderRow->addWidget(shoulder,1);sdrShoulderRow->addWidget(shoulderValue);toneForm->addRow("SDR shoulder",sdrShoulderRow);
+    shoulder=new QSlider(Qt::Horizontal);shoulder->setObjectName("sdrShoulder");shoulder->setRange(0,95);shoulder->setValue(qRound(Options{}.sdr_shoulder*100.f));shoulderValue=new QLabel;auto* sdrShoulderRow=new QHBoxLayout;sdrShoulderRow->addWidget(shoulder,1);sdrShoulderRow->addWidget(shoulderValue);shoulderLabel=new QLabel("SDR shoulder");
+    toneForm->addRow(shoulderLabel,sdrShoulderRow);
     range=new QSlider(Qt::Horizontal);range->setObjectName("sdrHdrRangeNits");range->setRange(204,10000);range->setSingleStep(50);range->setPageStep(500);range->setValue(2000);rangeInput=spin(204,10000,2000,"sdrHdrRangeInput");rangeInput->setSingleStep(50);rangeInput->setSuffix(" nits");auto* rangeRow=new QHBoxLayout;rangeRow->addWidget(range,1);rangeRow->addWidget(rangeInput);toneForm->addRow("HDR range cap",rangeRow);
     QObject::connect(range,&QSlider::valueChanged,rangeInput,&QSpinBox::setValue);QObject::connect(rangeInput,&QSpinBox::valueChanged,range,&QSlider::setValue);
     rangeInput->setToolTip("Maximum HDR range mapped into SDR. If the image peak is lower, that peak maps to SDR white. Brighter pixels above the cap clip.");
     const auto updateControls=[this]{update();};
     QObject::connect(mapper,&QComboBox::currentIndexChanged,group,updateControls);
-    for(auto* toggle:{enabled,autoRange,autoCurve,autoThreshold,autoCurveV2})QObject::connect(toggle,&QCheckBox::toggled,group,updateControls);
+    for(auto* toggle:{enabled,autoRange,autoCurve,autoThreshold,autoCurveV2,codeValues})QObject::connect(toggle,&QCheckBox::toggled,group,updateControls);
     QObject::connect(shoulder,&QSlider::valueChanged,group,updateControls);
     shadows=real(-1,1,0,.05,"sdrShadows");midtones=real(-1,1,0,.05,"sdrMidtones");highlights=real(-1,1,0,.05,"sdrHighlights");
     toneForm->addRow("Shadows",sliderInput(shadows,"sdrShadowsSlider"));toneForm->addRow("Midtones",sliderInput(midtones,"sdrMidtonesSlider"));toneForm->addRow("Highlights",sliderInput(highlights,"sdrHighlightsSlider"));
@@ -787,7 +791,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     auto* resetTone=new QPushButton("Reset SDR tone mapping");resetTone->setObjectName("resetSdrToneMapping");toneForm->addRow(resetTone);
     QObject::connect(resetTone,&QPushButton::clicked,group,[this]{
         enabled->setChecked(true);autoRange->setChecked(true);autoCurve->setChecked(Options{}.sdr_auto_tone_curve);
-        autoThreshold->setChecked(false);autoCurveV2->setChecked(false);
+        autoThreshold->setChecked(false);autoCurveV2->setChecked(false);codeValues->setChecked(false);
         mapper->setCurrentIndex(1);color->setCurrentIndex(int(Options{}.sdr_color_mapping));shoulder->setValue(qRound(Options{}.sdr_shoulder*100.f));range->setValue(2000);
         for(auto* input:{shadows,midtones,highlights})input->setValue(0.);
         update();
@@ -808,7 +812,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     return group;
 }
 QList<QWidget*> MainWindow::ToneControls::settings() const {
-    return {enabled,mapper,color,shoulder,range,autoRange,autoCurve,autoThreshold,autoCurveV2,shadows,midtones,highlights};
+    return {enabled,mapper,color,shoulder,range,autoRange,autoCurve,autoThreshold,autoCurveV2,codeValues,shadows,midtones,highlights};
 }
 void MainWindow::ToneControls::sync() {
     rangeInput->setValue(range->value());
@@ -837,7 +841,17 @@ void MainWindow::ToneControls::update() {
     const bool manualRange=rangeControls&&!autoRange->isChecked();
     range->setEnabled(manualRange);rangeInput->setEnabled(manualRange);
     autoRange->setEnabled(rangeControls);autoCurve->setEnabled(editZones);
-    shoulderValue->setText(automaticThreshold?QString("Auto"):QString("%1% (%2 nits)").arg(shoulder->value()).arg(qRound(shoulder->value()*2.03)));
+    codeValues->setEnabled(rangeControls);
+    const bool encoded=codeValues->isChecked();
+    shoulderLabel->setText(encoded?"HDR reserve":"SDR shoulder");
+    // The stored slider position always represents the fraction below the knee.
+    shoulder->setInvertedAppearance(encoded);
+    shoulder->setInvertedControls(encoded);
+    const int percent=encoded?100-shoulder->value():shoulder->value();
+    const auto gamma=outputGamma?SdrVideoGamma(outputGamma->currentIndex()):SdrVideoGamma::srgb;
+    const double fraction=shoulder->value()/100.;
+    const double knee=encoded?linear_shoulder(fraction,gamma):fraction;
+    shoulderValue->setText(automaticThreshold?QString("Auto"):QString("%1% (%2 nits)").arg(percent).arg(qRound(knee*203.)));
 }
 void MainWindow::ToneControls::apply(Options& o) const {
     o.sdr_shadows=float(shadows->value());o.sdr_midtones=float(midtones->value());o.sdr_highlights=float(highlights->value());o.sdr_color_mapping=static_cast<SdrColorMapping>(color->currentIndex());
@@ -846,6 +860,8 @@ void MainWindow::ToneControls::apply(Options& o) const {
     o.sdr_tone_map=enabled->isChecked();o.sdr_shoulder=shoulder->value()/100.f;o.sdr_hdr_range_nits=range->value();o.sdr_auto_hdr_range=autoRange->isChecked();
     const bool adaptive=o.sdr_tone_mapper==SdrToneMapper::skiv_custom||o.sdr_tone_mapper==SdrToneMapper::skiv_manual;
     o.sdr_auto_tone_curve_v2=adaptive&&autoCurveV2->isChecked();
+    if(codeValues->isChecked())o.sdr_shoulder_gamma=outputGamma?SdrVideoGamma(outputGamma->currentIndex()):SdrVideoGamma::srgb;
+    else o.sdr_shoulder_gamma.reset();
     o.sdr_auto_hdr_threshold=adaptive&&autoThreshold->isChecked();
     o.sdr_auto_tone_curve=autoCurve->isChecked()&&!o.sdr_auto_tone_curve_v2;
 }
@@ -939,7 +955,9 @@ QWidget* MainWindow::buildVideoControls() {
     videoGpuToneMapping_=check("GPU HDR-to-SDR tone mapping (BT.2390)","videoGpuToneMapping");
     videoGpuToneMapping_->setToolTip("Use FFmpeg’s libplacebo tone mapper in Automatic mode. Requires a Vulkan-capable device and an FFmpeg build with libplacebo.");
     layout->addWidget(videoGpuToneMapping_);
+    videoTone_.outputGamma=videoSdrGamma_;
     layout->addWidget(videoTone_.build(true));
+    connect(videoSdrGamma_,&QComboBox::currentIndexChanged,this,[this]{videoTone_.update();});
     auto* processing=new QGroupBox("Pixel processing");
     auto* processingForm=new QFormLayout(processing);
     videoExposure_=real(-3,3,0,.1,"videoExposure");
@@ -1050,7 +1068,7 @@ QWidget* MainWindow::buildAnimationControls() {
     };
     const auto toneSummary=[&](QVBoxLayout* section,auto& entries,const ToneControls& tone) {
         summary(section,entries,"SDR tone mapping",{{"HDR tone mapping",tone.enabled},{"Tone mapper",tone.mapper},
-            {"SDR shoulder",tone.shoulder},{"Auto HDR range",tone.autoRange},{"HDR range cap",tone.range},
+            {"Reserve HDR code values",tone.codeValues},{"SDR shoulder",tone.shoulder},{"Auto HDR range",tone.autoRange},{"HDR range cap",tone.range},
             {"Color mapping",tone.color},{"Auto tone curve",tone.autoCurve},{"Auto HDR threshold",tone.autoThreshold},{"Auto tone curve V2",tone.autoCurveV2},{"Shadows",tone.shadows},
             {"Midtones",tone.midtones},{"Highlights",tone.highlights}});
     };
@@ -1155,7 +1173,11 @@ void MainWindow::updateAnimationSummary() {
         if(const auto* spinBox=qobject_cast<QSpinBox*>(field))text=spinBox->text();
         if(const auto* spinBox=qobject_cast<QDoubleSpinBox*>(field))text=QString::number(spinBox->value(),'g',5)+spinBox->suffix();
         if(const auto* edit=qobject_cast<QLineEdit*>(field))text=edit->text().isEmpty()?QString("Default"):edit->text();
-        if(field==tone.shoulder)text=tone.shoulderValue->text();
+        if(field==tone.shoulder) {
+            text=tone.shoulderValue->text();
+            auto* form=static_cast<QFormLayout*>(label->parentWidget()->layout());
+            static_cast<QLabel*>(form->labelForField(label))->setText(tone.shoulderLabel->text());
+        }
         if(field==tone.range)text=QString("%1 nits").arg(tone.range->value());
         bool applies=field->isEnabled();
         if(asVideo) {

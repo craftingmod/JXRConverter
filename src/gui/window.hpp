@@ -54,11 +54,11 @@ protected:
 private:
     struct ToneControls {
         QGroupBox* group;
-        QCheckBox *enabled, *autoCurve, *autoRange, *autoThreshold, *autoCurveV2;
-        QComboBox *mapper, *color;
+        QCheckBox *enabled, *autoCurve, *autoRange, *autoThreshold, *autoCurveV2, *codeValues;
+        QComboBox *mapper, *color, *outputGamma=nullptr;
         QSlider *shoulder, *range;
         QSpinBox* rangeInput;
-        QLabel* shoulderValue;
+        QLabel *shoulderValue, *shoulderLabel;
         QDoubleSpinBox *shadows, *midtones, *highlights;
         QGroupBox* build(bool video);
         QList<QWidget*> settings() const;

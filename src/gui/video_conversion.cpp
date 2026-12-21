@@ -896,6 +896,7 @@ bool convertAnimation(const std::filesystem::path& output,const Options& options
     std::vector<unsigned> gifDelays;
     bool transparentGif=false;
     auto renderOptions=options;
+    if(renderOptions.sdr_shoulder_gamma&&asVideo)renderOptions.sdr_shoulder_gamma=gamma;
     if(placement.stack!=AnimationStack::off||placement.resize!=AnimationResize::off) {
         // Preserve transparency through rendering. Flatten the completed canvas if requested.
         if(renderOptions.transparency_background==TransparencyBackground::black_remove_alpha)
@@ -964,7 +965,7 @@ bool convertAnimation(const std::filesystem::path& output,const Options& options
                 const double step=target.slowMotion?(stream.fps>0?1./stream.fps:0):target.delayUs/1000000.;
                 readFrames(ffmpeg,args,source.size,8,cancelled,[&](QByteArray& frame) {
                     addFrame(render_animation_video_frame(reinterpret_cast<const uint8_t*>(frame.constData()),
-                        unsigned(source.size.width()),unsigned(source.size.height()),color,sdr,options),target.delayUs);
+                        unsigned(source.size.width()),unsigned(source.size.height()),color,sdr,renderOptions),target.delayUs);
                     ++frames;
                     if(stream.duration>0)update(frames*step/stream.duration);
                 });

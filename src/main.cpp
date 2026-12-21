@@ -37,6 +37,7 @@ Processing controls (PQ/HLG targets require process mode):
   --sdr-shadows -1..1 --sdr-midtones -1..1 --sdr-highlights -1..1  Default: 0
   --sdr-shoulder 0..0.95        Fraction of 203 nits left unchanged (default 0.50)
   --sdr-hdr-range 204..10000    HDR peak ceiling in nits (default 2000)
+  --sdr-code-values            Interpret the SDR shoulder and auto threshold in sRGB codes
   --sdr-auto-hdr-threshold     Set SKIV piecewise/manual shoulder from HDR area and brightness
   --sdr-auto-tone-curve-v2     Adapt SKIV piecewise/manual highlights to the HDR distribution
   --sdr-auto-tone-curve         Dim bright HDR midtones automatically (default on; supported in SKIV manual)
@@ -117,6 +118,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--sdr-highlights")o.sdr_highlights=number(value());
         else if(arg=="--sdr-shoulder")o.sdr_shoulder=number(value());
         else if(arg=="--sdr-hdr-range")o.sdr_hdr_range_nits=integer(value());
+        else if(arg=="--sdr-code-values")o.sdr_shoulder_gamma=jxrc::SdrVideoGamma::srgb;
         else if(arg=="--sdr-auto-hdr-threshold")o.sdr_auto_hdr_threshold=true;
         else if(arg=="--sdr-auto-tone-curve-v2")o.sdr_auto_tone_curve_v2=true;
         else if(arg=="--sdr-auto-tone-curve")o.sdr_auto_tone_curve=true;

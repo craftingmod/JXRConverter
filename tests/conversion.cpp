@@ -2006,6 +2006,16 @@ static void skiv_tone_mapping(const fs::path& dir) {
     const auto thresholdPath=dir/"skiv-threshold.png";session.convert(thresholdPath,adaptive);
     adaptive.sdr_auto_tone_curve_v2=true;
     const auto curvePath=dir/"skiv-v2.png";session.convert(curvePath,adaptive);
+    check(std::abs(jxrc::linear_shoulder(128./255.,jxrc::SdrVideoGamma::srgb)*203.-43.8197)<.01,"sRGB code 128 shoulder");
+    adaptive.sdr_shoulder_gamma=jxrc::SdrVideoGamma::srgb;
+    const auto encodedPath=dir/"skiv-v2-codes.png";session.convert(encodedPath,adaptive);
+    check(bytes(encodedPath)!=bytes(curvePath),"Auto threshold ignored the output transfer");
+    adaptive.sdr_auto_hdr_threshold=false;
+    const auto manualCodes=dir/"skiv-manual-codes.png";session.convert(manualCodes,adaptive);
+    adaptive.sdr_shoulder_gamma.reset();
+    adaptive.sdr_shoulder=srgb_eotf(.5f);
+    const auto linearEquivalent=dir/"skiv-linear-equivalent.png";session.convert(linearEquivalent,adaptive);
+    check(bytes(manualCodes)==bytes(linearEquivalent),"Manual code threshold disagrees with linear equivalent");
     check(bytes(customPath)!=bytes(thresholdPath)&&bytes(thresholdPath)!=bytes(curvePath),"Stale SKIV adaptive render");
     o.sdr_tone_mapper=jxrc::SdrToneMapper::skiv;
     const auto stockPath=dir/"skiv-stock.png";session.convert(stockPath,o);check(bytes(customPath)!=bytes(stockPath),"SKIV mode change reused stale SDR render");
