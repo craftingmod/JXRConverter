@@ -35,13 +35,11 @@ Processing controls (PQ/HLG targets require process mode):
                                MPCVR measures the source peak and uses fixed 203-nit SDR white.
   --sdr-color-mapping max-rgb|luminance|per-channel|ictcp  Default: luminance
   --sdr-shadows -1..1 --sdr-midtones -1..1 --sdr-highlights -1..1  Default: 0
-  --sdr-shoulder 0..0.95        Fraction of 203 nits left unchanged (default 0.50)
+  --sdr-shoulder 0..0.99        Fraction below the shoulder (default 0.50)
   --sdr-hdr-range 204..10000    HDR peak ceiling in nits (default 2000)
-  --sdr-code-values            Interpret the SDR shoulder and auto threshold in sRGB codes
-  --sdr-auto-hdr-threshold     Set SKIV piecewise/manual shoulder from HDR area and brightness
-  --sdr-auto-tone-curve-v2     Adapt SKIV piecewise/manual highlights to the HDR distribution
-  --sdr-auto-tone-curve         Dim bright HDR midtones automatically (default on; supported in SKIV manual)
-  --no-sdr-auto-tone-curve      Use the manual midtones control
+  --sdr-code-values             Use sRGB codes for the shoulder and auto threshold (default off)
+  --sdr-auto-hdr-threshold      Set SKIV piecewise/manual shoulder from HDR area and brightness (default off)
+  --sdr-auto-tone-curve         Adapt SKIV piecewise highlights to the HDR distribution (default off)
   --sdr-auto-hdr-range          Use the F32 image peak instead of fixed nits
   --exposure -3..3              Non-RAW linear-light exposure in stops
   --max-edge PIXELS             Resize longest edge; 0 disables resizing
@@ -120,9 +118,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--sdr-hdr-range")o.sdr_hdr_range_nits=integer(value());
         else if(arg=="--sdr-code-values")o.sdr_shoulder_gamma=jxrc::SdrVideoGamma::srgb;
         else if(arg=="--sdr-auto-hdr-threshold")o.sdr_auto_hdr_threshold=true;
-        else if(arg=="--sdr-auto-tone-curve-v2")o.sdr_auto_tone_curve_v2=true;
         else if(arg=="--sdr-auto-tone-curve")o.sdr_auto_tone_curve=true;
-        else if(arg=="--no-sdr-auto-tone-curve")o.sdr_auto_tone_curve=false;
         else if(arg=="--sdr-auto-hdr-range")o.sdr_auto_hdr_range=true;
         else if(arg=="--convert-gamut")o.convert_gamut=true;
         else if(arg=="--no-convert-gamut")o.convert_gamut=false;

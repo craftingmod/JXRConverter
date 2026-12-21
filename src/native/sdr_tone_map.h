@@ -13,14 +13,12 @@ inline void tone_map_sdr_inplace(std::vector<float>& sdr,
                                  jxrc::SdrToneMapper mapper = jxrc::SdrToneMapper::logarithmic,
                                  jxrc::SdrColorMapping mapping = jxrc::SdrColorMapping::max_rgb,
                                  std::array<float,3> luma = {.2126f,.7152f,.0722f},
-                                 std::array<float,3> zones = {}, bool auto_range = false, bool auto_curve = false,
+                                 std::array<float,3> zones = {}, bool auto_range = false,
                                  int gamut = 0) {
     const size_t pixels=sdr.size()/4;
     const unsigned jobs=hdr_pixel_jobs(pixels);
-    const AutoSdrTone auto_tone=auto_curve?analyze_auto_sdr_tone(sdr,luma):AutoSdrTone{};
-    if(auto_curve)zones[1]=0.f;
     const bool has_zones=zones!=std::array<float,3>{};
-    if(auto_tone.active()||has_zones) {
+    if(has_zones) {
         std::vector<float> peaks(jobs);
         hdr_parallel_pixels(pixels,jobs,[&](size_t begin,size_t end,unsigned job) {
             float peak=0.f;
@@ -30,8 +28,7 @@ inline void tone_map_sdr_inplace(std::vector<float>& sdr,
                     if(!std::isfinite(sdr[i+c]))sdr[i+c]=0.f;
                     if(mapping!=jxrc::SdrColorMapping::ictcp)sdr[i+c]=std::max(sdr[i+c],0.f);
                 }
-                if(auto_tone.active())apply_auto_sdr_tone(sdr[i],sdr[i+1],sdr[i+2],auto_tone,luma);
-                if(has_zones)apply_tonal_zones(sdr[i],sdr[i+1],sdr[i+2],zones[0],zones[1],zones[2],luma);
+                apply_tonal_zones(sdr[i],sdr[i+1],sdr[i+2],zones[0],zones[1],zones[2],luma);
                 peak=std::max({peak,sdr[i],sdr[i+1],sdr[i+2]});
             }
             peaks[job]=peak;
@@ -107,9 +104,9 @@ inline std::vector<float> tone_map_sdr_base(const std::vector<float>& hdr,
                                             jxrc::SdrToneMapper mapper = jxrc::SdrToneMapper::logarithmic,
                                             jxrc::SdrColorMapping mapping = jxrc::SdrColorMapping::max_rgb,
                                             std::array<float,3> luma = {.2126f,.7152f,.0722f},
-                                            std::array<float,3> zones = {}, bool auto_range = false, bool auto_curve = false,
+                                            std::array<float,3> zones = {}, bool auto_range = false,
                                             int gamut = 0) {
     std::vector<float> sdr=hdr;
-    tone_map_sdr_inplace(sdr,shoulder,range_nits,mapper,mapping,luma,zones,auto_range,auto_curve,gamut);
+    tone_map_sdr_inplace(sdr,shoulder,range_nits,mapper,mapping,luma,zones,auto_range,gamut);
     return sdr;
 }

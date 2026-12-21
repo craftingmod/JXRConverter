@@ -58,10 +58,9 @@ struct Options {
     float sdr_shadows = 0, sdr_midtones = 0, sdr_highlights = 0; // SDR-only tonal adjustments, -1..1.
     float sdr_shoulder = 0.50f; // Fraction preserved below the shoulder, in linear light or output code values.
     int sdr_hdr_range_nits = 2000; // Ceiling in nits; a lower image peak maps to SDR white.
-    bool sdr_auto_tone_curve = true; // Dim bright HDR midtones automatically, preserving shadows and highlights.
+    bool sdr_auto_tone_curve = false; // SKIV piecewise highlight rolloff.
     bool sdr_auto_hdr_threshold = false;
     bool sdr_auto_hdr_range = false; // Use the prepared F32 image peak instead.
-    bool sdr_auto_tone_curve_v2 = false;
     unsigned max_edge = 0;
     unsigned threads = 0; // Per-conversion codec budget; 0 uses automatic defaults.
     bool jpeg_transcoding = false; // Eligible SDR JPEG coefficients to JXL, without exposure/resizing.
