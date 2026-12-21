@@ -760,6 +760,10 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     autoCurve=check("Auto tone curve","sdrAutoToneCurveV2",true);
     autoCurve->setToolTip("Compress isolated peaks above the main HDR brightness range. Preserve pixels below the SDR shoulder.");
     toneForm->addRow(autoCurve);
+    autoMode=combo({"Bright highlight","Preserve details"},"sdrAutoToneMode");
+    autoMode->setCurrentIndex(int(Options{}.sdr_auto_tone_mode));
+    autoMode->setToolTip("Preserve details tones down broad HDR regions based on their area and brightness. The brightest 10% of HDR pixels are excluded from the brightness estimate.");
+    toneForm->addRow("Auto tone mode",autoMode);
     mapper=combo({"SKIV · full details, dimmed image","SKIV (piecewise) · highlight details","SKIV (manual)","MPCVR","Logarithmic · preserve colors","Extended Reinhard","Reinhard · smooth highlights"},"sdrToneMapper");
     // Stable IDs retain selections saved before the visual list was reordered.
     const int mapperIds[]={3,4,5,6,0,1,2};for(int i=0;i<mapper->count();++i)mapper->setItemData(i,mapperIds[i]);
@@ -786,7 +790,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
         "Adjust tonal exposure before SDR highlight compression. Zero is neutral. Applies only to SDR outputs and new gain-map SDR bases.");
     auto* resetTone=new QPushButton("Reset SDR tone mapping");resetTone->setObjectName("resetSdrToneMapping");toneForm->addRow(resetTone);
     QObject::connect(resetTone,&QPushButton::clicked,group,[this]{
-        enabled->setChecked(true);autoRange->setChecked(true);autoCurve->setChecked(true);
+        enabled->setChecked(true);autoRange->setChecked(true);autoCurve->setChecked(true);autoMode->setCurrentIndex(int(Options{}.sdr_auto_tone_mode));
         autoThreshold->setChecked(true);codeValues->setChecked(true);
         mapper->setCurrentIndex(1);color->setCurrentIndex(int(Options{}.sdr_color_mapping));shoulder->setValue(qRound(Options{}.sdr_shoulder*100.f));range->setValue(2000);
         for(auto* input:{shadows,midtones,highlights})input->setValue(0.);
@@ -808,7 +812,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     return group;
 }
 QList<QWidget*> MainWindow::ToneControls::settings() const {
-    return {enabled,mapper,color,shoulder,range,autoRange,autoThreshold,autoCurve,codeValues,shadows,midtones,highlights};
+    return {enabled,mapper,color,shoulder,range,autoRange,autoThreshold,autoCurve,autoMode,codeValues,shadows,midtones,highlights};
 }
 void MainWindow::ToneControls::sync() {
     rangeInput->setValue(range->value());
@@ -826,6 +830,7 @@ void MainWindow::ToneControls::update() {
     const bool rangeControls=tone&&!mpcvr&&(!skiv||customSkiv);
     autoThreshold->setEnabled(tone&&customSkiv);
     autoCurve->setEnabled(tone&&mapperId==4);
+    autoMode->setEnabled(tone&&mapperId==4&&autoCurve->isChecked());
     const bool automaticThreshold=customSkiv&&autoThreshold->isChecked();
     mapper->setEnabled(tone);color->setEnabled(tonalControls);
     shadows->parentWidget()->setEnabled(tonalControls);
@@ -853,6 +858,7 @@ void MainWindow::ToneControls::apply(Options& o) const {
     o.sdr_tone_mapper=mappers[std::clamp(mapper->currentData().toInt(),0,6)];
     o.sdr_tone_map=enabled->isChecked();o.sdr_shoulder=shoulder->value()/100.f;o.sdr_hdr_range_nits=range->value();o.sdr_auto_hdr_range=autoRange->isChecked();
     const bool adaptive=o.sdr_tone_mapper==SdrToneMapper::skiv_custom||o.sdr_tone_mapper==SdrToneMapper::skiv_manual;
+    o.sdr_auto_tone_mode=SdrAutoToneMode(autoMode->currentIndex());
     o.sdr_auto_tone_curve=o.sdr_tone_mapper==SdrToneMapper::skiv_custom&&autoCurve->isChecked();
     if(codeValues->isChecked())o.sdr_shoulder_gamma=outputGamma?SdrVideoGamma(outputGamma->currentIndex()):SdrVideoGamma::srgb;
     else o.sdr_shoulder_gamma.reset();
@@ -1062,7 +1068,7 @@ QWidget* MainWindow::buildAnimationControls() {
     const auto toneSummary=[&](QVBoxLayout* section,auto& entries,const ToneControls& tone) {
         summary(section,entries,"SDR tone mapping",{{"HDR tone mapping",tone.enabled},{"Tone mapper",tone.mapper},
             {"Reserve HDR code values",tone.codeValues},{"SDR shoulder",tone.shoulder},{"Auto HDR range",tone.autoRange},{"HDR range cap",tone.range},
-            {"Color mapping",tone.color},{"Auto tone curve",tone.autoCurve},{"Auto HDR threshold",tone.autoThreshold},{"Shadows",tone.shadows},
+            {"Color mapping",tone.color},{"Auto HDR threshold",tone.autoThreshold},{"Auto tone curve",tone.autoCurve},{"Auto tone mode",tone.autoMode},{"Shadows",tone.shadows},
             {"Midtones",tone.midtones},{"Highlights",tone.highlights}});
     };
     summary(imageSettings,animationImageSummary_,"Quality and source settings",{{"Quality preset",preset_},{"JPEG / AVIF / WebP quality",quality_},{"JXL distance",distance_},{"JXL effort",jxlEffort_},

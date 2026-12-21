@@ -180,6 +180,7 @@ void validate(const Options& o) {
         throw std::invalid_argument("--downsize-gainmap cannot be used with --mode preserve; use --mode process");
     range(o.threads,0,65535,"threads");
     range(o.exposure,-3,3,"exposure");range(o.max_edge,0,65535,"max edge");
+    range(static_cast<int>(o.sdr_auto_tone_mode),0,1,"SDR auto tone mode");
     range(static_cast<int>(o.sdr_tone_mapper),0,static_cast<int>(SdrToneMapper::mpcvr),"SDR tone mapper");range(static_cast<int>(o.sdr_color_mapping),0,static_cast<int>(SdrColorMapping::ictcp),"SDR color mapping");
     range(o.sdr_shoulder,0,0.99,"SDR shoulder");range(o.sdr_hdr_range_nits,204,10000,"SDR HDR range");
     range(o.sdr_shadows,-1,1,"SDR shadows");range(o.sdr_midtones,-1,1,"SDR midtones");range(o.sdr_highlights,-1,1,"SDR highlights");
@@ -207,6 +208,7 @@ struct ConversionSession::Impl {
     SdrToneMapper mapped_mapper=SdrToneMapper::extended_reinhard;
     SdrColorMapping mapped_color_mapping=SdrColorMapping::max_rgb;
     std::array<float,3> mapped_zones{};
+    SdrAutoToneMode mapped_auto_mode=SdrAutoToneMode::bright_highlight;
     bool mapped_auto_range=false,mapped_auto_curve=false;
     std::optional<SdrVideoGamma> mapped_shoulder_gamma;
     bool mapped_threshold=false;
@@ -909,9 +911,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 const float range=o.sdr_auto_hdr_range?peak*kSdrWhiteNits:
                     std::min(peak*kSdrWhiteNits,float(o.sdr_hdr_range_nits));
                 if(cache.mapped_sdr.empty()||cache.mapped_shoulder!=o.sdr_shoulder||cache.mapped_range!=range||cache.mapped_mapper!=o.sdr_tone_mapper||cache.mapped_color_mapping!=o.sdr_color_mapping||cache.mapped_zones!=zones||cache.mapped_auto_range!=o.sdr_auto_hdr_range||cache.mapped_cap!=o.sdr_hdr_range_nits||cache.mapped_auto_curve!=o.sdr_auto_tone_curve||
-                   cache.mapped_shoulder_gamma!=o.sdr_shoulder_gamma||cache.mapped_threshold!=o.sdr_auto_hdr_threshold) {
+                   cache.mapped_shoulder_gamma!=o.sdr_shoulder_gamma||cache.mapped_threshold!=o.sdr_auto_hdr_threshold||cache.mapped_auto_mode!=o.sdr_auto_tone_mode) {
                     const int cg=gamut==UHDR_CG_BT_2100?2:gamut==UHDR_CG_DISPLAY_P3?1:0;
                     cache.mapped_shoulder_gamma=o.sdr_shoulder_gamma;
+                    cache.mapped_auto_mode=o.sdr_auto_tone_mode;
                     cache.mapped_threshold=o.sdr_auto_hdr_threshold;
                     auto mapped=cache.copy_for_tone_mapping();
                     map_sdr_pixels_inplace(mapped,cg,range,o);

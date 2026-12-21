@@ -17,7 +17,8 @@ inline void map_sdr_pixels_inplace(std::vector<float>& linear,int gamut,
     if(skiv_tone_mapper(mapper)) {
         const bool piecewise=mapper==SdrToneMapper::skiv_custom;
         tone_map_skiv_inplace(linear,gamut,piecewise,options.sdr_shoulder,cap,
-                              piecewise&&options.sdr_auto_hdr_threshold,piecewise&&options.sdr_auto_tone_curve,options.sdr_shoulder_gamma);
+                              piecewise&&options.sdr_auto_hdr_threshold,piecewise&&options.sdr_auto_tone_curve,options.sdr_shoulder_gamma,
+                              options.sdr_auto_tone_mode==jxrc::SdrAutoToneMode::preserve_details);
         return;
     }
     if(!options.sdr_auto_hdr_range&&zones!=std::array<float,3>{})range_nits=cap;

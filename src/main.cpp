@@ -48,6 +48,7 @@ Processing controls (PQ/HLG targets require process mode):
   --sdr-code-values             Use sRGB codes for the shoulder and auto threshold (default off)
   --sdr-auto-hdr-threshold      Set SKIV piecewise/manual shoulder from HDR area and brightness (default off)
   --sdr-auto-tone-curve         Adapt SKIV piecewise highlights to the HDR distribution (default off)
+  --sdr-auto-tone-mode bright-highlight|preserve-details   Default: preserve-details
   --sdr-auto-hdr-range          Use the F32 image peak instead of fixed nits
   --exposure -3..3              Non-RAW linear-light exposure in stops
   --max-edge PIXELS             Limit longest edge without upscaling or changing color (0 disables)
@@ -191,6 +192,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--sdr-code-values")o.sdr_shoulder_gamma=jxrc::SdrVideoGamma::srgb;
         else if(arg=="--sdr-auto-hdr-threshold")o.sdr_auto_hdr_threshold=true;
         else if(arg=="--sdr-auto-tone-curve")o.sdr_auto_tone_curve=true;
+        else if(arg=="--sdr-auto-tone-mode")o.sdr_auto_tone_mode=choice<jxrc::SdrAutoToneMode>(value(),{{"bright-highlight",jxrc::SdrAutoToneMode::bright_highlight},{"preserve-details",jxrc::SdrAutoToneMode::preserve_details}});
         else if(arg=="--sdr-auto-hdr-range")o.sdr_auto_hdr_range=true;
         else if(arg=="--convert-gamut")o.convert_gamut=true;
         else if(arg=="--no-convert-gamut")o.convert_gamut=false;

@@ -335,6 +335,10 @@ private slots:
     void autoToneControlsAndReset() {
         appSettings().clear();MainWindow window;
         auto* automatic=window.findChild<QCheckBox*>("sdrAutoToneCurveV2");QVERIFY(automatic);QVERIFY(automatic->isChecked());
+        auto* autoMode=window.findChild<QComboBox*>("sdrAutoToneMode");QVERIFY(autoMode);
+        QCOMPARE(autoMode->currentIndex(),1);QVERIFY(autoMode->isEnabled());
+        autoMode->setCurrentIndex(0);QVERIFY(window.options().sdr_auto_tone_mode==jxrc::SdrAutoToneMode::bright_highlight);
+        automatic->setChecked(false);QVERIFY(!autoMode->isEnabled());automatic->setChecked(true);
         auto* mapper=window.findChild<QComboBox*>("sdrToneMapper");QVERIFY(mapper);mapper->setCurrentIndex(mapper->findData(2));
         QVERIFY(mapper->isEnabled());
         QVERIFY(window.findChild<QSlider*>("sdrShoulder")->isEnabled());

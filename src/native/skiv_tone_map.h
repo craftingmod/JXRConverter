@@ -275,6 +275,7 @@ inline double content_peak(const std::vector<float>& pixels,const Matrix& space,
 // Roll off rarer peaks smoothly in PQ space before normalizing the SKIV curve.
 struct HdrDistribution {
     double shoulder=.95;
+    double detail_pressure=0.;
     double peak=0.;
     double start=1.,width=1.;
 
@@ -320,17 +321,24 @@ inline HdrDistribution analyze_hdr(const std::vector<float>& pixels,const Matrix
     if(!h.hdr)return result;
     // Average log brightness across the HDR area. Limit each contribution
     // to three stops so a tiny sun cannot set the shoulder for the whole sky.
-    double stops=0.;
+    double stops=0.,body_stops=0.;
+    const auto body_count=h.hdr-h.hdr/10;
     uint64_t cumulative=0;
     size_t p90=203;
     for(size_t i=203;i<h.bins.size();++i) {
         if(!h.bins[i])continue;
-        stops+=double(h.bins[i])*std::min(3.,std::log2(double(i)/203.));
-        if(cumulative<h.hdr-h.hdr/10)p90=i;
+        const double ev=std::min(3.,std::log2(double(i)/203.));
+        stops+=double(h.bins[i])*ev;
+        // Count only the lower 90% of HDR pixels, including a partial cutoff bin.
+        if(cumulative<body_count) {
+            p90=i;
+            body_stops+=double(std::min(h.bins[i],body_count-cumulative))*ev;
+        }
         cumulative+=h.bins[i];
     }
     const double coverage=double(h.hdr)/double(h.visible);
     const double brightness=stops/double(h.hdr);
+    result.detail_pressure=std::sqrt(coverage)*body_stops/double(body_count);
     result.shoulder=std::clamp(.95-std::sqrt(coverage)*(.20+.25*brightness),.20,.95);
     result.peak=h.peak/80.;
     const double white=pq(203./80.);
@@ -346,7 +354,7 @@ inline HdrDistribution analyze_hdr(const std::vector<float>& pixels,const Matrix
 // Custom anchors that curve at the manual shoulder and 203-nit SDR white.
 inline void tone_map_skiv_inplace(std::vector<float>& output,int gamut,bool custom,float shoulder,float cap_nits,
                                   bool auto_threshold=false,bool auto_curve=false,
-        std::optional<jxrc::SdrVideoGamma> shoulder_gamma={}) {
+        std::optional<jxrc::SdrVideoGamma> shoulder_gamma={},bool preserve_details=false) {
     using namespace skiv;
     const Matrix& space=gamut==2?rgb2020_xyz:gamut==1?rgbp3_xyz:rgb709_xyz;
     const Matrix from_xyz=inverse(space);
@@ -363,6 +371,7 @@ inline void tone_map_skiv_inplace(std::vector<float>& output,int gamut,bool cust
     const double input_knee=pq(linear_knee),output_white=pq(203./80.);
     const double custom_peak=std::max(auto_curve?distribution.rolloff(peak_pq):peak_pq,output_white);
     const double curve_knee=intensity(input_knee,custom_peak,white),curve_peak=intensity(custom_peak,custom_peak,white);
+    const double pressure=auto_curve&&preserve_details?distribution.detail_pressure:0.;
     const double custom_scale=(output_white-input_knee)/std::max(curve_peak-curve_knee,1e-12);
     const double inv_white=1./white;
     const double stock_k=white/(peak_pq*peak_pq);
@@ -391,6 +400,11 @@ inline void tone_map_skiv_inplace(std::vector<float>& output,int gamut,bool cust
             const double clipped=std::min(auto_curve?distribution.rolloff(input):input,custom_peak);
             const double curve_val=pow118(clipped)*(1.+custom_k*clipped)/(1.+clipped*inv_white);
             mapped=std::clamp(input_knee+(curve_val-curve_knee)*custom_scale,input_knee,output_white);
+            if(pressure>0.) {
+                // A monotone bend fixes both endpoints and increases separation near white.
+                const double t=(mapped-input_knee)/(output_white-input_knee);
+                mapped=input_knee+(mapped-input_knee)/(1.+pressure*(1.-t));
+            }
             reference=input;
         } else {
             reference=pow118(input);

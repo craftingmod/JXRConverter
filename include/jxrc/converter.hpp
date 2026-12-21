@@ -20,6 +20,7 @@ enum class GainMapReconstruction { off, automatic, full_image };
 enum class Target { jpeg, jpeg_gainmap, jxl, jxl_linear, avif, avif_pq, avif_gainmap, jxl_pq, jxl_scrgb, png, png_hdr, png_hlg, jxl_hlg, avif_hlg, webp, jxl_gainmap };
 enum class SdrVideoGamma : uint8_t { automatic, rec709, gamma22, gamma24, srgb };
 enum class SdrColorMapping { max_rgb, luminance, per_channel, ictcp };
+enum class SdrAutoToneMode { bright_highlight, preserve_details };
 enum class SdrToneMapper { reinhard, extended_reinhard, logarithmic, skiv, skiv_custom, skiv_manual, mpcvr };
 enum class Preset { lossless, high, medium, low, custom };
 enum class AvifChroma : uint8_t { automatic, yuv444, yuv420, yuv422 };
@@ -78,6 +79,7 @@ struct Options {
     float sdr_shoulder = 0.50f; // Fraction preserved below the shoulder, in linear light or output code values.
     int sdr_hdr_range_nits = 2000; // Ceiling in nits; a lower image peak maps to SDR white.
     bool sdr_auto_tone_curve = false; // SKIV piecewise highlight rolloff.
+    SdrAutoToneMode sdr_auto_tone_mode = SdrAutoToneMode::preserve_details;
     bool sdr_auto_hdr_threshold = false;
     // Independent of mode and transfer. Preserve requires a representable source gamut.
     ExportColorSpace export_color_space = ExportColorSpace::automatic;

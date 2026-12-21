@@ -2269,7 +2269,13 @@ static void skiv_tone_mapping(const fs::path& dir) {
     adaptive.sdr_auto_hdr_threshold=true;
     const auto thresholdPath=dir/"skiv-threshold.png";session.convert(thresholdPath,adaptive);
     adaptive.sdr_auto_tone_curve=true;
+    check(adaptive.sdr_auto_tone_mode==jxrc::SdrAutoToneMode::preserve_details,"Auto tone default");
+    adaptive.sdr_auto_tone_mode=jxrc::SdrAutoToneMode::bright_highlight;
     const auto curvePath=dir/"skiv-v2.png";session.convert(curvePath,adaptive);
+    adaptive.sdr_auto_tone_mode=jxrc::SdrAutoToneMode::preserve_details;
+    const auto detailPath=dir/"skiv-details.png";session.convert(detailPath,adaptive);
+    check(bytes(detailPath)!=bytes(curvePath),"Auto tone mode reused stale render");
+    adaptive.sdr_auto_tone_mode=jxrc::SdrAutoToneMode::bright_highlight;
     check(std::abs(jxrc::linear_shoulder(128./255.,jxrc::SdrVideoGamma::srgb)*203.-43.8197)<.01,"sRGB code 128 shoulder");
     adaptive.sdr_shoulder_gamma=jxrc::SdrVideoGamma::srgb;
     const auto encodedPath=dir/"skiv-v2-codes.png";session.convert(encodedPath,adaptive);
