@@ -211,7 +211,7 @@ struct ConversionSession::Impl {
     SdrAutoToneMode mapped_auto_mode=SdrAutoToneMode::bright_highlight;
     bool mapped_auto_range=false,mapped_auto_curve=false;
     std::optional<SdrVideoGamma> mapped_shoulder_gamma;
-    bool mapped_threshold=false, mapped_progressive=true;
+    bool mapped_threshold=false, mapped_progressive=true, mapped_abl=false;
     int mapped_cap=0;
     RenderAnalysis analysis;
     unsigned w=0,h=0;
@@ -912,11 +912,13 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                     std::min(peak*kSdrWhiteNits,float(o.sdr_hdr_range_nits));
                 if(cache.mapped_sdr.empty()||cache.mapped_shoulder!=o.sdr_shoulder||cache.mapped_range!=range||cache.mapped_mapper!=o.sdr_tone_mapper||cache.mapped_color_mapping!=o.sdr_color_mapping||cache.mapped_zones!=zones||cache.mapped_auto_range!=o.sdr_auto_hdr_range||cache.mapped_cap!=o.sdr_hdr_range_nits||cache.mapped_auto_curve!=o.sdr_auto_tone_curve||
                    cache.mapped_shoulder_gamma!=o.sdr_shoulder_gamma||cache.mapped_threshold!=o.sdr_auto_hdr_threshold||
+                   cache.mapped_abl!=o.sdr_threshold_abl||
                    cache.mapped_progressive!=o.sdr_progressive_threshold||cache.mapped_auto_mode!=o.sdr_auto_tone_mode) {
                     const int cg=gamut==UHDR_CG_BT_2100?2:gamut==UHDR_CG_DISPLAY_P3?1:0;
                     cache.mapped_shoulder_gamma=o.sdr_shoulder_gamma;
                     cache.mapped_auto_mode=o.sdr_auto_tone_mode;
                     cache.mapped_threshold=o.sdr_auto_hdr_threshold;
+                    cache.mapped_abl=o.sdr_threshold_abl;
                     cache.mapped_progressive=o.sdr_progressive_threshold;
                     auto mapped=cache.copy_for_tone_mapping();
                     map_sdr_pixels_inplace(mapped,cg,range,o);

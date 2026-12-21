@@ -766,6 +766,9 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     progressiveThreshold=check("Progressive threshold","sdrProgressiveThreshold",true);
     progressiveThreshold->setToolTip("Keep bright scenes lighter by limiting how far the automatic shoulder drops. Turn off to use the original threshold.");
     toneForm->addRow(progressiveThreshold);
+    thresholdAbl=check("Threshold ABL","sdrThresholdAbl",false);
+    thresholdAbl->setToolTip("Lower the automatic shoulder in bright scenes to leave more room for highlights. Ignore isolated bright spots.");
+    toneForm->addRow(thresholdAbl);
     autoCurve=check("Auto tone curve","sdrAutoToneCurveV2",true);
     autoCurve->setToolTip("Compress isolated peaks above the main HDR brightness range. Preserve pixels below the SDR shoulder.");
     toneForm->addRow(autoCurve);
@@ -790,7 +793,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     rangeInput->setToolTip("Maximum HDR range mapped into SDR. If the image peak is lower, that peak maps to SDR white. Brighter pixels above the cap clip.");
     const auto updateControls=[this]{update();};
     QObject::connect(mapper,&QComboBox::currentIndexChanged,group,updateControls);
-    for(auto* toggle:{enabled,autoRange,autoThreshold,progressiveThreshold,autoCurve,codeValues})QObject::connect(toggle,&QCheckBox::toggled,group,updateControls);
+    for(auto* toggle:{enabled,autoRange,autoThreshold,progressiveThreshold,thresholdAbl,autoCurve,codeValues})QObject::connect(toggle,&QCheckBox::toggled,group,updateControls);
     QObject::connect(shoulder,&QSlider::valueChanged,group,updateControls);
     shadows=real(-1,1,0,.05,"sdrShadows");midtones=real(-1,1,0,.05,"sdrMidtones");highlights=real(-1,1,0,.05,"sdrHighlights");
     toneForm->addRow("Shadows",sliderInput(shadows,"sdrShadowsSlider"));toneForm->addRow("Midtones",sliderInput(midtones,"sdrMidtonesSlider"));toneForm->addRow("Highlights",sliderInput(highlights,"sdrHighlightsSlider"));
@@ -800,7 +803,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     auto* resetTone=new QPushButton("Reset SDR tone mapping");resetTone->setObjectName("resetSdrToneMapping");toneForm->addRow(resetTone);
     QObject::connect(resetTone,&QPushButton::clicked,group,[this]{
         enabled->setChecked(true);autoRange->setChecked(true);autoCurve->setChecked(true);autoMode->setCurrentIndex(int(Options{}.sdr_auto_tone_mode));
-        autoThreshold->setChecked(true);progressiveThreshold->setChecked(true);codeValues->setChecked(true);
+        autoThreshold->setChecked(true);progressiveThreshold->setChecked(true);thresholdAbl->setChecked(false);codeValues->setChecked(true);
         mapper->setCurrentIndex(1);color->setCurrentIndex(int(Options{}.sdr_color_mapping));shoulder->setValue(qRound(Options{}.sdr_shoulder*100.f));range->setValue(2000);
         for(auto* input:{shadows,midtones,highlights})input->setValue(0.);
         update();
@@ -821,7 +824,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     return group;
 }
 QList<QWidget*> MainWindow::ToneControls::settings() const {
-    return {enabled,mapper,color,shoulder,range,autoRange,autoThreshold,progressiveThreshold,autoCurve,autoMode,codeValues,shadows,midtones,highlights};
+    return {enabled,mapper,color,shoulder,range,autoRange,autoThreshold,progressiveThreshold,thresholdAbl,autoCurve,autoMode,codeValues,shadows,midtones,highlights};
 }
 void MainWindow::ToneControls::sync() {
     rangeInput->setValue(range->value());
@@ -838,6 +841,7 @@ void MainWindow::ToneControls::update() {
     const bool tonalControls=tone&&!mpcvr&&(!skiv||manualSkiv);
     const bool rangeControls=tone&&!mpcvr&&(!skiv||customSkiv);
     autoThreshold->setEnabled(tone&&customSkiv);
+    thresholdAbl->setEnabled(tone&&customSkiv&&autoThreshold->isChecked());
     progressiveThreshold->setEnabled(tone&&customSkiv&&autoThreshold->isChecked());
     autoCurve->setEnabled(tone&&mapperId==4);
     autoMode->setEnabled(tone&&mapperId==4&&autoCurve->isChecked());
@@ -873,6 +877,7 @@ void MainWindow::ToneControls::apply(Options& o) const {
     if(codeValues->isChecked())o.sdr_shoulder_gamma=outputGamma?SdrVideoGamma(outputGamma->currentIndex()):SdrVideoGamma::srgb;
     else o.sdr_shoulder_gamma.reset();
     o.sdr_auto_hdr_threshold=adaptive&&autoThreshold->isChecked();
+    o.sdr_threshold_abl=thresholdAbl->isChecked();
     o.sdr_progressive_threshold=progressiveThreshold->isChecked();
 }
 QWidget* MainWindow::buildVideoControls() {
@@ -1079,7 +1084,7 @@ QWidget* MainWindow::buildAnimationControls() {
     const auto toneSummary=[&](QVBoxLayout* section,auto& entries,const ToneControls& tone) {
         summary(section,entries,"SDR tone mapping",{{"HDR tone mapping",tone.enabled},{"Tone mapper",tone.mapper},
             {"Reserve HDR code values",tone.codeValues},{"SDR shoulder",tone.shoulder},{"Auto HDR range",tone.autoRange},{"HDR range cap",tone.range},
-            {"Color mapping",tone.color},{"Auto HDR threshold",tone.autoThreshold},{"Progressive threshold",tone.progressiveThreshold},{"Auto tone curve",tone.autoCurve},{"Auto tone mode",tone.autoMode},{"Shadows",tone.shadows},
+            {"Color mapping",tone.color},{"Auto HDR threshold",tone.autoThreshold},{"Progressive threshold",tone.progressiveThreshold},{"Threshold ABL",tone.thresholdAbl},{"Auto tone curve",tone.autoCurve},{"Auto tone mode",tone.autoMode},{"Shadows",tone.shadows},
             {"Midtones",tone.midtones},{"Highlights",tone.highlights}});
     };
     summary(imageSettings,animationImageSummary_,"Quality and source settings",{{"Quality preset",preset_},{"JPEG / AVIF / WebP quality",quality_},{"JXL distance",distance_},{"JXL effort",jxlEffort_},

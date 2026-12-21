@@ -275,6 +275,14 @@ inline double content_peak(const std::vector<float>& pixels,const Matrix& space,
 // Roll off rarer peaks smoothly in PQ space before normalizing the SKIV curve.
 struct HdrDistribution {
     double shoulder=.95;
+    double abl_weight=0.;
+    double automatic_knee(std::optional<jxrc::SdrVideoGamma> gamma) const {
+        const double knee=jxrc::linear_shoulder(shoulder,gamma);
+        // Approach MPCVR's 23.5-nit knee in bright scenes. Never raise a lower knee.
+        const double target=23.5/203.;
+        if(abl_weight<=0. || knee<=target)return knee;
+        return knee*std::pow(target/knee,abl_weight);
+    }
     double detail_pressure=0.;
     double peak=0.;
     double start=1.,width=1.;
@@ -287,7 +295,7 @@ struct HdrDistribution {
 };
 
 inline HdrDistribution analyze_hdr(const std::vector<float>& pixels,const Matrix& space,
-                                   double cap_nits,bool max_rgb,bool progressive=true) {
+                                   double cap_nits,bool max_rgb,bool progressive=true,bool abl=false) {
     struct Histogram {
         std::array<uint64_t,10001> bins{};
         uint64_t visible=0,hdr=0;
@@ -303,7 +311,10 @@ inline HdrDistribution analyze_hdr(const std::vector<float>& pixels,const Matrix
             ++h.visible;
             const double light=max_rgb?203.*std::max({pixels[i],pixels[i+1],pixels[i+2]}):
                 80.*input_xyz(pixels,i,space)[1];
-            if(!std::isfinite(light)||light<=203.0001)continue;
+            if(!std::isfinite(light)||light<=203.0001) {
+                if(abl)++h.bins[size_t(std::clamp(std::isfinite(light)?light:0.,0.,202.))];
+                continue;
+            }
             const double nits=std::min(light,cap_nits);
             ++h.hdr;
             ++h.bins[size_t(std::round(nits))];
@@ -315,10 +326,23 @@ inline HdrDistribution analyze_hdr(const std::vector<float>& pixels,const Matrix
         h.visible+=partial[j].visible;
         h.hdr+=partial[j].hdr;
         h.peak=std::max(h.peak,partial[j].peak);
-        for(size_t i=203;i<h.bins.size();++i)h.bins[i]+=partial[j].bins[i];
+        for(size_t i=abl?0:203;i<h.bins.size();++i)h.bins[i]+=partial[j].bins[i];
     }
     HdrDistribution result;
     if(!h.hdr)return result;
+    if(abl) {
+        // Average the 25th–85th percentile band, counting all HDR at SDR white.
+        // Partial bins avoid jumps when a large flat area crosses a percentile.
+        const double lo=.25*h.visible,hi=.85*h.visible;
+        double count=0.,sum=0.;
+        for(size_t i=0;i<=203 && count<hi;++i) {
+            const double next=count+(i==203?h.hdr:h.bins[i]);
+            sum+=i*std::max(0.,std::min(hi,next)-std::max(lo,count));
+            count=next;
+        }
+        const double t=std::clamp((sum/(hi-lo)-30.)/100.,0.,1.);
+        result.abl_weight=t*t*(3.-2.*t);
+    }
     // Average log brightness across the HDR area. Limit each contribution
     // to three stops so a tiny sun cannot set the shoulder for the whole sky.
     double stops=0.,body_stops=0.;
@@ -357,7 +381,7 @@ inline HdrDistribution analyze_hdr(const std::vector<float>& pixels,const Matrix
 // Custom anchors that curve at the manual shoulder and 203-nit SDR white.
 inline void tone_map_skiv_inplace(std::vector<float>& output,int gamut,bool custom,float shoulder,float cap_nits,
                                   bool auto_threshold=false,bool auto_curve=false,
-        std::optional<jxrc::SdrVideoGamma> shoulder_gamma={},bool preserve_details=false,bool progressive=true) {
+        std::optional<jxrc::SdrVideoGamma> shoulder_gamma={},bool preserve_details=false,bool progressive=true,bool abl=false) {
     using namespace skiv;
     const Matrix& space=gamut==2?rgb2020_xyz:gamut==1?rgbp3_xyz:rgb709_xyz;
     const Matrix from_xyz=inverse(space);
@@ -365,11 +389,12 @@ inline void tone_map_skiv_inplace(std::vector<float>& output,int gamut,bool cust
     const Matrix lms_to_rgb709=multiply(xyz709,lms_xyz);
     const Matrix rgb709_to_gamut=gamut?multiply(from_xyz,rgb709_xyz):Matrix{};
     const double cap=custom?std::clamp(double(cap_nits),204.,10000.):10000.;
-    const auto distribution=auto_threshold||auto_curve?analyze_hdr(output,space,cap,false,progressive):HdrDistribution{};
+    const auto distribution=auto_threshold||auto_curve?analyze_hdr(output,space,cap,false,progressive,abl&&auto_threshold):HdrDistribution{};
     if((auto_threshold||auto_curve)&&!distribution.peak)return;
     const double peak=auto_curve?distribution.peak:std::min(content_peak(output,space),cap/80.);
     const double white=pq(1.5),peak_pq=std::max(white,pq(peak));
-    const double knee=jxrc::linear_shoulder(auto_threshold?distribution.shoulder:std::clamp(double(shoulder),0.,.99),shoulder_gamma);
+    const double knee=auto_threshold?distribution.automatic_knee(shoulder_gamma):
+        jxrc::linear_shoulder(std::clamp(double(shoulder),0.,.99),shoulder_gamma);
     const double linear_knee=knee*203./80.;
     const double input_knee=pq(linear_knee),output_white=pq(203./80.);
     const double custom_peak=std::max(auto_curve?distribution.rolloff(peak_pq):peak_pq,output_white);
@@ -437,12 +462,12 @@ inline std::vector<float> tone_map_skiv_base(const std::vector<float>& hdr,int g
 inline void tone_map_skiv_manual_inplace(std::vector<float>& adjusted,int gamut,
         float shoulder,float cap_nits,jxrc::SdrColorMapping mapping,
         std::array<float,3> luma,std::array<float,3> zones,bool auto_threshold=false,
-        std::optional<jxrc::SdrVideoGamma> shoulder_gamma={},bool progressive=true) {
+        std::optional<jxrc::SdrVideoGamma> shoulder_gamma={},bool progressive=true,bool abl=false) {
     using namespace skiv;
     const Matrix& space=gamut==2?rgb2020_xyz:gamut==1?rgbp3_xyz:rgb709_xyz;
     const double cap=std::clamp(double(cap_nits),204.,10000.);
     const bool peak_rgb=mapping==jxrc::SdrColorMapping::max_rgb||mapping==jxrc::SdrColorMapping::per_channel;
-    const auto distribution=auto_threshold?analyze_hdr(adjusted,space,cap,peak_rgb,progressive):HdrDistribution{};
+    const auto distribution=auto_threshold?analyze_hdr(adjusted,space,cap,peak_rgb,progressive,abl):HdrDistribution{};
     const size_t pixels=adjusted.size()/4;
     const bool has_zones=zones!=std::array<float,3>{};
     hdr_parallel_pixels(pixels,hdr_pixel_jobs(pixels),[&](size_t begin,size_t end,unsigned) {
@@ -461,7 +486,8 @@ inline void tone_map_skiv_manual_inplace(std::vector<float>& adjusted,int gamut,
     const double peak=std::min(content_peak(adjusted,space,peak_rgb),cap/80.);
     const double white=pq(1.5),output_white=pq(203./80.);
     const double peak_pq=std::max(output_white,pq(peak));
-    const double knee=jxrc::linear_shoulder(auto_threshold?distribution.shoulder:std::clamp(double(shoulder),0.,.99),shoulder_gamma);
+    const double knee=auto_threshold?distribution.automatic_knee(shoulder_gamma):
+        jxrc::linear_shoulder(std::clamp(double(shoulder),0.,.99),shoulder_gamma);
     const double input_knee=pq(knee*203./80.);
     const double curve_knee=intensity(input_knee,peak_pq,white),curve_peak=intensity(peak_pq,peak_pq,white);
     const double curve_scale=(output_white-input_knee)/std::max(curve_peak-curve_knee,1e-12);

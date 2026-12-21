@@ -2213,6 +2213,17 @@ static void skiv_tone_mapping(const fs::path& dir) {
     auto fullSky=sky;
     for(size_t i=0;i<500*4;i+=4)fullSky[i]=fullSky[i+1]=fullSky[i+2]=2.f;
     const auto full=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false);
+    const auto brightAbl=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false,true,true);
+    check(std::abs(brightAbl.automatic_knee(jxrc::SdrVideoGamma::srgb)*203.-23.5)<.001,
+          "Bright scenes should reach the ABL knee");
+    auto dim=fullSky;
+    for(size_t i=4;i<dim.size();i+=4)dim[i]=dim[i+1]=dim[i+2]=.05f;
+    const auto dimAbl=skiv::analyze_hdr(dim,skiv::rgb709_xyz,10000,false,true,true);
+    check(dimAbl.automatic_knee({})==dimAbl.shoulder,"A lone highlight triggered ABL");
+    for(size_t i=4;i<dim.size();i+=4)dim[i]=dim[i+1]=dim[i+2]=.4f;
+    const auto mediumAbl=skiv::analyze_hdr(dim,skiv::rgb709_xyz,10000,false,true,true);
+    check(mediumAbl.automatic_knee({})<mediumAbl.shoulder&&mediumAbl.automatic_knee({})>23.5/203.,
+          "ABL should ease into the lower shoulder");
     const auto original=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false,false);
     check(std::abs(original.shoulder-.50)<1e-6,"Original threshold for full-frame 406-nit sky");
     check(full.shoulder>.70,"Broad 406-nit sky pushed the automatic knee into SDR midtones");

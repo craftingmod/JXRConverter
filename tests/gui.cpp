@@ -385,6 +385,8 @@ private slots:
         auto* threshold=window.findChild<QCheckBox*>("sdrAutoHdrThreshold");
         auto* codes=window.findChild<QCheckBox*>("sdrCodeValues");
         auto* progressive=window.findChild<QCheckBox*>("sdrProgressiveThreshold");
+        auto* abl=window.findChild<QCheckBox*>("sdrThresholdAbl");
+        QVERIFY(abl&&!abl->isEnabled()&&!abl->isChecked());
         QVERIFY(automatic&&threshold&&codes&&progressive);
         QVERIFY(progressive->isChecked()&&!progressive->isEnabled());
         QVERIFY(!automatic->isEnabled());
@@ -396,6 +398,9 @@ private slots:
         threshold->setChecked(false);
         QVERIFY(!progressive->isEnabled());
         threshold->setChecked(true);automatic->setChecked(true);
+        QVERIFY(abl->isEnabled());
+        abl->setChecked(true);
+        QVERIFY(window.options().sdr_threshold_abl);
         QVERIFY(progressive->isEnabled());
         progressive->setChecked(false);
         QVERIFY(!window.options().sdr_progressive_threshold);
