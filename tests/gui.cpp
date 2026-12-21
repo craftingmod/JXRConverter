@@ -3088,6 +3088,30 @@ private slots:
             window.addPaths({a});QTRY_COMPARE(window.catalog()->rowCount(),1);QSignalSpy done(window.queue(),&ConversionQueue::batchFinished);window.findChild<QPushButton*>("convertVisible")->click();QTRY_COMPARE(done.count(),1);QVERIFY(savedJob(window,2));QVERIFY(!savedJob(window,1));
         }
     }
+    void clearLibraryInBulk() {
+        appSettings().clear();
+        MainWindow window;
+        auto* catalog=window.catalog();
+        const auto output=makeImage(root("bulk-output"),"result.jpg",32,24,100);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        constexpr int count=32;
+        for(int i=0;i<count;++i) {
+            QFile file(directory.filePath(QString::number(i)+".jpg"));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+        for(bool keepOutput:{false,true}) {
+            window.addPaths({directory.path()});
+            QTRY_VERIFY_WITH_TIMEOUT(!catalog->scanning()&&catalog->libraryCount()==count,30000);
+            if(keepOutput)catalog->addOutputArtifacts({output});
+            QSignalSpy removed(catalog,&QAbstractItemModel::rowsRemoved);
+            window.findChild<QPushButton*>("clearLibrary")->click();
+            QCOMPARE(catalog->libraryCount(),0);
+            QCOMPARE(catalog->rowCount(),int(keepOutput));
+            QCOMPARE(removed.count(),int(keepOutput));
+            if(keepOutput)QVERIFY(catalog->isOutputArtifact(output));
+        }
+    }
     void selectAllRememberAndTabClear() {
         appSettings().clear();MainWindow window;window.show();
         const auto a=makeImage(root("bulk-remember"),"a.jpg",32,24,100),b=makeImage(root("bulk-remember"),"b.jpg",32,24,100),c=makeImage(root("bulk-remember"),"c.jpg",32,24,100);

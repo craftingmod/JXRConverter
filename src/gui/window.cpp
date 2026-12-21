@@ -608,14 +608,20 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(proxy_,&QAbstractItemModel::rowsInserted,this,[this]{syncSelection();updateCounts();});connect(proxy_,&QAbstractItemModel::rowsRemoved,this,&MainWindow::updateCounts);
     connect(catalog_,&QAbstractItemModel::rowsInserted,this,&MainWindow::updateVideoTab);
     connect(catalog_,&QAbstractItemModel::rowsAboutToBeRemoved,this,[this](const QModelIndex&,int first,int last){
+        QSet<QString> removed;
         for(int row=first;row<=last;++row) {
             const auto entry=catalog_->entryKey(row);
+            removed.insert(entry);
             list_->setCardDelay(entry,0);
             for(auto& selected:collectionSelections_) {
                 selected.files.remove(entry);selected.highlighted.remove(entry);
-                selected.copies.remove(entry);selected.order.removeAll(entry);
+                selected.copies.remove(entry);
             }
             if(!catalog_->isDuplicate(row))rememberedImages_.remove(entry);
+        }
+        for(auto& selected:collectionSelections_) {
+            auto& order=selected.order;
+            order.erase(std::remove_if(order.begin(),order.end(),[&](const QString& entry){return removed.contains(entry);}),order.end());
         }
     });
     connect(catalog_,&QAbstractItemModel::rowsRemoved,this,[this]{if(!catalog_->rowCount())aspectSamplePending_=false;updateVideoTab();updateFilter();});
@@ -1962,11 +1968,17 @@ void MainWindow::clearCurrentTab() {
     if(tab==2)return;
     if(tab==1){collectionSelection().files.clear();pruneCollectionCopies();updateFilter();showMetadata();return;}
     if(tab==5){rememberedImages_.clear();imageSelection().clear();pruneCollectionCopies();updateFilter();return;}
+    // The unfiltered All tab can reset the library without visiting every proxy index.
+    if(tab==0&&(catalog_->scanning()||proxy_->rowCount()==catalog_->libraryCount())) {
+        imageSelection().clear();
+        if(catalog_->artifactCount())pruneCollectionCopies();
+        catalog_->clearLibrary();
+        return;
+    }
     QStringList paths;for(int row=0;row<proxy_->rowCount();++row)paths.append(proxy_->index(row,0).data(Catalog::PathRole).toString());
     for(const auto& path:paths)imageSelection().remove(path);
     pruneCollectionCopies();
-    if(tab==0&&catalog_->scanning()){imageSelection().clear();pruneCollectionCopies();catalog_->clearLibrary();}
-    else catalog_->removeFromCollection(paths,tab==3);
+    catalog_->removeFromCollection(paths,tab==3);
     updateFilter();
 }
 OutputLayout MainWindow::outputLayout(qint64 batch,bool quick) const {

@@ -682,10 +682,22 @@ void Catalog::removePaths(const QStringList& paths) {
     for(const auto& duplicate:duplicates_)if(removal.contains(duplicate.path))removedDuplicates.insert(duplicate.key);
     removeDuplicates(removedDuplicates);
     if(removal.contains(metadataPath_))cancelMetadata();
-    for(int i=records_.size()-1;i>=0;--i)if(removal.contains(records_[i].path)) {
-        const auto path=records_[i].path;
-        visibleThumbnails_.removeAll(path);cancelThumbnail(path);
-        beginRemoveRows({},i,i);videoPaths_.remove(path);artifacts_.remove(path);artifactOnly_.remove(path);records_.removeAt(i);rowIndexValid_=false;known_.remove(key(path));cache_.remove(path);endRemoveRows();
+    // Each removal triggers proxy filtering and view layout. Notify once per run.
+    for(int last=records_.size()-1;last>=0;) {
+        if(!removal.contains(records_[last].path)){--last;continue;}
+        int first=last;
+        while(first>0&&removal.contains(records_[first-1].path))--first;
+        beginRemoveRows({},first,last);
+        for(int i=first;i<=last;++i) {
+            const auto& path=records_[i].path;
+            visibleThumbnails_.removeAll(path);cancelThumbnail(path);
+            videoPaths_.remove(path);artifacts_.remove(path);artifactOnly_.remove(path);
+            known_.remove(key(path));cache_.remove(path);
+        }
+        records_.remove(first,last-first+1);
+        rowIndexValid_=false;
+        endRemoveRows();
+        last=first-1;
     }
     pumpMetadata();
 }
