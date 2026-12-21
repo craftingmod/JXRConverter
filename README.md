@@ -29,6 +29,9 @@
 A C++17 image conversion library and CLI extracted from LocalViewer.<br>
 It handles HDR images conversion (static, gif, video) with custom built tone mapper and color management.  <br>
 https://github.com/zmz125000/LocalViewer<br>  
+
+Prebuilt CLI and Node.js binding packages for servers can be found in craftingmod/JXRConverter <br>
+(Thanks to craftingmod for great improvements on the converter)<br>
   https://github.com/craftingmod/JXRConverter
 </p>
 
@@ -40,6 +43,10 @@ then outputs to JPG/AVIF Gain Map Ultra HDR and more.
 Supported HDR formats: JPG, PNG, JXR, JXL, HEIF, AVIF, OpenEXR, Radiance HDR, PFM, TIFF and RAW.  
 
 special thanks to  [MPCVR](https://github.com/Aleksoid1978/VideoRenderer/) and [SKIV](https://github.com/SpecialKO/SKIV) for the best HDR to SDR tone mappers.
+
+<a href="https://github.com/zmz125000/JXRConverter/releases">
+<img alt="Get it on GitHub" src="https://github.com/zmz125000/LocalViewer-art/blob/master/get-it-on-github.svg" width="200px"/>
+</a>
 
 #### The app uses piecewise tone mapping (customized skiv) for HDR to SDR conversion, the results are much better than tools like Xbox Game Bar built-in PNG.  
 
@@ -69,10 +76,6 @@ special thanks to  [MPCVR](https://github.com/Aleksoid1978/VideoRenderer/) and [
 
 See [port status](docs/port-status.md) for the supported scope and remaining work.
 See the [conversion matrix](docs/conversion-matrix.md) for input classes, output formats and processing paths.
-
-<a href="https://github.com/zmz125000/JXRConverter/releases">
-<img alt="Get it on GitHub" src="https://github.com/zmz125000/LocalViewer-art/blob/master/get-it-on-github.svg" width="200px"/>
-</a>
 
 <img width="2587" height="1726" alt="Screenshot 2026-11-18 200403_result" src="https://github.com/user-attachments/assets/1387bd0d-26b7-4b2d-b5b9-9dfd3db69a77" />
 <img width="1920" height="1080" alt="JXRConverter JXR JPG HDR sample" src="https://github.com/zmz125000/LocalViewer-art/blob/master/Screenshots/PRAGMATA%204_21_2026%2010_24_50%20PM_low_gainmap.jpg?raw=true" />
