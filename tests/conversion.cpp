@@ -1939,6 +1939,24 @@ static void skiv_tone_mapping(const fs::path& dir) {
     auto hidden=input;hidden.insert(hidden.end(),{1000000,1000000,1000000,0});
     const auto invisible=tone_map_skiv_base(hidden,0,false,.67f,2000.f);
     check(std::equal(stock.begin(),stock.end(),invisible.begin())&&invisible.back()==0,"Invisible RGB changed SKIV peak or alpha");
+    // A single sun over a sky should leave contrast for both sky and sun.
+    std::vector<float> sky;
+    for(int i=0;i<1000;++i) {
+        const float v=i<500?.3f:2.f;
+        sky.insert(sky.end(),{v,v,v,1.f});
+    }
+    const auto halfSky=skiv::analyze_hdr(sky,skiv::rgb709_xyz,10000,false);
+    auto fullSky=sky;
+    for(size_t i=0;i<500*4;i+=4)fullSky[i]=fullSky[i+1]=fullSky[i+2]=2.f;
+    const auto full=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false);
+    check(full.shoulder<halfSky.shoulder,"More HDR area must lower the shoulder");
+    for(size_t i=0;i<fullSky.size();i+=4)fullSky[i]=fullSky[i+1]=fullSky[i+2]=4.f;
+    check(skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false).shoulder<full.shoulder,"Brighter HDR area must lower the shoulder");
+    sky.insert(sky.end(),{40.f,40.f,40.f,1.f});
+    const auto sun=skiv::analyze_hdr(sky,skiv::rgb709_xyz,10000,false);
+    check(std::abs(sun.shoulder-halfSky.shoulder)<.002,"Sun dominated HDR threshold");
+    tone_map_skiv_inplace(sky,0,true,.5f,10000,true,true);
+    check(sky.front()==.3f&&sky[2000]>.75f&&sky[2000]<sky[4000]&&sky[4000]>.99f,"V2 highlight separation or SDR preservation");
     const auto custom=tone_map_skiv_base(input,0,true,.67f,2000.f);
     for(unsigned c=0;c<3;++c)check(custom[c]==input[c],"SKIV custom changed pixels below shoulder");
     check(custom!=stock&&custom!=tone_map_skiv_base(input,0,true,.3f,2000.f),"SKIV custom ignored shoulder");
@@ -1982,7 +2000,14 @@ static void skiv_tone_mapping(const fs::path& dir) {
     const auto source=dir/"skiv-source.jxl";
     check(encode_jxl_f32(16,16,pixels.data(),UHDR_CG_BT_709,true,source.string().c_str(),StillEncodeQuality(0),false)==0,"SKIV source fixture");
     jxrc::ConversionSession session(source);jxrc::Options o;o.mode=jxrc::Mode::process;o.sdr_tone_map=true;o.sdr_auto_hdr_range=false;o.sdr_hdr_range_nits=1000;o.target=jxrc::Target::png;o.quality.preset=jxrc::Preset::lossless;
-    const auto customPath=dir/"skiv-custom.png";session.convert(customPath,o);o.sdr_tone_mapper=jxrc::SdrToneMapper::skiv;
+    const auto customPath=dir/"skiv-custom.png";session.convert(customPath,o);
+    auto adaptive=o;
+    adaptive.sdr_auto_hdr_threshold=true;
+    const auto thresholdPath=dir/"skiv-threshold.png";session.convert(thresholdPath,adaptive);
+    adaptive.sdr_auto_tone_curve_v2=true;
+    const auto curvePath=dir/"skiv-v2.png";session.convert(curvePath,adaptive);
+    check(bytes(customPath)!=bytes(thresholdPath)&&bytes(thresholdPath)!=bytes(curvePath),"Stale SKIV adaptive render");
+    o.sdr_tone_mapper=jxrc::SdrToneMapper::skiv;
     const auto stockPath=dir/"skiv-stock.png";session.convert(stockPath,o);check(bytes(customPath)!=bytes(stockPath),"SKIV mode change reused stale SDR render");
     o.sdr_color_mapping=jxrc::SdrColorMapping::per_channel;o.sdr_auto_tone_curve=false;o.sdr_shadows=1;o.sdr_midtones=-1;o.sdr_highlights=.5;o.sdr_shoulder=.1;o.sdr_hdr_range_nits=204;
     const auto ignored=dir/"skiv-stock-ignored.png";session.convert(ignored,o);check(bytes(ignored)==bytes(stockPath),"Stock SKIV used disabled controls");

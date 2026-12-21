@@ -355,7 +355,7 @@ private slots:
     }
     void skivToneMapControls() {
         appSettings().clear();MainWindow window;
-        auto* mapper=window.findChild<QComboBox*>("sdrToneMapper");QCOMPARE(mapper->count(),7);QCOMPARE(mapper->currentText(),QString("SKIV (custom) · highlight details"));
+        auto* mapper=window.findChild<QComboBox*>("sdrToneMapper");QCOMPARE(mapper->count(),7);QCOMPARE(mapper->currentText(),QString("SKIV (piecewise) · highlight details"));
         QVERIFY(window.options().sdr_tone_mapper==jxrc::SdrToneMapper::skiv_custom);QVERIFY(window.options().sdr_auto_tone_curve);
         auto* shoulder=window.findChild<QSlider*>("sdrShoulder");auto* range=window.findChild<QSpinBox*>("sdrHdrRangeInput");
         QCOMPARE(shoulder->value(),50);
@@ -376,6 +376,14 @@ private slots:
         QVERIFY(shoulder->isEnabled());QVERIFY(range->isEnabled());
         QVERIFY(window.findChild<QComboBox*>("sdrColorMapping")->isEnabled());
         QVERIFY(window.findChild<QCheckBox*>("sdrAutoToneCurve")->isEnabled());
+        auto* threshold=window.findChild<QCheckBox*>("sdrAutoHdrThreshold");
+        auto* v2=window.findChild<QCheckBox*>("sdrAutoToneCurveV2");
+        QVERIFY(threshold&&v2);
+        threshold->setChecked(true);v2->setChecked(true);
+        QVERIFY(!shoulder->isEnabled()&&window.options().sdr_auto_hdr_threshold);
+        QVERIFY(!window.findChild<QCheckBox*>("sdrAutoToneCurve")->isEnabled());
+        QVERIFY(window.options().sdr_auto_tone_curve_v2&&!window.options().sdr_auto_tone_curve);
+        threshold->setChecked(false);v2->setChecked(false);
         window.findChild<QCheckBox*>("sdrAutoToneCurve")->setChecked(true);
         for(const auto* name:{"sdrShadows","sdrMidtones","sdrHighlights"})
             QCOMPARE(window.findChild<QDoubleSpinBox*>(name)->isEnabled(),QString(name)!="sdrMidtones");

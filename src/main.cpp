@@ -31,12 +31,14 @@ Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, av
 Processing controls (PQ/HLG targets require process mode):
   HLG uses the BT.2100 1000-nit reference display (gamma 1.2).
   --sdr-tone-map                Map HDR highlights into SDR outputs and gain-map bases
-  --sdr-tone-mapper skiv-custom|skiv-manual|skiv|mpcvr|logarithmic|extended-reinhard|reinhard (default skiv-custom)
+  --sdr-tone-mapper skiv-piecewise|skiv-manual|skiv|mpcvr|logarithmic|extended-reinhard|reinhard (default skiv-piecewise)
                                MPCVR measures the source peak and uses fixed 203-nit SDR white.
   --sdr-color-mapping max-rgb|luminance|per-channel|ictcp  Default: luminance
   --sdr-shadows -1..1 --sdr-midtones -1..1 --sdr-highlights -1..1  Default: 0
   --sdr-shoulder 0..0.95        Fraction of 203 nits left unchanged (default 0.50)
   --sdr-hdr-range 204..10000    HDR peak ceiling in nits (default 2000)
+  --sdr-auto-hdr-threshold     Set SKIV piecewise/manual shoulder from HDR area and brightness
+  --sdr-auto-tone-curve-v2     Adapt SKIV piecewise/manual highlights to the HDR distribution
   --sdr-auto-tone-curve         Dim bright HDR midtones automatically (default on; supported in SKIV manual)
   --no-sdr-auto-tone-curve      Use the manual midtones control
   --sdr-auto-hdr-range          Use the F32 image peak instead of fixed nits
@@ -108,13 +110,15 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--overwrite")o.overwrite=true;
         else if(arg=="--srgb-clamp")o.srgb_clamp=true;
         else if(arg=="--sdr-tone-map")o.sdr_tone_map=true;
-        else if(arg=="--sdr-tone-mapper")o.sdr_tone_mapper=choice<jxrc::SdrToneMapper>(value(),{{"skiv-manual",jxrc::SdrToneMapper::skiv_manual},{"skiv",jxrc::SdrToneMapper::skiv},{"skiv-custom",jxrc::SdrToneMapper::skiv_custom},{"mpcvr",jxrc::SdrToneMapper::mpcvr},{"logarithmic",jxrc::SdrToneMapper::logarithmic},{"reinhard",jxrc::SdrToneMapper::reinhard},{"extended-reinhard",jxrc::SdrToneMapper::extended_reinhard}});
+        else if(arg=="--sdr-tone-mapper")o.sdr_tone_mapper=choice<jxrc::SdrToneMapper>(value(),{{"skiv-manual",jxrc::SdrToneMapper::skiv_manual},{"skiv",jxrc::SdrToneMapper::skiv},{"skiv-piecewise",jxrc::SdrToneMapper::skiv_custom},{"skiv-custom",jxrc::SdrToneMapper::skiv_custom},{"mpcvr",jxrc::SdrToneMapper::mpcvr},{"logarithmic",jxrc::SdrToneMapper::logarithmic},{"reinhard",jxrc::SdrToneMapper::reinhard},{"extended-reinhard",jxrc::SdrToneMapper::extended_reinhard}});
         else if(arg=="--sdr-color-mapping")o.sdr_color_mapping=choice<jxrc::SdrColorMapping>(value(),{{"max-rgb",jxrc::SdrColorMapping::max_rgb},{"luminance",jxrc::SdrColorMapping::luminance},{"per-channel",jxrc::SdrColorMapping::per_channel},{"ictcp",jxrc::SdrColorMapping::ictcp}});
         else if(arg=="--sdr-shadows")o.sdr_shadows=number(value());
         else if(arg=="--sdr-midtones")o.sdr_midtones=number(value());
         else if(arg=="--sdr-highlights")o.sdr_highlights=number(value());
         else if(arg=="--sdr-shoulder")o.sdr_shoulder=number(value());
         else if(arg=="--sdr-hdr-range")o.sdr_hdr_range_nits=integer(value());
+        else if(arg=="--sdr-auto-hdr-threshold")o.sdr_auto_hdr_threshold=true;
+        else if(arg=="--sdr-auto-tone-curve-v2")o.sdr_auto_tone_curve_v2=true;
         else if(arg=="--sdr-auto-tone-curve")o.sdr_auto_tone_curve=true;
         else if(arg=="--no-sdr-auto-tone-curve")o.sdr_auto_tone_curve=false;
         else if(arg=="--sdr-auto-hdr-range")o.sdr_auto_hdr_range=true;

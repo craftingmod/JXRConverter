@@ -10,11 +10,14 @@ inline void map_sdr_pixels_inplace(std::vector<float>& linear,int gamut,
         gamut==1?std::array<float,3>{.2289746f,.6917385f,.0792869f}:std::array<float,3>{.2126f,.7152f,.0722f};
     const std::array<float,3> zones={options.sdr_shadows,options.sdr_midtones,options.sdr_highlights};
     if(mapper==SdrToneMapper::skiv_manual) {
-        tone_map_skiv_manual_inplace(linear,gamut,options.sdr_shoulder,cap,options.sdr_color_mapping,luma,zones,options.sdr_auto_tone_curve);
+        tone_map_skiv_manual_inplace(linear,gamut,options.sdr_shoulder,cap,options.sdr_color_mapping,luma,zones,options.sdr_auto_tone_curve,
+                                     options.sdr_auto_hdr_threshold,options.sdr_auto_tone_curve_v2);
         return;
     }
     if(skiv_tone_mapper(mapper)) {
-        tone_map_skiv_inplace(linear,gamut,mapper==SdrToneMapper::skiv_custom,options.sdr_shoulder,cap);
+        const bool piecewise=mapper==SdrToneMapper::skiv_custom;
+        tone_map_skiv_inplace(linear,gamut,piecewise,options.sdr_shoulder,cap,
+                              piecewise&&options.sdr_auto_hdr_threshold,piecewise&&options.sdr_auto_tone_curve_v2);
         return;
     }
     if(!options.sdr_auto_hdr_range&&zones!=std::array<float,3>{})range_nits=cap;

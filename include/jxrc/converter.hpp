@@ -57,8 +57,9 @@ struct Options {
     float sdr_shoulder = 0.50f; // Linear fraction of 203-nit SDR white left unchanged.
     int sdr_hdr_range_nits = 2000; // Ceiling in nits; a lower image peak maps to SDR white.
     bool sdr_auto_tone_curve = true; // Dim bright HDR midtones automatically, preserving shadows and highlights.
-    bool : 8; // Preserve the shared-library layout after removing the old option.
+    bool sdr_auto_hdr_threshold = false;
     bool sdr_auto_hdr_range = false; // Use the prepared F32 image peak instead.
+    bool sdr_auto_tone_curve_v2 = false;
     unsigned max_edge = 0;
     unsigned threads = 0; // Per-conversion codec budget; 0 uses automatic defaults.
     bool jpeg_transcoding = false; // Eligible SDR JPEG coefficients to JXL, without exposure/resizing.
