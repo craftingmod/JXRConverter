@@ -81,6 +81,7 @@ struct Options {
     bool sdr_auto_tone_curve = false; // SKIV piecewise highlight rolloff.
     SdrAutoToneMode sdr_auto_tone_mode = SdrAutoToneMode::preserve_details;
     bool sdr_auto_hdr_threshold = false;
+    bool sdr_progressive_threshold = true;
     // Independent of mode and transfer. Preserve requires a representable source gamut.
     ExportColorSpace export_color_space = ExportColorSpace::automatic;
     bool sdr_auto_hdr_range = false; // Use the prepared F32 image peak instead.

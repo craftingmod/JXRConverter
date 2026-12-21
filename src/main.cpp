@@ -46,6 +46,7 @@ Processing controls (PQ/HLG targets require process mode):
   --sdr-shoulder 0..0.99        Fraction below the shoulder (default 0.50)
   --sdr-hdr-range 204..10000    HDR peak ceiling in nits (default 2000)
   --sdr-code-values             Use sRGB codes for the shoulder and auto threshold (default off)
+  --no-sdr-progressive-threshold  Use the original automatic shoulder calculation
   --sdr-auto-hdr-threshold      Set SKIV piecewise/manual shoulder from HDR area and brightness (default off)
   --sdr-auto-tone-curve         Adapt SKIV piecewise highlights to the HDR distribution (default off)
   --sdr-auto-tone-mode bright-highlight|preserve-details   Default: preserve-details
@@ -190,6 +191,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--sdr-shoulder")o.sdr_shoulder=number(value());
         else if(arg=="--sdr-hdr-range")o.sdr_hdr_range_nits=integer(value());
         else if(arg=="--sdr-code-values")o.sdr_shoulder_gamma=jxrc::SdrVideoGamma::srgb;
+        else if(arg=="--no-sdr-progressive-threshold")o.sdr_progressive_threshold=false;
         else if(arg=="--sdr-auto-hdr-threshold")o.sdr_auto_hdr_threshold=true;
         else if(arg=="--sdr-auto-tone-curve")o.sdr_auto_tone_curve=true;
         else if(arg=="--sdr-auto-tone-mode")o.sdr_auto_tone_mode=choice<jxrc::SdrAutoToneMode>(value(),{{"bright-highlight",jxrc::SdrAutoToneMode::bright_highlight},{"preserve-details",jxrc::SdrAutoToneMode::preserve_details}});

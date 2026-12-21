@@ -142,6 +142,7 @@ build/jxrconvert input.jxr output.webp --mode process --target webp \
 
 - `--sdr-code-values` interprets the shoulder as a fraction of sRGB code values.
 - `--sdr-auto-hdr-threshold` chooses the shoulder from HDR coverage and brightness for SKIV piecewise and manual.
+- `--no-sdr-progressive-threshold` restores the original automatic threshold. Progressive threshold is on by default and only affects Auto HDR threshold.
 - `--sdr-auto-tone-curve` rolls off rare highlights in SKIV piecewise using the HDR brightness distribution.
 
 These three flags default to off. With auto tone curve enabled, `--sdr-auto-tone-mode preserve-details` tones down broad HDR regions using their coverage and average brightness, excluding the brightest 10% of HDR pixels from that average. The default is `preserve-details`. To use all three together, run

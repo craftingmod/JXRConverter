@@ -555,6 +555,8 @@ jxrc::Options parse_options_json(const char* options_json) {
             o.sdr_hdr_range_nits = v.as_int("sdrHdrRangeNits");
         } else if (k == "sdrAutoHdrThreshold" || k == "sdr_auto_hdr_threshold") {
             o.sdr_auto_hdr_threshold = v.as_bool("sdrAutoHdrThreshold");
+        } else if (k == "sdrProgressiveThreshold" || k == "sdr_progressive_threshold") {
+            o.sdr_progressive_threshold = v.as_bool("sdrProgressiveThreshold");
         } else if (k == "sdrCodeValues" || k == "sdr_code_values") {
             if (v.as_bool("sdrCodeValues")) o.sdr_shoulder_gamma = jxrc::SdrVideoGamma::srgb;
             else o.sdr_shoulder_gamma.reset();
