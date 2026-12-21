@@ -32,8 +32,11 @@ https://github.com/zmz125000/LocalViewer<br>
 
 Prebuilt CLI and Node.js binding packages for servers can be found in craftingmod/JXRConverter <br>
 (Thanks to craftingmod for great improvements on the converter)<br>
-  https://github.com/craftingmod/JXRConverter
+  https://github.com/craftingmod/JXRConverter<br>
 </p>
+
+**Desktop GUI** for Windows, macOS and Linux<br>
+https://github.com/zmz125000/JXRConverter/releases/
 
 JXRConverter is a HDR image converter that  
 renders accurate SDR base images from HDR sources,    
@@ -44,13 +47,9 @@ Supported HDR formats: JPG, PNG, JXR, JXL, HEIF, AVIF, OpenEXR, Radiance HDR, PF
 
 special thanks to  [MPCVR](https://github.com/Aleksoid1978/VideoRenderer/) and [SKIV](https://github.com/SpecialKO/SKIV) for the best HDR to SDR tone mappers.
 
-<a href="https://github.com/zmz125000/JXRConverter/releases">
-<img alt="Get it on GitHub" src="https://github.com/zmz125000/LocalViewer-art/blob/master/get-it-on-github.svg" width="200px"/>
-</a>
-
 #### The app uses piecewise tone mapping (customized skiv) for HDR to SDR conversion, the results are much better than tools like Xbox Game Bar built-in PNG.  
 
-<img width="800" alt="download" src="https://github.com/user-attachments/assets/f8fcd4e1-6401-4010-afe7-5232cf5da598" />
+<img width="800" alt="download" src="https://github.com/user-attachments/assets/f8fcd4e1-6401-4010-afe7-5232cf5da598" /><br>
 
 ### Usage
 1. JXR is an editable 16-bit linear format, it can be compressed to 2MB scRGB JXL while keeping the editable data (gamma encoded formats like JPG and HDR10/PQ is not very editable).  
@@ -77,6 +76,9 @@ special thanks to  [MPCVR](https://github.com/Aleksoid1978/VideoRenderer/) and [
 See [port status](docs/port-status.md) for the supported scope and remaining work.
 See the [conversion matrix](docs/conversion-matrix.md) for input classes, output formats and processing paths.
 
+<a href="https://github.com/zmz125000/JXRConverter/releases">
+<img alt="Get it on GitHub" src="https://github.com/zmz125000/LocalViewer-art/blob/master/get-it-on-github.svg" width="200px"/>
+</a>
 <img width="2587" height="1726" alt="Screenshot 2026-11-18 200403_result" src="https://github.com/user-attachments/assets/1387bd0d-26b7-4b2d-b5b9-9dfd3db69a77" />
 <img width="1920" height="1080" alt="JXRConverter JXR JPG HDR sample" src="https://github.com/zmz125000/LocalViewer-art/blob/master/Screenshots/PRAGMATA%204_21_2026%2010_24_50%20PM_low_gainmap.jpg?raw=true" />
 <img width="1920" height="1080" alt="JXRConverter JXR JPG HDR sample" src="https://github.com/zmz125000/LocalViewer-art/blob/master/Screenshots/S.T.A.L.K.E.R.%202_%20Heart%20of%20Chornobyl%20%20%2011_23_2025%2010_04_32%20AM_low_gainmap.jpg?raw=true" />
