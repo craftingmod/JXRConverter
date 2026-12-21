@@ -1,4 +1,5 @@
 #include "jxrc/converter.hpp"
+#include "native/image_size.h"
 #include <cmath>
 #include <iostream>
 #include <map>
@@ -49,7 +50,8 @@ Processing controls (PQ/HLG targets require process mode):
   --no-sdr-auto-tone-curve      Use the manual midtones control
   --sdr-auto-hdr-range          Use the F32 image peak instead of fixed nits
   --exposure -3..3              Non-RAW linear-light exposure in stops
-  --max-edge PIXELS             Limit longest edge without upscaling or changing color (0 disables)
+  --max-edge PIXELS|WxH         Limit edge(s) without upscaling or changing color (0 = unlimited)
+  --max-resolution PIXELS|NMP   Limit total pixels (e.g. 2000000 or 12MP; 0 = unlimited)
   --export-color-space auto|preserve|srgb|display-p3|bt2020
                                Auto: BT.2020 for processed PQ/HLG, source gamut for SDR.
                                Preserve: require source gamut, fail on unsupported conversion.
@@ -194,7 +196,8 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--no-convert-gamut")o.convert_gamut=false;
         else if(arg=="--no-extended-bt2020")o.extended_bt2020=false;
         else if(arg=="--exposure")o.exposure=number(value());
-        else if(arg=="--max-edge"){const int v=integer(value());if(v<0)throw std::invalid_argument("max-edge must be nonnegative");o.max_edge=v;}
+        else if(arg=="--max-edge"){parse_max_edge_spec(value(),o.max_edge,o.max_width,o.max_height);}
+        else if(arg=="--max-resolution"){o.max_resolution=parse_max_resolution_spec(value());}
         else if(arg=="--raw-mode"){o.raw.hdr_mode=choice<jxrc::RawHdrMode>(value(),{{"source",jxrc::RawHdrMode::source},{"boost",jxrc::RawHdrMode::boost},{"custom",jxrc::RawHdrMode::custom}});raw_mode=true;}
         else if(arg=="--raw-auto-exposure")o.raw.auto_exposure=true;
         else if(arg=="--raw-ae-no-highlight-protection")o.raw.auto_exposure_protect_highlights=false;

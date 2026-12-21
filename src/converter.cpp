@@ -131,6 +131,17 @@ void jpeg_linear(const std::vector<uint8_t>& bytes,std::vector<Sample>& pixels,u
     image.width=w;image.height=h;
     regular_to_linear(image,pixels,gamut);
 }
+ResizeLimits resize_limits_for(const Options& o) {
+    ResizeLimits l;
+    auto combine = [](unsigned a, unsigned b) -> unsigned {
+        if (a && b) return std::min(a, b);
+        return a ? a : b;
+    };
+    l.max_width = combine(o.max_edge, o.max_width);
+    l.max_height = combine(o.max_edge, o.max_height);
+    l.max_resolution = o.max_resolution;
+    return l;
+}
 }
 void validate(const Options& o) {
     output_color::validate_request(o);
@@ -180,16 +191,18 @@ void validate(const Options& o) {
         throw std::invalid_argument("--downsize-gainmap cannot be used with --mode preserve; use --mode process");
     range(o.threads,0,65535,"threads");
     range(o.exposure,-3,3,"exposure");range(o.max_edge,0,65535,"max edge");
+    range(o.max_width,0,65535,"max width");range(o.max_height,0,65535,"max height");
+    const bool has_resize=resize_limits_for(o).active();
     range(static_cast<int>(o.sdr_tone_mapper),0,static_cast<int>(SdrToneMapper::mpcvr),"SDR tone mapper");range(static_cast<int>(o.sdr_color_mapping),0,static_cast<int>(SdrColorMapping::ictcp),"SDR color mapping");
     range(o.sdr_shoulder,0,0.99,"SDR shoulder");range(o.sdr_hdr_range_nits,204,10000,"SDR HDR range");
     range(o.sdr_shadows,-1,1,"SDR shadows");range(o.sdr_midtones,-1,1,"SDR midtones");range(o.sdr_highlights,-1,1,"SDR highlights");
     const auto& r=o.raw;range(static_cast<int>(r.hdr_mode),0,2,"RAW HDR mode");range(r.exposure,-3,3,"RAW exposure");range(r.white_balance,0,8,"white balance");range(r.kelvin,2000,12000,"kelvin");
     range(r.highlight_stops,0,3,"highlight stops");range(r.shoulder,0,1,"shoulder");range(r.target_nits,1000,10000,"target nits");
     range(r.shadows,-1,1,"shadows");range(r.midtones,-1,1,"midtones");range(r.highlights,-1,1,"highlights");
-    if(o.jpeg_transcoding&&(o.target!=Target::jxl||o.exposure||o.max_edge||o.srgb_clamp))throw std::invalid_argument("JPEG transcoding requires SDR JXL without exposure, resizing or sRGB clamping");
+    if(o.jpeg_transcoding&&(o.target!=Target::jxl||o.exposure||has_resize||o.srgb_clamp))throw std::invalid_argument("JPEG transcoding requires SDR JXL without exposure, resizing or sRGB clamping");
     if(o.mode==Mode::preserve) {
         const RawControls d;
-        if(o.srgb_clamp||o.exposure||o.max_edge||o.sdr_tone_map||r.hdr_mode!=RawHdrMode::source||r.exposure||r.auto_exposure||r.white_balance||r.kelvin!=d.kelvin||r.highlight_stops||r.shoulder!=d.shoulder||r.target_nits!=d.target_nits||r.shadows||r.midtones||r.highlights||!r.camera_look||r.linear_hdr||!o.extended_bt2020)
+        if(o.srgb_clamp||o.exposure||has_resize||o.sdr_tone_map||r.hdr_mode!=RawHdrMode::source||r.exposure||r.auto_exposure||r.white_balance||r.kelvin!=d.kelvin||r.highlight_stops||r.shoulder!=d.shoulder||r.target_nits!=d.target_nits||r.shadows||r.midtones||r.highlights||!r.camera_look||r.linear_hdr||!o.extended_bt2020)
             throw std::invalid_argument("Pixel and RAW controls require --mode process");
         if(o.target==Target::jxl_gainmap)throw std::invalid_argument("JXL gain-map output requires Process pixels mode");
         if(output_color::display_hdr(o.target))
@@ -271,9 +284,10 @@ bool prepare_animation_rgb8(RegularImage& raster,unsigned primaries,bool opaque_
 
 auto processing_key(const Options& o,int format) {
     const auto& r=o.raw;
+    const auto limits=resize_limits_for(o);
     const int raw_kind=format==5?(gain_target(o.target)?2:hdr_target(o.target)?1:0):0;
-    return std::make_tuple(o.gain_map_reconstruction==GainMapReconstruction::full_image,remove_alpha(o),remove_alpha(o)&&white_background(o),o.mode,format==5?0.f:o.exposure,o.max_edge,o.keep_exif,o.srgb_clamp,format==3&&o.extended_bt2020&&!o.srgb_clamp,(format==3||format==4)&&convert_gamut(o),raw_kind,
-        format==4 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !o.max_edge && (!convert_gamut(o) || o.mode==Mode::preserve),
+    return std::make_tuple(o.gain_map_reconstruction==GainMapReconstruction::full_image,remove_alpha(o),remove_alpha(o)&&white_background(o),o.mode,format==5?0.f:o.exposure,limits.max_width,limits.max_height,limits.max_resolution,o.keep_exif,o.srgb_clamp,format==3&&o.extended_bt2020&&!o.srgb_clamp,(format==3||format==4)&&convert_gamut(o),raw_kind,
+        format==4 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !limits.active() && (!convert_gamut(o) || o.mode==Mode::preserve),
         r.hdr_mode,r.exposure,r.white_balance,r.kelvin,r.highlight_stops,r.shoulder,r.target_nits,
         r.shadows,r.midtones,r.highlights,r.camera_look,r.linear_hdr,r.auto_exposure,r.auto_exposure_protect_highlights);
 }
@@ -619,8 +633,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         raster_storage.emplace(format==0?decode_jpeg(bytes.data(),bytes.size()):decode_regular(bytes.data(),bytes.size()));
         regular=&*raster_storage;
     };
+    auto limits=resize_limits_for(o);
+    const bool requested_has_resize=limits.active();
     if(format==6 && !decoded && !cache.source.width) {
-        if(o.max_edge && !o.exposure && o.mode==Mode::process)
+        if(limits.active() && !o.exposure && o.mode==Mode::process)
             cache.source=inspect_regular(bytes.data(),bytes.size());
         else {
             load_regular();
@@ -629,8 +645,12 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     }
     // A limit that does not reduce the image must not invalidate direct ICC
     // or gain-map transfer. RAW dimensions are resolved by the RAW renderer.
-    const auto edge=decoded?std::max(regular->width,regular->height):std::max(cache.source.width,cache.source.height);
-    if(edge && edge<=o.max_edge)o.max_edge=0;
+    const unsigned known_w=decoded?regular->width:cache.source.width;
+    const unsigned known_h=decoded?regular->height:cache.source.height;
+    if(known_w && known_h && !limits.would_resize_any_orientation(known_w,known_h)) {
+        limits={};
+        o.max_edge=0;o.max_width=0;o.max_height=0;o.max_resolution=0;
+    }
     const auto source=decoded&&!decoded->linear_gamut?inspect_regular(*regular).source_primaries:cache.source.source_primaries;
     // Animation canvas rendering owns its own final color conversion.
     const auto policy=frame?output_color::Policy{}:output_color::resolve(o,source,cache.source.scrgb,
@@ -663,7 +683,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     }
     if(gainmap && gain_target(o.target) && o.mode==Mode::process &&
        o.gain_map_reconstruction==GainMapReconstruction::automatic &&
-       (policy.force_render || o.max_edge || o.sdr_tone_map))
+       (policy.force_render || limits.active() || o.sdr_tone_map))
         o.gain_map_reconstruction=GainMapReconstruction::full_image;
     q.gain_map_reconstruction=static_cast<int>(o.gain_map_reconstruction);
     const bool source_hdr=cache.source.hdr||(decoded&&decoded->image.hdr());
@@ -680,7 +700,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         const bool source_target=sdr_target||o.target==Target::jpeg_gainmap||o.target==Target::avif_gainmap;
         // Off/Auto can edit the stored SDR base, but rebuilding a gain map
         // or producing an HDR target requires the complete reconstruction.
-        require(source_target&&(base_only||(!o.exposure&&!o.max_edge&&!policy.force_render&&!o.sdr_tone_map)),
+        require(source_target&&(base_only||(!o.exposure&&!limits.active()&&!policy.force_render&&!o.sdr_tone_map)),
             "Select Full gain-map reconstruction for HDR output or pixel processing that retains the gain map");
     }
     Result result;
@@ -692,7 +712,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         const auto w=orient>=5?regular->height:regular->width;
         const auto h=orient>=5?regular->width:regular->height;
         if(orient>=1&&orient<=8&&w<=direct_frame->width&&h<=direct_frame->height&&
-           (!o.max_edge||std::max(w,h)<=o.max_edge)&&
+           !limits.would_resize(w,h)&&
            prepare_animation_rgb8(*regular,direct_frame->primaries,direct_frame->video||remove_alpha(o))) {
             orient_image(regular->pixels,regular->width,regular->height,orient);
             frame->width=w;frame->height=h;
@@ -702,7 +722,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         }
     }
     bool direct_sdr=false;
-    if(!frame && o.mode==Mode::process && sdr_target && !o.exposure && !o.max_edge && !policy.force_render && !tonal_edits) {
+    if(!frame && o.mode==Mode::process && sdr_target && !o.exposure && !limits.active() && !policy.force_render && !tonal_edits) {
         if(format==6&&!source_hdr) {
             load_regular();
             direct_sdr=!regular->hdr()&&regular->floating_pixels.empty()&&
@@ -712,10 +732,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     if(direct_sdr && format==1 && o.target==Target::avif && cache.source.bits>q.avif_depth())direct_sdr=false;
     // Off/Auto export the stored base to SDR/source targets, retaining an
     // existing map in JPEG/AVIF. Full renders HDR before encoding any target.
-    const bool direct_gainmap=gainmap && !full_gainmap && !o.exposure && !o.max_edge && !policy.force_render &&
+    const bool direct_gainmap=gainmap && !full_gainmap && !o.exposure && !limits.active() && !policy.force_render &&
         !(base_only&&tonal_edits);
     const bool direct_jxl=format==3 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) &&
-        !o.exposure && !o.max_edge && !policy.force_render && (!convert_gamut(o) || o.mode==Mode::preserve) && cache.source.scrgb;
+        !o.exposure && !limits.active() && !policy.force_render && (!convert_gamut(o) || o.mode==Mode::preserve) && cache.source.scrgb;
     if(o.mode==Mode::preserve && linear_jxl(o.target))require(format==4||direct_jxl,"Preserved linear HDR JXL requires a scRGB JXR source");
     if(o.target==Target::webp && o.mode==Mode::preserve && source_hdr && !base_only)
         throw std::runtime_error("WebP is SDR; use Process pixels mode for HDR input");
@@ -741,7 +761,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(o.target==Target::webp)require(!regular->hdr(),"WebP is SDR; use Process pixels mode for HDR input");
                 require(regular->floating_pixels.empty(),"Floating-point HDR input requires Process pixels mode");
                 if(o.keep_exif&&regular->format=="TIFF")regular->exif=portable_source_exif(bytes.data(),bytes.size(),regular->width,regular->height,regular->orientation);
-                if(direct_sdr && requested.max_edge && regular->orientation!=1) {
+                if(direct_sdr && requested_has_resize && regular->orientation!=1) {
                     // Keep processed resize orientation semantics even for a
                     // no-op limit. Rotate integer samples without losing ICC.
                     orient_image(regular->pixels,regular->width,regular->height,regular->orientation,
@@ -801,7 +821,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             auto* paired_base=need_base?&sdr_base:nullptr;
             bool hdr=false;int gain=0,transfer=0,rc=0;unsigned raster_orientation=1;
             // Exposure must precede filtering. Paired gain-map planes must stay aligned.
-            const unsigned resize_edge=o.exposure||gainmap?0:o.max_edge;
+            // Use decoder-side max_edge fast paths only for pure symmetric max-edge limits;
+            // asymmetric WxH and max-resolution resize once in linear light after orientation.
+            const unsigned pure_max_edge=limits.is_pure_max_edge()?limits.max_width:0;
+            const unsigned resize_edge=o.exposure||gainmap?0:pure_max_edge;
             if(base_only)rc=decode_gain_map_base_f32(bytes.data(),bytes.size(),format,linear,w,h,&gamut,o.keep_exif?&exif:nullptr);
             else if(resize_edge && !regular && (format==0||format==6)) {
                 auto metadata=decode_raster_for_resize(bytes.data(),bytes.size(),format==0,resize_edge,linear,w,h,gamut);
@@ -814,13 +837,13 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(regular) {
                     w=regular->width;h=regular->height;
                     regular_to_linear(*regular,linear,gamut);
-                } else jpeg_linear(bytes,linear,w,h,gamut,hdr,o.max_edge,paired_base);
+                } else jpeg_linear(bytes,linear,w,h,gamut,hdr,pure_max_edge,paired_base);
             }
             else if(format==1)rc=decode_avif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gain,&transfer,&gamut,o.keep_exif?&exif:nullptr,paired_base,resize_edge);
             else if(format==7)rc=decode_heif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,o.keep_exif?&exif:nullptr,paired_base,resize_edge);
             else if(format==3)rc=decode_jxl_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,&hdr,&transfer,(cache.source.scrgb?convert_gamut(o):(o.extended_bt2020&&!o.srgb_clamp)),o.keep_exif?&exif:nullptr,paired_base,resize_edge);
             else if(format==4) {
-                if(!policy.force_render && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !o.max_edge && (!convert_gamut(o) || o.mode==Mode::preserve))
+                if(!policy.force_render && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !limits.active() && (!convert_gamut(o) || o.mode==Mode::preserve))
                     cache.scrgb=decode_jxr_scrgb(bytes.data(),bytes.size(),linear,w,h,cache.half_jxr);
                 require(o.mode!=Mode::preserve || cache.scrgb,"JXR source is not preservable scRGB; use --mode process");
                 if(!cache.scrgb)rc=decode_jxr_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,convert_gamut(o),resize_edge);
@@ -837,7 +860,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             else {
                 int cg=0;const bool previous=paired_sdr;paired_sdr=gain_target(o.target);
                 struct Reset{bool value;~Reset(){paired_sdr=value;}} reset{previous};
-                rc=decode_raw_f32(bytes.data(),bytes.size(),o.raw,hdr_target(o.target),o.max_edge,linear,sdr_base,w,h,cg);
+                rc=decode_raw_f32(bytes.data(),bytes.size(),o.raw,hdr_target(o.target),pure_max_edge,linear,sdr_base,w,h,cg);
                 gamut=cg==2?UHDR_CG_BT_2100:cg==1?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_709;
             }
             // The owned raster is no longer needed once the linear pixels exist.
@@ -860,9 +883,13 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 const float multiplier=std::exp2(o.exposure);
                 for(auto* values:{&linear,&sdr_base})for(size_t i=0;i<values->size();++i)if(i%4!=3)(*values)[i]*=multiplier;
             }
-            if(format!=5&&o.max_edge) {
-                unsigned sw=w,sh=h;if(!sdr_base.empty())scale_rgba_f32_max_edge(sdr_base,sw,sh,o.max_edge);
-                scale_rgba_f32_max_edge(linear,w,h,o.max_edge);
+            if(limits.active() && (format!=5 || !limits.is_pure_max_edge())) {
+                const auto [nw,nh]=limits.fit(w,h);
+                if(nw!=w||nh!=h) {
+                    unsigned sw=w,sh=h;
+                    if(!sdr_base.empty())scale_rgba_f32_to(sdr_base,sw,sh,nw,nh);
+                    scale_rgba_f32_to(linear,w,h,nw,nh);
+                }
             }
             if(policy.destination && !cache.scrgb) {
                 output_color::rematrix(linear,gamut,*policy.destination,policy.clamp);

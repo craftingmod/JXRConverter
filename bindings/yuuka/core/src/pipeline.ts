@@ -208,19 +208,47 @@ export class CorePipeline<TBytes extends Uint8Array = Uint8Array> {
     return this
   }
 
-  resize(maxEdgeOrOpts: number | { maxEdge?: number } | null | undefined): this {
-    let maxEdge: number | undefined | null
-    if (maxEdgeOrOpts && typeof maxEdgeOrOpts === "object") {
-      maxEdge = maxEdgeOrOpts.maxEdge
-    } else {
-      maxEdge = maxEdgeOrOpts
-    }
-    if (maxEdge === undefined || maxEdge === null) {
+  resize(
+    maxEdgeOrOpts:
+      | number
+      | string
+      | {
+          maxEdge?: number | string
+          maxWidth?: number
+          maxHeight?: number
+          maxResolution?: number | string
+        }
+      | null
+      | undefined,
+  ): this {
+    if (maxEdgeOrOpts === undefined || maxEdgeOrOpts === null) {
       delete this.#opts.maxEdge
+      delete this.#opts.maxWidth
+      delete this.#opts.maxHeight
+      delete this.#opts.maxResolution
       return this
     }
-    this.#opts.maxEdge = maxEdge
-    this.#ensureProcessMode()
+    if (typeof maxEdgeOrOpts === "object") {
+      if (maxEdgeOrOpts.maxEdge === undefined) delete this.#opts.maxEdge
+      else this.#opts.maxEdge = maxEdgeOrOpts.maxEdge
+      if (maxEdgeOrOpts.maxWidth === undefined) delete this.#opts.maxWidth
+      else this.#opts.maxWidth = maxEdgeOrOpts.maxWidth
+      if (maxEdgeOrOpts.maxHeight === undefined) delete this.#opts.maxHeight
+      else this.#opts.maxHeight = maxEdgeOrOpts.maxHeight
+      if (maxEdgeOrOpts.maxResolution === undefined) delete this.#opts.maxResolution
+      else this.#opts.maxResolution = maxEdgeOrOpts.maxResolution
+    } else {
+      this.#opts.maxEdge = maxEdgeOrOpts
+      delete this.#opts.maxWidth
+      delete this.#opts.maxHeight
+      delete this.#opts.maxResolution
+    }
+    const active =
+      this.#opts.maxEdge !== undefined ||
+      this.#opts.maxWidth !== undefined ||
+      this.#opts.maxHeight !== undefined ||
+      this.#opts.maxResolution !== undefined
+    if (active) this.#ensureProcessMode()
     return this
   }
 

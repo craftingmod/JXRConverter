@@ -1486,11 +1486,9 @@ int encode_still_export_f32(const float* src,unsigned w,unsigned h,int gamut,int
 // Area filtering in linear light. RGB is premultiplied only while filtering;
 // fractional boundary weights avoid uneven sampling at non-integer scales.
 template<class Sample>
-void scale_rgba_working(std::vector<Sample>& rgba,unsigned& w,unsigned& h,unsigned max_edge) {
-    const unsigned edge=std::max(w,h);
-    if(!max_edge||!w||!h||edge<=max_edge)return;
-    const unsigned nw=std::max(1u,static_cast<unsigned>(uint64_t(w)*max_edge/edge));
-    const unsigned nh=std::max(1u,static_cast<unsigned>(uint64_t(h)*max_edge/edge));
+void scale_rgba_working_to(std::vector<Sample>& rgba,unsigned& w,unsigned& h,unsigned nw,unsigned nh) {
+    if(!w||!h||!nw||!nh||(nw>=w&&nh>=h))return;
+    nw=std::min(nw,w);nh=std::min(nh,h);
     std::vector<Sample> out(size_t(nw)*nh*4);
     for(unsigned y=0;y<nh;++y) {
         const double top=double(y)*h/nh,bottom=double(y+1)*h/nh;
@@ -1519,6 +1517,20 @@ void scale_rgba_working(std::vector<Sample>& rgba,unsigned& w,unsigned& h,unsign
         }
     }
     rgba.swap(out);w=nw;h=nh;
+}
+template<class Sample>
+void scale_rgba_working(std::vector<Sample>& rgba,unsigned& w,unsigned& h,unsigned max_edge) {
+    const unsigned edge=std::max(w,h);
+    if(!max_edge||!w||!h||edge<=max_edge)return;
+    const unsigned nw=std::max(1u,static_cast<unsigned>(uint64_t(w)*max_edge/edge));
+    const unsigned nh=std::max(1u,static_cast<unsigned>(uint64_t(h)*max_edge/edge));
+    scale_rgba_working_to(rgba,w,h,nw,nh);
+}
+void scale_rgba_f32_to(std::vector<float>& rgba,unsigned& w,unsigned& h,unsigned nw,unsigned nh) {
+    scale_rgba_working_to(rgba,w,h,nw,nh);
+}
+void scale_rgba_f16_to(std::vector<uint16_t>& rgba,unsigned& w,unsigned& h,unsigned nw,unsigned nh) {
+    scale_rgba_working_to(rgba,w,h,nw,nh);
 }
 void scale_rgba_f32_max_edge(std::vector<float>& rgba,unsigned& w,unsigned& h,unsigned max_edge) {
     scale_rgba_working(rgba,w,h,max_edge);

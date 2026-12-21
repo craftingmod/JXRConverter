@@ -85,7 +85,10 @@ export interface ConvertOptions {
   sdrAutoToneCurve?: boolean
   sdrAutoHdrRange?: boolean
   exportColorSpace?: ExportColorSpace
-  maxEdge?: number
+  maxEdge?: number | string
+  maxWidth?: number
+  maxHeight?: number
+  maxResolution?: number | string
   threads?: number
   jpegTranscoding?: boolean
   transparencyBackground?: TransparencyBackground

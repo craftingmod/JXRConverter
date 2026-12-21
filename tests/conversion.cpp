@@ -458,6 +458,47 @@ static void resize_color_policy(const fs::path& dir) {
         check(std::abs(sdr.front()-.18f)<.01f&&std::abs(pq.front()-.18f)<.01f&&
               std::abs(pq[pq.size()-4]-1.f)<.015f,"SDR to PQ changed gray or 203 nit white");
     }
+    // Extended resize limits: WxH (0 = unlimited), max_resolution, and combined.
+    {
+        auto check_dims=[&](unsigned me,unsigned mw,unsigned mh,uint64_t mr,unsigned ew,unsigned eh,const char* label) {
+            jxrc::Options ro;ro.mode=jxrc::Mode::process;ro.target=jxrc::Target::png;ro.overwrite=true;
+            ro.max_edge=me;ro.max_width=mw;ro.max_height=mh;ro.max_resolution=mr;
+            const auto out_png=dir/"resize-limits.png";
+            photo.convert(out_png,ro);
+            const auto info=jxrc::inspect(out_png);
+            check(info.width==ew&&info.height==eh,std::string("Unexpected dimensions for ")+label+
+                  ": got "+std::to_string(info.width)+"x"+std::to_string(info.height)+
+                  ", expected "+std::to_string(ew)+"x"+std::to_string(eh));
+        };
+        check_dims(0,0,0,0,32,24,"no limit");
+        check_dims(0,16,0,0,16,12,"width only");
+        check_dims(0,0,12,0,16,12,"height only");
+        check_dims(0,20,10,0,13,10,"WxH height dominates");
+        check_dims(0,0,0,192,16,12,"max_resolution exact");
+        check_dims(0,20,20,192,16,12,"WxH + max_resolution (res dominates)");
+        check_dims(0,12,20,192,12,9,"WxH + max_resolution (width dominates)");
+        check_dims(16,0,0,192,16,12,"max_edge + max_resolution");
+        check_dims(20,0,0,100,11,9,"max_edge + tighter max_resolution");
+    }
+    {
+        unsigned me=9,mw=9,mh=9;
+        parse_max_edge_spec("2048",me,mw,mh);
+        check(me==2048&&mw==0&&mh==0,"parse_max_edge_spec single");
+        parse_max_edge_spec("1920x1080",me,mw,mh);
+        check(me==0&&mw==1920&&mh==1080,"parse_max_edge_spec WxH");
+        parse_max_edge_spec("1920X0",me,mw,mh);
+        check(me==0&&mw==1920&&mh==0,"parse_max_edge_spec Wx0");
+        parse_max_edge_spec("0x0",me,mw,mh);
+        check(me==0&&mw==0&&mh==0,"parse_max_edge_spec 0x0");
+        check(parse_max_resolution_spec("0")==0,"parse_max_resolution_spec 0");
+        check(parse_max_resolution_spec("2000000")==2000000,"parse_max_resolution_spec int");
+        check(parse_max_resolution_spec("12MP")==12000000,"parse_max_resolution_spec MP");
+        check(parse_max_resolution_spec("12.5mp")==12500000,"parse_max_resolution_spec fractional mp");
+        fails([&]{parse_max_edge_spec("10x20x30",me,mw,mh);});
+        fails([&]{parse_max_edge_spec("10x",me,mw,mh);});
+        fails([&]{parse_max_resolution_spec("MP");});
+        fails([&]{parse_max_resolution_spec("-5");});
+    }
     const auto png=dir/"resize-p3.png";
     for(size_t i=0;i<pixels.size();i+=4){pixels[i]=.6f;pixels[i+1]=.3f;pixels[i+2]=.2f;}
     check(encode_png_f32(32,24,pixels.data(),UHDR_CG_DISPLAY_P3,13,16,png.string().c_str(),StillEncodeQuality(0))==0,"P3 fixture");

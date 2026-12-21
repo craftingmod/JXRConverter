@@ -1,5 +1,6 @@
 #include "jxrc/jxrc_c.h"
 #include "jxrc/converter.hpp"
+#include "native/image_size.h"
 
 #include <atomic>
 #include <cctype>
@@ -560,7 +561,24 @@ jxrc::Options parse_options_json(const char* options_json) {
         } else if (k == "exportColorSpace" || k == "export_color_space") {
             o.export_color_space = parse_export_cs(v.as_string("exportColorSpace"));
         } else if (k == "maxEdge" || k == "max_edge") {
-            o.max_edge = v.as_uint("maxEdge");
+            if (v.is_string()) {
+                parse_max_edge_spec(v.as_string("maxEdge"), o.max_edge, o.max_width, o.max_height);
+            } else {
+                o.max_edge = v.as_uint("maxEdge");
+            }
+        } else if (k == "maxWidth" || k == "max_width") {
+            o.max_width = v.as_uint("maxWidth");
+        } else if (k == "maxHeight" || k == "max_height") {
+            o.max_height = v.as_uint("maxHeight");
+        } else if (k == "maxResolution" || k == "max_resolution") {
+            if (v.is_string()) {
+                o.max_resolution = parse_max_resolution_spec(v.as_string("maxResolution"));
+            } else {
+                double d = v.as_double("maxResolution");
+                if (std::floor(d) != d || d < 0.0 || d > 9007199254740991.0)
+                    throw std::invalid_argument("maxResolution must be a nonnegative integer or string (e.g. \"12MP\")");
+                o.max_resolution = static_cast<uint64_t>(d);
+            }
         } else if (k == "threads") {
             o.threads = v.as_uint("threads");
         } else if (k == "jpegTranscoding" || k == "jpeg_transcoding") {

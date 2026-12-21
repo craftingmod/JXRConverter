@@ -79,7 +79,10 @@ struct Options {
     // Independent of mode and transfer. Preserve requires a representable source gamut.
     ExportColorSpace export_color_space = ExportColorSpace::automatic;
     bool sdr_auto_hdr_range = false; // Use the prepared F32 image peak instead.
-    unsigned max_edge = 0;
+    unsigned max_edge = 0; // Square/long-edge limit (0 = unlimited).
+    unsigned max_width = 0; // Max output width in display orientation (0 = unlimited).
+    unsigned max_height = 0; // Max output height in display orientation (0 = unlimited).
+    uint64_t max_resolution = 0; // Max output pixel count width*height (0 = unlimited).
     unsigned threads = 0; // Per-conversion codec budget; 0 uses automatic defaults.
     bool jpeg_transcoding = false; // Eligible SDR JPEG coefficients to JXL, without exposure/resizing.
     TransparencyBackground transparency_background = TransparencyBackground::black; // Background for JPEG; remove_alpha choices flatten every format in linear light.

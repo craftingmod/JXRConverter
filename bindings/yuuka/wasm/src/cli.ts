@@ -53,7 +53,8 @@ Options:
   --keep-exif                   Keep source EXIF where supported
   --animated                    Convert animated input to animated output
   --overwrite                   Overwrite existing output file
-  --max-edge PIXELS             Limit longest edge without upscaling
+  --max-edge PIXELS|WxH         Limit edge(s) without upscaling (0 = unlimited)
+  --max-resolution PIXELS|NMP   Limit total pixels (e.g. 2000000 or 12MP; 0 = unlimited)
   --sdr-tone-map                Map HDR highlights into SDR outputs
   --sdr-tone-mapper NAME        skiv-custom|skiv-manual|skiv|mpcvr|logarithmic|extended-reinhard|reinhard
   --export-color-space SPACE    auto|preserve|srgb|display-p3|bt2020
@@ -98,6 +99,7 @@ async function main(): Promise<void> {
       animated: { type: "boolean", default: false },
       overwrite: { type: "boolean", default: false },
       "max-edge": { type: "string" },
+      "max-resolution": { type: "string" },
       "sdr-tone-map": { type: "boolean", default: false },
       "sdr-tone-mapper": { type: "string" },
       "export-color-space": { type: "string" },
@@ -155,8 +157,8 @@ async function main(): Promise<void> {
   if (values["sdr-tone-map"]) options.sdrToneMap = true
   if (values["sdr-tone-mapper"]) options.sdrToneMapper = values["sdr-tone-mapper"]
   if (values["export-color-space"]) options.exportColorSpace = values["export-color-space"]
-  const maxEdge = intArg("max-edge", values["max-edge"])
-  if (maxEdge !== undefined) options.maxEdge = maxEdge
+  if (values["max-edge"] !== undefined) options.maxEdge = values["max-edge"]
+  if (values["max-resolution"] !== undefined) options.maxResolution = values["max-resolution"]
   const exposure = numArg("exposure", values.exposure)
   if (exposure !== undefined) options.exposure = exposure
 
