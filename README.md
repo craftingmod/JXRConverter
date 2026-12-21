@@ -30,14 +30,6 @@ A C++17 image conversion library and CLI extracted from LocalViewer.<br>
 It handles HDR images conversion (static, gif, video) with custom built tone mapper and color management.  <br>
 https://github.com/zmz125000/LocalViewer<br>  
 
-Prebuilt CLI and Node.js binding packages for servers can be found in craftingmod/JXRConverter <br>
-(Thanks to craftingmod for great improvements on the converter)<br>
-  https://github.com/craftingmod/JXRConverter<br>
-</p>
-
-**Desktop GUI** for Windows, macOS and Linux<br>
-https://github.com/zmz125000/JXRConverter/releases/
-
 JXRConverter is a HDR image converter that  
 renders accurate SDR base images from HDR sources,    
 while preserving wide color gamut, with built-in color management  
@@ -46,6 +38,14 @@ then outputs to JPG/AVIF Gain Map Ultra HDR and more.
 Supported HDR formats: JPG, PNG, JXR, JXL, HEIF, AVIF, OpenEXR, Radiance HDR, PFM, TIFF and RAW.  
 
 special thanks to  [MPCVR](https://github.com/Aleksoid1978/VideoRenderer/) and [SKIV](https://github.com/SpecialKO/SKIV) for the best HDR to SDR tone mappers.
+
+Prebuilt CLI and Node.js binding packages for servers can be found in craftingmod/JXRConverter <br>
+(Thanks to craftingmod for great improvements on the converter)<br>
+  https://github.com/craftingmod/JXRConverter<br>
+</p>
+
+**Desktop GUI** for Windows, macOS and Linux<br>
+https://github.com/zmz125000/JXRConverter/releases/
 
 #### The app uses piecewise tone mapping (customized skiv) for HDR to SDR conversion, the results are much better than tools like Xbox Game Bar built-in PNG.  
 
