@@ -339,7 +339,10 @@ inline HdrDistribution analyze_hdr(const std::vector<float>& pixels,const Matrix
     const double coverage=double(h.hdr)/double(h.visible);
     const double brightness=stops/double(h.hdr);
     result.detail_pressure=std::sqrt(coverage)*body_stops/double(body_count);
-    result.shoulder=std::clamp(.95-std::sqrt(coverage)*(.20+.25*brightness),.20,.95);
+    // Reserve progressively less extra headroom as HDR fills the frame.
+    // A linear deduction in code space pushed the knee deep into SDR midtones.
+    const double demand=std::sqrt(coverage)*(.20+.25*brightness);
+    result.shoulder=.95-demand/(1.+demand/.40);
     result.peak=h.peak/80.;
     const double white=pq(203./80.);
     const double span=std::max(.01,pq(double(p90)/80.)-white);

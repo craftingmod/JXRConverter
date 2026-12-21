@@ -2213,6 +2213,7 @@ static void skiv_tone_mapping(const fs::path& dir) {
     auto fullSky=sky;
     for(size_t i=0;i<500*4;i+=4)fullSky[i]=fullSky[i+1]=fullSky[i+2]=2.f;
     const auto full=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false);
+    check(full.shoulder>.70,"Broad 406-nit sky pushed the automatic knee into SDR midtones");
     check(full.shoulder<halfSky.shoulder,"More HDR area must lower the shoulder");
     for(size_t i=0;i<fullSky.size();i+=4)fullSky[i]=fullSky[i+1]=fullSky[i+2]=4.f;
     check(skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false).shoulder<full.shoulder,"Brighter HDR area must lower the shoulder");
