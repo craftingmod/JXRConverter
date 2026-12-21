@@ -82,7 +82,7 @@ struct Options {
     SdrAutoToneMode sdr_auto_tone_mode = SdrAutoToneMode::preserve_details;
     bool sdr_auto_hdr_threshold = false;
     bool sdr_progressive_threshold = true;
-    bool sdr_threshold_abl = false;
+    float sdr_threshold_abl_stops = 0; // Maximum automatic shoulder reduction in stops.
     // Independent of mode and transfer. Preserve requires a representable source gamut.
     ExportColorSpace export_color_space = ExportColorSpace::automatic;
     bool sdr_auto_hdr_range = false; // Use the prepared F32 image peak instead.

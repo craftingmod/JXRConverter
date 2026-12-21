@@ -2213,15 +2213,17 @@ static void skiv_tone_mapping(const fs::path& dir) {
     auto fullSky=sky;
     for(size_t i=0;i<500*4;i+=4)fullSky[i]=fullSky[i+1]=fullSky[i+2]=2.f;
     const auto full=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false);
-    const auto brightAbl=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false,true,true);
+    const auto brightAbl=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false,true,.5);
     check(std::abs(brightAbl.automatic_knee(jxrc::SdrVideoGamma::srgb)-full.automatic_knee(jxrc::SdrVideoGamma::srgb)/std::sqrt(2.))<.001,
           "Full-frame HDR should lower the knee by only half a stop");
+    const auto oneStop=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false,true,1.);
+    check(std::abs(oneStop.automatic_knee({})-full.shoulder*.5)<1e-6,"One stop should halve the automatic knee");
     auto dim=fullSky;
     for(size_t i=4;i<dim.size();i+=4)dim[i]=dim[i+1]=dim[i+2]=.05f;
-    const auto dimAbl=skiv::analyze_hdr(dim,skiv::rgb709_xyz,10000,false,true,true);
+    const auto dimAbl=skiv::analyze_hdr(dim,skiv::rgb709_xyz,10000,false,true,.5);
     check(dimAbl.automatic_knee({})==dimAbl.shoulder,"A lone highlight triggered ABL");
     for(size_t i=4;i<dim.size();i+=4)dim[i]=dim[i+1]=dim[i+2]=.4f;
-    const auto mediumAbl=skiv::analyze_hdr(dim,skiv::rgb709_xyz,10000,false,true,true);
+    const auto mediumAbl=skiv::analyze_hdr(dim,skiv::rgb709_xyz,10000,false,true,.5);
     check(mediumAbl.automatic_knee({})<mediumAbl.shoulder&&mediumAbl.automatic_knee({})>mediumAbl.shoulder/std::sqrt(2.),
           "ABL should ease into the lower shoulder");
     const auto original=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false,false);

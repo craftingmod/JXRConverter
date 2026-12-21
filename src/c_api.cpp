@@ -556,7 +556,7 @@ jxrc::Options parse_options_json(const char* options_json) {
         } else if (k == "sdrAutoHdrThreshold" || k == "sdr_auto_hdr_threshold") {
             o.sdr_auto_hdr_threshold = v.as_bool("sdrAutoHdrThreshold");
         } else if (k == "sdrThresholdAbl" || k == "sdr_threshold_abl") {
-            o.sdr_threshold_abl = v.as_bool("sdrThresholdAbl");
+            o.sdr_threshold_abl_stops = v.as_bool("sdrThresholdAbl") ? .5f : 0.f;
         } else if (k == "sdrProgressiveThreshold" || k == "sdr_progressive_threshold") {
             o.sdr_progressive_threshold = v.as_bool("sdrProgressiveThreshold");
         } else if (k == "sdrCodeValues" || k == "sdr_code_values") {

@@ -192,7 +192,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--sdr-shoulder")o.sdr_shoulder=number(value());
         else if(arg=="--sdr-hdr-range")o.sdr_hdr_range_nits=integer(value());
         else if(arg=="--sdr-code-values")o.sdr_shoulder_gamma=jxrc::SdrVideoGamma::srgb;
-        else if(arg=="--sdr-threshold-abl")o.sdr_threshold_abl=true;
+        else if(arg=="--sdr-threshold-abl")o.sdr_threshold_abl_stops=.5f;
         else if(arg=="--no-sdr-progressive-threshold")o.sdr_progressive_threshold=false;
         else if(arg=="--sdr-auto-hdr-threshold")o.sdr_auto_hdr_threshold=true;
         else if(arg=="--sdr-auto-tone-curve")o.sdr_auto_tone_curve=true;
