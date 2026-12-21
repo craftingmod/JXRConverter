@@ -278,10 +278,9 @@ struct HdrDistribution {
     double abl_weight=0.;
     double automatic_knee(std::optional<jxrc::SdrVideoGamma> gamma) const {
         const double knee=jxrc::linear_shoulder(shoulder,gamma);
-        // Approach MPCVR's 23.5-nit knee in bright scenes. Never raise a lower knee.
-        const double target=23.5/203.;
-        if(abl_weight<=0. || knee<=target)return knee;
-        return knee*std::pow(target/knee,abl_weight);
+        // Limit the reduction relative to the existing knee, even for full-frame HDR.
+        if(abl_weight<=0.)return knee;
+        return std::min(knee,std::max(23.5/203.,knee*std::exp2(-.5*abl_weight)));
     }
     double detail_pressure=0.;
     double peak=0.;
@@ -340,7 +339,7 @@ inline HdrDistribution analyze_hdr(const std::vector<float>& pixels,const Matrix
             sum+=i*std::max(0.,std::min(hi,next)-std::max(lo,count));
             count=next;
         }
-        const double t=std::clamp((sum/(hi-lo)-30.)/100.,0.,1.);
+        const double t=std::clamp((sum/(hi-lo)-50.)/100.,0.,1.);
         result.abl_weight=t*t*(3.-2.*t);
     }
     // Average log brightness across the HDR area. Limit each contribution
