@@ -538,6 +538,26 @@ static void export_color_policy(const fs::path& dir) {
             }
         }
     }
+    // Force linear processing for both SDR and HDR Display P3 sources.
+    for(bool hdr:{false,true}) {
+        const auto input=dir/(hdr?"p3-pq.png":"p3-sdr.png");
+        check(encode_png_f32(8,8,pixels.data(),UHDR_CG_DISPLAY_P3,hdr?16:13,16,
+            input.string().c_str(),StillEncodeQuality(0))==0,"P3 fixture");
+        jxrc::ConversionSession p3(input);
+        auto render=o;
+        render.exposure=.1f;
+        for(auto target:{Target::png,Target::jxl_linear}) {
+            render.target=target;
+            render.sdr_tone_map=hdr && target==Target::png;
+            for(auto space:{Space::automatic,Space::preserve,Space::display_p3,Space::srgb}) {
+                render.export_color_space=space;
+                const auto out=dir/"p3-render";
+                p3.convert(out,render);
+                const auto expected=space==Space::srgb?"BT.709":hdr && space==Space::automatic?"BT.2020":"Display P3";
+                check(jxrc::inspect(out).primaries==expected,"Rendered P3 source gamut");
+            }
+        }
+    }
     // Perturb the red colorant of a valid matrix ICC. It remains renderable
     // by the CMS but cannot be expressed by the encoder's three RGB gamuts.
     const auto profileSource=dir/"policy-icc.jpg";

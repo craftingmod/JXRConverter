@@ -43,7 +43,7 @@ struct Policy {
     bool clamp=false;
 };
 
-inline Policy resolve(const Options& o,ColorPrimaries source,bool scrgb,bool extended) {
+inline Policy resolve(const Options& o,ColorPrimaries source,bool scrgb,bool extended,bool hdr_input) {
     using E=ExportColorSpace;
     using P=ColorPrimaries;
     Policy policy;
@@ -63,7 +63,7 @@ inline Policy resolve(const Options& o,ColorPrimaries source,bool scrgb,bool ext
         // Signed BT.709 values can represent colors outside the BT.709 triangle.
         // Respect the legacy opt-out only in auto mode.
         if(policy.strict || o.convert_gamut)policy.destination=UHDR_CG_BT_2100;
-    } else if(policy.hdr_precision && !policy.strict) {
+    } else if((policy.hdr_precision || hdr_input) && !policy.strict) {
         policy.destination=UHDR_CG_BT_2100;
     } else if(source==P::bt2020)policy.destination=UHDR_CG_BT_2100;
     else if(source==P::display_p3)policy.destination=UHDR_CG_DISPLAY_P3;

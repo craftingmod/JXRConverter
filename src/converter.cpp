@@ -402,7 +402,7 @@ AnimationEncoding animation_encoding(const Options& o,const ImageInfo& source,Re
         scrgb_output(o)?A::scrgb:linear_jxl(o.target)?A::linear:A::sdr;
     const bool sdr=encoding.transfer==A::sdr;
     result.transfer=sdr?13:encoding.transfer==A::pq?16:encoding.transfer==A::hlg?18:8;
-    const auto policy=output_color::resolve(o,source.source_primaries,source.scrgb,source.extended_rgb);
+    const auto policy=output_color::resolve(o,source.source_primaries,source.scrgb,source.extended_rgb,source.hdr);
     if(source.source_primaries==ColorPrimaries::custom) {
         require(!policy.strict,"Cannot preserve a custom profile in an animation. Use --mode process");
         result.color_fallback=!policy.force_render;
@@ -639,9 +639,15 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     const auto edge=decoded?std::max(regular->width,regular->height):std::max(cache.source.width,cache.source.height);
     if(edge && edge<=o.max_edge)o.max_edge=0;
     const auto source=decoded&&!decoded->linear_gamut?inspect_regular(*regular).source_primaries:cache.source.source_primaries;
+    const bool gainmap=!decoded&&cache.source.gainmap;
+    const bool source_hdr=cache.source.hdr||(decoded&&decoded->image.hdr());
+    const bool sdr_target=o.target==Target::jpeg||o.target==Target::jxl||o.target==Target::avif||o.target==Target::png||o.target==Target::webp;
+    // Rendering just the SDR base does not reconstruct HDR pixels.
+    const bool render_hdr=gainmap?(!sdr_target || o.gain_map_reconstruction==GainMapReconstruction::full_image):source_hdr;
+    const bool keep_extended=format==3 && cache.source.extended_rgb && !o.extended_bt2020;
     // Animation canvas rendering owns its own final color conversion.
     const auto policy=frame?output_color::Policy{}:output_color::resolve(o,source,cache.source.scrgb,
-        cache.source.extended_rgb && (format!=3 || o.extended_bt2020));
+        cache.source.extended_rgb && !keep_extended,render_hdr && !keep_extended);
     o.srgb_clamp=policy.clamp;
     if(policy.strict && cache.source.scrgb)o.convert_gamut=true;
     std::optional<Staging> stage;
@@ -660,7 +666,6 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     q.transparency_background_white=white_background(o);q.remove_alpha=remove_alpha(o);
     q.jxl_xyb=o.quality.jxl_xyb;
     q.png_bits=o.quality.png_depth;q.png_auto_bits=o.quality.auto_bit_depth;
-    const bool gainmap=!decoded&&cache.source.gainmap;
     // A changed base cannot reuse the original gain map. Reconstruct both
     // renditions for an explicit gain-map target unless the user opted out.
     if(gainmap && gain_target(o.target) && o.mode==Mode::process && o.gain_map.explicitly_set()) {
@@ -673,10 +678,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
        (policy.force_render || o.max_edge || o.sdr_tone_map))
         o.gain_map_reconstruction=GainMapReconstruction::full_image;
     q.gain_map_reconstruction=static_cast<int>(o.gain_map_reconstruction);
-    const bool source_hdr=cache.source.hdr||(decoded&&decoded->image.hdr());
     const bool full_gainmap=gainmap&&o.gain_map_reconstruction==GainMapReconstruction::full_image;
     if(full_gainmap)require(o.mode==Mode::process,"Full gain-map reconstruction requires Process pixels mode");
-    const bool sdr_target=o.target==Target::jpeg||o.target==Target::jxl||o.target==Target::avif||o.target==Target::png||o.target==Target::webp;
     const bool base_only=gainmap&&!full_gainmap&&sdr_target;
     const bool mpcvr=o.sdr_tone_mapper==SdrToneMapper::mpcvr;
     const bool tonal_controls=!mpcvr&&(o.sdr_tone_mapper==SdrToneMapper::skiv_manual||!skiv_tone_mapper(o.sdr_tone_mapper));

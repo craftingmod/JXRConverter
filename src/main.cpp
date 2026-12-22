@@ -55,7 +55,8 @@ Processing controls (PQ/HLG targets require process mode):
   --exposure -3..3              Non-RAW linear-light exposure in stops
   --max-edge PIXELS             Limit longest edge without upscaling or changing color (0 disables)
   --export-color-space auto|preserve|srgb|display-p3|bt2020
-                               Auto: BT.2020 for processed PQ/HLG, source gamut for SDR.
+                               Auto: BT.2020 for rendered HDR inputs or PQ/HLG output.
+                               SDR inputs retain source gamut for SDR output.
                                Preserve: require source gamut, fail on unsupported conversion.
   --srgb-clamp                 Alias for --export-color-space srgb (keeps HDR transfer/range)
   --no-convert-gamut           Keep scRGB / BT.709 primaries (conversion defaults on)
