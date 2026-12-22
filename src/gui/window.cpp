@@ -692,7 +692,7 @@ const char* settingProperty(QWidget* widget) {
 QList<QWidget*> MainWindow::persistentControls() const {
     return QList<QWidget*>{checkUpdates_,smoothScrolling_,autoAspect_,portraitAspect_,thumbnailFit_,mode_,preset_,avifDepth_,pngDepth_,autoBitDepth_,rawMode_,wb_,quality_,distance_,jxlEffort_,jxlXyb_,downsize_,exif_,transcode_,reconstruction_,transparencyBackground_,
         exposure_,maxEdge_,bt2020_,convertGamut_,srgbClamp_,rawExposure_,kelvin_,highlight_,shoulder_,nits_,shadows_,midtones_,highlights_,cameraLook_,linearHdr_,disableRawBoost_,rawAutoExposure_,rawProtectHighlights_,
-        convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,parallelRead_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,acceptGif_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
+        convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,parallelRead_,insertSuffix_,outputSuffix_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,acceptGif_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
         findChild<QPushButton*>("toggleOutput"),videoMode_,videoAcceptGif_,videoCodec_,videoContainer_,videoTransfer_,videoSdrGamma_,videoDepth_,videoChroma_,videoEncoder_,
         videoAudio_,videoAudioBitrate_,videoMaxEdge_,videoExposure_,videoGpuToneMapping_,animationFormat_,animationTransfer_,animationMilliseconds_,animationSlowMotion_,animationAlignment_,animationEdge_,animationAsVideo_,animationStack_,animationResize_,animationGifIndexedColor_}
         +stillTone_.settings()+videoTone_.settings();
@@ -1539,6 +1539,15 @@ QWidget* MainWindow::buildControls() {
     connect(renameConflicts_,&QCheckBox::toggled,this,&MainWindow::updateOutputSettings);
     parallelRead_=check("Parallel read (SSD)","parallelRead");destinationLayout->addWidget(parallelRead_);
     parallelRead_->setToolTip("Read image inputs in parallel. When off, one reader prefetches up to two files while conversion jobs run.");
+    insertSuffix_=check("Insert suffix","insertSuffix");
+    outputSuffix_=new QLineEdit;
+    outputSuffix_->setObjectName("outputSuffix");
+    outputSuffix_->setPlaceholderText("Filename suffix");
+    auto* suffixRow=new QHBoxLayout;
+    suffixRow->addWidget(insertSuffix_);
+    suffixRow->addWidget(outputSuffix_,1);
+    destinationLayout->addLayout(suffixRow);
+    connect(insertSuffix_,&QCheckBox::toggled,this,&MainWindow::updateOutputSettings);
     const int cores=coreCount();workers_=spin(1,cores,recommendedWorkers(cores),"parallelJobs");connect(workers_,&QSpinBox::valueChanged,this,[this](int value){outputProfiles_[videoQueueProfile_].parallelJobs=value;});auto* workerForm=new QFormLayout;workerForm->addRow("Parallel jobs",workers_);destinationLayout->addLayout(workerForm);
     threadBudget_=new QLabel;threadBudget_->setWordWrap(true);auto updateBudget=[this,cores]{threadBudget_->setText(QString("%1 CPU cores · up to %2 codec threads/job. Default jobs: CPU cores / 4 (minimum 1). Reduce jobs for large RAW files.").arg(cores).arg(std::max(1,cores/workers_->value())));};connect(workers_,&QSpinBox::valueChanged,this,updateBudget);updateBudget();destinationLayout->addWidget(threadBudget_);queueLayout->addWidget(destination);
     selected_=new QPushButton("Convert selected");selected_->setObjectName("convertSelected");selected_->setProperty("primary",true);visible_=new QPushButton("Convert all");visible_->setObjectName("convertVisible");cancel_=new QPushButton("Stop queue");cancel_->setObjectName("cancelQueue");cancel_->setToolTip("Stop pending outputs and active video or animation conversions.");
@@ -1573,6 +1582,7 @@ void MainWindow::updateMode() {
     if(animationConversionActive())updateAnimationSummary();
 }
 void MainWindow::updateOutputSettings() {
+    outputSuffix_->setEnabled(insertSuffix_->isChecked());
     overwrite_->setEnabled(!renameConflicts_->isChecked());
     output_->setEnabled(!sourceFolder_->isChecked());
     parentFolders_->setEnabled(!sourceFolder_->isChecked());
@@ -2014,6 +2024,7 @@ OutputLayout MainWindow::outputLayout(qint64 batch,bool quick) const {
     layout.format_subfolders=formatFolders_->isChecked();layout.flatten_subfolders=flattenFolders_->isChecked();
     layout.converted_subfolder=convertedFolder_->isChecked();
     layout.source_folder=sourceFolder_->isChecked();layout.rename_conflicts=renameConflicts_->isChecked();layout.preserve_original_date=preserveOriginalDate_->isChecked();
+    if(insertSuffix_->isChecked())layout.suffix=outputSuffix_->text().trimmed();
     return layout;
 }
 void MainWindow::openOutputFolder() {

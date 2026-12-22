@@ -140,6 +140,15 @@ QString outputFolder(const QString& input,const QString& directory,const QString
     else for(const auto& part:parts)folder=QDir(folder).filePath(part);
     return QDir(folder).absolutePath();
 }
+static QString withOutputSuffix(QString name,const OutputLayout& layout) {
+    if(layout.suffix.isEmpty())return name;
+    for(const auto ch:layout.suffix) {
+        if(ch.unicode()<32 || QStringLiteral(R"(<>:"/\|?*)").contains(ch))
+            throw std::invalid_argument("The output suffix contains an invalid filename character.");
+    }
+    return name.insert(name.lastIndexOf('.'),"_"+layout.suffix);
+}
+
 QVector<Job> makeJobs(const QStringList& inputs,const QString& directory,const Options& requested,const OutputLayout& layout,bool* numbered) {
     auto options=requested;
     switch(options.target) {
@@ -165,6 +174,7 @@ QVector<Job> makeJobs(const QStringList& inputs,const QString& directory,const O
     if(sdr&&options.mode==Mode::process&&options.sdr_tone_map)representation.replace(0,3,"sdr_tm");
     QString suffix=png?representation:quality+"_"+representation;
     if(options.mode==Mode::process&&options.srgb_clamp)suffix.insert(suffix.lastIndexOf('.'),"_srgb");
+    suffix=withOutputSuffix(suffix,layout);
     static const QSet<QString> rawExtensions={"dng","cr2","cr3","crw","nef","nrw","arw","sr2","srf","raf","rw2","orf","ori","pef","ptx","rwl","srw","3fr","fff","iiq","kdc","dcr","mos","mrw","x3f","raw","erf","mef","mdc"};
     auto pathKey=[](const QString& path){return QDir::cleanPath(QFileInfo(path).absoluteFilePath()).toCaseFolded();};
     QSet<QString> sources;for(const auto& input:inputs)sources.insert(pathKey(input));
@@ -206,7 +216,7 @@ QVector<Job> makeVideoJobs(const QStringList& inputs,const QString& directory,co
     Options snapshot=options;
     if(layout.rename_conflicts)snapshot.overwrite=false;
     const auto extension=videoExtension(target.container);
-    const auto suffix="_"+videoCodecName(target.codec)+"_"+videoQualityName(target)+"_"+videoTransferName(target.transfer)+"."+extension;
+    const auto suffix=withOutputSuffix("_"+videoCodecName(target.codec)+"_"+videoQualityName(target)+"_"+videoTransferName(target.transfer)+"."+extension,layout);
     for(const auto& input:inputs) {
         const auto folder=QDir(outputFolder(input,directory,extension,layout));
         const auto stem=QFileInfo(input).completeBaseName();
@@ -232,7 +242,7 @@ Job makeAnimationJob(const QString& directory,const Options& options,AnimationOu
     const auto input=target.inputs.front();
     const auto stem=QFileInfo(input).completeBaseName();
     const auto folder=QDir(outputFolder(input,directory,animationExtension(target),layout));
-    const auto suffix=animationSuffix(target);
+    const auto suffix=withOutputSuffix(animationSuffix(target),layout);
     auto output=folder.absoluteFilePath(stem+suffix);
     const auto key=[](const QString& path){return QDir::cleanPath(QFileInfo(path).absoluteFilePath()).toCaseFolded();};
     QSet<QString> sources;

@@ -33,6 +33,7 @@ struct OutputLayout {
     bool source_folder = false;
     bool rename_conflicts = false;
     bool preserve_original_date = false;
+    QString suffix;
     QSet<QString> raw_inputs; // Catalog-identified RAW, including TIFF sensor containers.
 };
 QString outputFolder(const QString& input, const QString& directory, Target target, const OutputLayout& layout);

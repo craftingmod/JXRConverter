@@ -3819,6 +3819,42 @@ private slots:
         QCOMPARE(QFileInfo(jobs[0].output).lastModified().toSecsSinceEpoch(),untouched.toSecsSinceEpoch());
         appSettings().clear();
     }
+    void outputSuffix() {
+        appSettings().clear();
+        {
+            MainWindow window;
+            auto* toggle=window.findChild<QCheckBox*>("insertSuffix");
+            auto* field=window.findChild<QLineEdit*>("outputSuffix");
+            QVERIFY(toggle && field && !toggle->isChecked() && !field->isEnabled());
+            toggle->setChecked(true);
+            QVERIFY(field->isEnabled());
+            field->setText("試作.v2");
+        }
+        {
+            MainWindow restored;
+            auto* field=restored.findChild<QLineEdit*>("outputSuffix");
+            QVERIFY(field->isEnabled());
+            QCOMPARE(field->text(),QString("試作.v2"));
+        }
+        appSettings().clear();
+        OutputLayout layout;
+        layout.suffix="試作.v2";
+        const auto dir=root("suffix");
+        const auto input=dir+"/source.jpg";
+        jxrc::Options options;
+        options.target=jxrc::Target::png;
+        const auto jobs=makeJobs({input,input},dir,options,layout);
+        QVERIFY(jobs.first().output.endsWith("source_sdr_試作.v2.png"));
+        QVERIFY(jobs.last().output.endsWith("source_2_sdr_試作.v2.png"));
+        const auto video=makeVideoJobs({dir+"/video.mp4"},dir,options,{},layout);
+        QVERIFY(QFileInfo(video.first().output).completeBaseName().endsWith("_試作.v2"));
+        AnimationOutput animation;
+        animation.inputs.append(input);
+        const auto job=makeAnimationJob(dir,options,animation,layout);
+        QVERIFY(QFileInfo(job.output).completeBaseName().endsWith("_試作.v2"));
+        layout.suffix="../escape";
+        QVERIFY_EXCEPTION_THROWN(makeJobs({input},dir,options,layout),std::invalid_argument);
+    }
     void outputLayoutAndRawNames() {
         const QString a=makeImage(root("layout/a"),"same.jpg",16,12,100),b=makeImage(root("layout/b"),"same.jpg",16,12,100);
         jxrc::Options options;options.target=jxrc::Target::avif;options.overwrite=true;
