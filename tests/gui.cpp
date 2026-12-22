@@ -385,11 +385,9 @@ private slots:
         auto* automatic=window.findChild<QComboBox*>("sdrAutoToneCurve");
         auto* threshold=window.findChild<QCheckBox*>("sdrAutoHdrThreshold");
         auto* codes=window.findChild<QCheckBox*>("sdrCodeValues");
-        auto* progressive=window.findChild<QCheckBox*>("sdrProgressiveThreshold");
         auto* abl=window.findChild<QComboBox*>("sdrThresholdAbl");
         QVERIFY(abl&&!abl->isEnabled()&&abl->currentIndex()==0);
-        QVERIFY(automatic&&threshold&&codes&&progressive);
-        QVERIFY(progressive->isChecked()&&!progressive->isEnabled());
+        QVERIFY(automatic&&threshold&&codes);
         QVERIFY(!automatic->isEnabled());
         mapper->setCurrentIndex(1);
         QVERIFY(automatic->isEnabled());
@@ -397,14 +395,21 @@ private slots:
         QVERIFY(shoulder->invertedAppearance());
         QVERIFY(window.options().sdr_shoulder_gamma==jxrc::SdrVideoGamma::srgb);
         threshold->setChecked(false);
-        QVERIFY(!progressive->isEnabled());
+        QVERIFY(!abl->isEnabled());
+        auto* adaptive=window.findChild<QCheckBox*>("sdrAutoShoulder");
+        QVERIFY(adaptive && !adaptive->isChecked());
+        adaptive->setChecked(true);
+        QVERIFY(!threshold->isEnabled() && !codes->isEnabled() && !shoulder->isEnabled());
+        QVERIFY(window.options().sdr_auto_shoulder && !window.options().sdr_auto_hdr_threshold);
+        adaptive->setChecked(false);
+        QVERIFY(threshold->isEnabled() && codes->isEnabled() && !threshold->isChecked());
         threshold->setChecked(true);automatic->setCurrentIndex(2);
         QVERIFY(abl->isEnabled());
-        abl->setCurrentIndex(1);QCOMPARE(window.options().sdr_threshold_abl_stops,.5f);
-        abl->setCurrentIndex(2);QCOMPARE(window.options().sdr_threshold_abl_stops,1.f);
-        QVERIFY(progressive->isEnabled());
-        progressive->setChecked(false);
-        QVERIFY(!window.options().sdr_progressive_threshold);
+        QCOMPARE(abl->count(),9);
+        for(int i=0;i<abl->count();++i) {
+            abl->setCurrentIndex(i);
+            QCOMPARE(window.options().sdr_threshold_abl_stops,.5f*i);
+        }
         QVERIFY(!shoulder->isEnabled()&&window.options().sdr_auto_hdr_threshold);
         QVERIFY(window.options().sdr_auto_tone_curve);
         mapper->setCurrentIndex(mapper->findData(5));

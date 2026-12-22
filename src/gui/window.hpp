@@ -54,7 +54,7 @@ protected:
 private:
     struct ToneControls {
         QGroupBox* group;
-        QCheckBox *enabled, *autoRange, *autoThreshold, *progressiveThreshold, *codeValues;
+        QCheckBox *enabled, *autoRange, *autoShoulder, *autoThreshold, *codeValues;
         QComboBox *mapper, *color, *thresholdAbl, *autoCurve, *outputGamma=nullptr;
         QSlider *shoulder, *range;
         QSpinBox* rangeInput;

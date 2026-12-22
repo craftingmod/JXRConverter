@@ -80,8 +80,8 @@ struct Options {
     int sdr_hdr_range_nits = 2000; // Ceiling in nits; a lower image peak maps to SDR white.
     bool sdr_auto_tone_curve = false; // SKIV piecewise highlight rolloff.
     SdrAutoToneMode sdr_auto_tone_mode = SdrAutoToneMode::preserve_details;
+    bool sdr_auto_shoulder = false;
     bool sdr_auto_hdr_threshold = false;
-    bool sdr_progressive_threshold = true;
     float sdr_threshold_abl_stops = 0; // Maximum automatic shoulder reduction in stops.
     // Independent of mode and transfer. Preserve requires a representable source gamut.
     ExportColorSpace export_color_space = ExportColorSpace::automatic;
