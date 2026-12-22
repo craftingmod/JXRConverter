@@ -1,3 +1,4 @@
+#include "still_gamma.h"
 #include "hdr_encode.h"
 #include "exif_metadata.h"
 #include "hdr_parallel.h"
@@ -21,11 +22,11 @@ size_t pixel_count(unsigned w,unsigned h) {
     return size_t(w)*h;
 }
 
-void import_pixels(WebPPicture& picture,const uint8_t* rgba) {
+void import_pixels(WebPPicture& picture,const uint8_t* rgba,jxrc::SdrVideoGamma) {
     check(WebPPictureImportRGBA(&picture,rgba,picture.width*4),"Cannot import WebP pixels");
 }
 
-void import_pixels(WebPPicture& picture,const float* rgba) {
+void import_pixels(WebPPicture& picture,const float* rgba,jxrc::SdrVideoGamma gamma) {
     // Pack directly into libwebp's native 0xAARRGGBB words, including hidden RGB.
     check(WebPPictureAlloc(&picture),"Cannot allocate WebP pixels");
     const size_t w=picture.width,h=picture.height;
@@ -35,8 +36,8 @@ void import_pixels(WebPPicture& picture,const float* rgba) {
             for(size_t x=0;x<w;++x) {
                 const float* p=rgba+(y*w+x)*4;
                 const uint32_t alpha=std::isfinite(p[3])?uint32_t(std::clamp(p[3],0.f,1.f)*255.f+.5f):0;
-                row[x]=(alpha<<24)|(uint32_t(linear_to_srgb_u8(p[0]))<<16)|
-                       (uint32_t(linear_to_srgb_u8(p[1]))<<8)|linear_to_srgb_u8(p[2]);
+                row[x]=(alpha<<24)|(uint32_t(still_gamma::byte(p[0],gamma))<<16)|
+                       (uint32_t(still_gamma::byte(p[1],gamma))<<8)|still_gamma::byte(p[2],gamma);
             }
         }
     });
@@ -65,7 +66,7 @@ void write_webp(unsigned w,unsigned h,const Sample* rgba,WebPData icc,
     picture.use_argb=1;
     picture.writer=WebPMemoryWrite;
     picture.custom_ptr=&encoded;
-    import_pixels(picture,rgba);
+    import_pixels(picture,rgba,quality.image_gamma);
     if(!WebPEncode(&config,&picture))
         throw std::runtime_error("WebP encode failed (codec "+std::to_string(picture.error_code)+")");
 
@@ -89,7 +90,7 @@ void write_webp(unsigned w,unsigned h,const Sample* rgba,WebPData icc,
 template<class Sample>
 void write_webp_srgb(unsigned w,unsigned h,const Sample* rgba,uhdr_color_gamut_t gamut,
                      const char* path,const StillEncodeQuality& quality) {
-    auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,gamut);
+    auto profile=still_gamma::profile(gamut,quality.image_gamma);
     const size_t prefix=ultrahdr::kICCIdentifierSize;
     check(profile && profile->getLength()>prefix,"Cannot build WebP ICC profile");
     const WebPData icc{static_cast<const uint8_t*>(profile->getData())+prefix,profile->getLength()-prefix};

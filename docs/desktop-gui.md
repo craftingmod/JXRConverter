@@ -91,6 +91,17 @@ when enabled, for example `photo_sdr_srgb.avif`.
 
 **Reset pixel processing** restores exposure, resizing, gamut conversion, and
 sRGB clamp to their defaults. It leaves quality and RAW rendering settings alone.
+
+**Output color space** follows Pixel processing. **Auto** keeps compatible direct
+exports and defaults rendered HDR sources to BT.2020, including tone-mapped SDR.
+Turn Auto off to choose SDR and HDR primaries independently. Each supports
+sRGB/BT.709, Display P3, BT.2020 and Preserve source. Manual choices take
+precedence over the earlier gamut controls and disable JPEG coefficient transfer.
+SDR gamma offers sRGB, Gamma 2.2, Gamma 2.4 and Rec.709. Gain maps use the HDR
+primaries with an sRGB base curve. PQ and HLG retain their transfer functions,
+and scRGB always uses extended BT.709. These controls apply to still exports in
+Process pixels mode. Video and GIF retain their own color handling.
+
 **Load filters** on the top toolbar restores saved searches and image filters at
 startup. It defaults off; display preferences and conversion settings still load.
 

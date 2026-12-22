@@ -3631,6 +3631,33 @@ private slots:
         }
         appSettings().clear();
     }
+    void imageOutputColor() {
+        appSettings().clear();
+        {
+            MainWindow window;
+            auto* automatic=window.findChild<QCheckBox*>("autoOutputColor");
+            auto* sdr=window.findChild<QComboBox*>("sdrColorSpace");
+            auto* hdr=window.findChild<QComboBox*>("hdrColorSpace");
+            auto* gamma=window.findChild<QComboBox*>("imageSdrGamma");
+            QVERIFY(automatic&&sdr&&hdr&&gamma);
+            QVERIFY(automatic->isChecked()&&!sdr->isEnabled()&&!hdr->isEnabled()&&!gamma->isEnabled());
+            QCOMPARE(window.options().export_color_space,jxrc::ExportColorSpace::automatic);
+            automatic->click();
+            QVERIFY(sdr->isEnabled()&&hdr->isEnabled()&&gamma->isEnabled());
+            sdr->setCurrentIndex(1);gamma->setCurrentIndex(2);
+            QCOMPARE(window.options().export_color_space,jxrc::ExportColorSpace::display_p3);
+            QCOMPARE(window.options().image_gamma,jxrc::SdrVideoGamma::gamma24);
+            auto* targets=window.findChild<QListWidget*>("conversionTargets");
+            for(int i=0;i<targets->count();++i)
+                if(targets->item(i)->data(Qt::UserRole).toInt()==int(jxrc::Target::png_hdr))
+                    targets->item(i)->setCheckState(Qt::Checked);
+            QCOMPARE(window.options().export_color_space,jxrc::ExportColorSpace::bt2020);
+            QCOMPARE(window.options().image_gamma,jxrc::SdrVideoGamma::automatic);
+            window.findChild<QComboBox*>("conversionMode")->setCurrentIndex(0);
+            QVERIFY(!automatic->isEnabled());
+        }
+        appSettings().clear();
+    }
     void srgbClampControls() {
         appSettings().clear();
         {

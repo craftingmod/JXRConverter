@@ -201,6 +201,9 @@ private:
     QSpinBox *minImageEdge_, *quality_, *jxlEffort_, *maxEdge_, *kelvin_, *nits_, *workers_;
     QDoubleSpinBox *megapixels_, *distance_, *exposure_, *rawExposure_, *highlight_, *shoulder_, *shadows_, *midtones_, *highlights_;
     QDateEdit *dateFrom_, *dateTo_;
+    QGroupBox* outputColor_;
+    QCheckBox* autoColor_;
+    QComboBox *sdrSpace_, *imageGamma_, *hdrSpace_;
     QCheckBox *autoAspect_, *portraitAspect_, *smoothScrolling_, *loadFolder_, *loadFiles_, *loadJobs_, *loadFilters_, *acceptSdr_, *acceptGif_, *metadataFilters_, *today_, *wheelChanges_, *checkUpdates_, *dateEnabled_, *recursive_, *jxlXyb_, *downsize_, *exif_, *transcode_, *formatFolders_, *convertedFolder_, *parentFolders_, *flattenFolders_, *dateFolders_, *jobFolders_, *jumpToJob_, *sourceFolder_, *renameConflicts_, *preserveOriginalDate_, *parallelRead_, *insertSuffix_, *overwrite_, *convertGamut_, *srgbClamp_, *bt2020_, *cameraLook_, *linearHdr_, *disableRawBoost_, *rawAutoExposure_, *rawProtectHighlights_, *autoBitDepth_;
     QCheckBox* includeVideos_;
     QGroupBox *custom_, *processing_, *raw_;

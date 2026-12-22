@@ -667,6 +667,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     StillEncodeQuality q(static_cast<int>(o.quality.preset),o.quality.jxl_distance,o.quality.codec_quality,
                          o.quality.avif_depth,o.quality.downsize_gainmap,o.quality.jxl_effort,
                          o.quality.avif_speed,o.quality.avif_chroma);
+    if(sdr_target&&!frame&&o.image_gamma!=SdrVideoGamma::automatic) {
+        q.image_gamma=o.image_gamma;
+        if(o.sdr_shoulder_gamma)o.sdr_shoulder_gamma=o.image_gamma;
+    }
     q.gain_map=o.gain_map;
     q.transparency_background_white=white_background(o);q.remove_alpha=remove_alpha(o);
     q.jxl_xyb=o.quality.jxl_xyb;

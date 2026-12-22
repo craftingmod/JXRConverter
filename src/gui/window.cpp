@@ -691,7 +691,7 @@ const char* settingProperty(QWidget* widget) {
 }
 QList<QWidget*> MainWindow::persistentControls() const {
     return QList<QWidget*>{checkUpdates_,smoothScrolling_,autoAspect_,portraitAspect_,thumbnailFit_,mode_,preset_,avifDepth_,pngDepth_,autoBitDepth_,rawMode_,wb_,quality_,distance_,jxlEffort_,jxlXyb_,downsize_,exif_,transcode_,reconstruction_,transparencyBackground_,
-        exposure_,maxEdge_,bt2020_,convertGamut_,srgbClamp_,rawExposure_,kelvin_,highlight_,shoulder_,nits_,shadows_,midtones_,highlights_,cameraLook_,linearHdr_,disableRawBoost_,rawAutoExposure_,rawProtectHighlights_,
+        exposure_,maxEdge_,bt2020_,convertGamut_,srgbClamp_,autoColor_,sdrSpace_,imageGamma_,hdrSpace_,rawExposure_,kelvin_,highlight_,shoulder_,nits_,shadows_,midtones_,highlights_,cameraLook_,linearHdr_,disableRawBoost_,rawAutoExposure_,rawProtectHighlights_,
         convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,parallelRead_,insertSuffix_,outputSuffix_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,acceptGif_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
         findChild<QPushButton*>("toggleOutput"),videoMode_,videoAcceptGif_,videoCodec_,videoContainer_,videoTransfer_,videoSdrGamma_,videoDepth_,videoChroma_,videoEncoder_,
         videoAudio_,videoAudioBitrate_,videoMaxEdge_,videoExposure_,videoGpuToneMapping_,animationFormat_,animationTransfer_,animationMilliseconds_,animationSlowMotion_,animationAlignment_,animationEdge_,animationAsVideo_,animationStack_,animationResize_,animationGifIndexedColor_}
@@ -1475,6 +1475,22 @@ QWidget* MainWindow::buildControls() {
     for(auto* widget:pixelControls)widget->setProperty("pixelDefault",widget->property(settingProperty(widget)));
     auto* resetPixels=new QPushButton("Reset pixel processing");resetPixels->setObjectName("resetPixelProcessing");processingForm->addRow(resetPixels);
     connect(resetPixels,&QPushButton::clicked,this,[this,pixelControls]{for(auto* widget:pixelControls){const QSignalBlocker blocker(widget);widget->setProperty(settingProperty(widget),widget->property("pixelDefault"));}updateMode();});
+    outputColor_=new QGroupBox("Output color space");
+    auto* colorForm=new QFormLayout(outputColor_);
+    autoColor_=check("Auto","autoOutputColor",true);
+    autoColor_->setToolTip("Keep compatible source colors. HDR renders default to BT.2020, including tone-mapped SDR.");
+    const QStringList spaces={"sRGB / BT.709","Display P3","BT.2020","Preserve source"};
+    sdrSpace_=combo(spaces,"sdrColorSpace");
+    imageGamma_=combo({"sRGB","Gamma 2.2","Gamma 2.4","Rec.709"},"imageSdrGamma");
+    hdrSpace_=combo(spaces,"hdrColorSpace");
+    hdrSpace_->setCurrentIndex(2);
+    hdrSpace_->setToolTip("Includes gain maps. Their SDR bases use the sRGB curve. scRGB always uses extended BT.709.");
+    colorForm->addRow(autoColor_);
+    colorForm->addRow("SDR color space",sdrSpace_);
+    colorForm->addRow("SDR gamma",imageGamma_);
+    colorForm->addRow("HDR color space",hdrSpace_);
+    layout->addWidget(outputColor_);
+    connect(autoColor_,&QCheckBox::toggled,this,&MainWindow::updateMode);
     raw_=new QGroupBox("RAW rendering");auto* rawLayout=new QFormLayout(raw_);rawMode_=combo({"Source headroom","Boost highlights","Custom"},"rawMode");rawMode_->setCurrentIndex(1);rawLayout->addRow("HDR mode",rawMode_);
     rawAutoExposure_=check("Auto exposure","rawAutoExposure");
     connect(rawAutoExposure_,&QCheckBox::toggled,this,&MainWindow::updateMode);
@@ -1583,9 +1599,13 @@ void MainWindow::updateMode() {
     shoulder_->parentWidget()->setEnabled(!(rawMode_->currentIndex()==2&&disableRawBoost_->isChecked()));
     rawProtectHighlights_->setEnabled(process&&rawAutoExposure_->isChecked());
     downsize_->setEnabled(process);
-    custom_->setEnabled(preset_->currentIndex()==4);transcode_->setEnabled(!process||(!exposure_->value()&&!maxEdge_->value()&&!srgbClamp_->isChecked()));
+    outputColor_->setEnabled(process);
+    const bool automatic=autoColor_->isChecked();
+    srgbClamp_->setEnabled(automatic);
+    for(auto* box:{sdrSpace_,imageGamma_,hdrSpace_})box->setEnabled(!automatic);
+    custom_->setEnabled(preset_->currentIndex()==4);transcode_->setEnabled(!process||(!exposure_->value()&&!maxEdge_->value()&&autoColor_->isChecked()&&!srgbClamp_->isChecked()));
     pngDepth_->setEnabled(!autoBitDepth_->isChecked());
-    convertGamut_->setEnabled(!srgbClamp_->isChecked());bt2020_->setEnabled(!srgbClamp_->isChecked());
+    convertGamut_->setEnabled(automatic&&!srgbClamp_->isChecked());bt2020_->setEnabled(automatic&&!srgbClamp_->isChecked());
     updateOutputSettings();updateCounts();
     if(animationConversionActive())updateAnimationSummary();
 }
@@ -1612,11 +1632,21 @@ Options MainWindow::optionsForTarget(Target target) const {
     o.quality.codec_quality=quality_->value();o.quality.jxl_distance=static_cast<float>(distance_->value());o.quality.avif_depth=avifDepth_->currentIndex()==0?10:avifDepth_->currentIndex()==1?12:8;o.quality.downsize_gainmap=o.mode==Mode::process&&o.quality.preset==Preset::custom&&downsize_->isChecked();o.quality.auto_bit_depth=autoBitDepth_->isChecked();o.quality.png_depth=pngDepth_->currentIndex()?16:8;
     o.quality.jxl_xyb=jxlXyb_->isChecked();
     o.quality.jxl_effort=static_cast<uint8_t>(jxlEffort_->value());
-    o.keep_exif=exif_->isChecked();o.overwrite=overwrite_->isEnabled()&&overwrite_->isChecked();o.jpeg_transcoding=transcode_->isChecked()&&target==Target::jxl&&(o.mode==Mode::preserve||(!exposure_->value()&&!maxEdge_->value()&&!srgbClamp_->isChecked()));
+    o.keep_exif=exif_->isChecked();o.overwrite=overwrite_->isEnabled()&&overwrite_->isChecked();o.jpeg_transcoding=transcode_->isChecked()&&target==Target::jxl&&(o.mode==Mode::preserve||(!exposure_->value()&&!maxEdge_->value()&&autoColor_->isChecked()&&!srgbClamp_->isChecked()));
     if(o.mode==Mode::process) {
         if(!isHdrTarget(target)||target==Target::jpeg_gainmap||target==Target::avif_gainmap||target==Target::jxl_gainmap)
             stillTone_.apply(o);
-        o.srgb_clamp=srgbClamp_->isChecked();o.exposure=static_cast<float>(exposure_->value());o.max_edge=maxEdge_->value();o.extended_bt2020=bt2020_->isChecked();o.convert_gamut=convertGamut_->isChecked();o.raw.hdr_mode=RawHdrMode(rawMode_->currentIndex());o.raw.auto_exposure=rawAutoExposure_->isChecked();o.raw.auto_exposure_protect_highlights=rawProtectHighlights_->isChecked();o.raw.shoulder=static_cast<float>(shoulder_->value());
+        const bool automatic=autoColor_->isChecked()||animationConversionActive();
+        if(!automatic && target!=Target::jxl_scrgb) {
+            constexpr ExportColorSpace spaces[]={ExportColorSpace::srgb,ExportColorSpace::display_p3,ExportColorSpace::bt2020,ExportColorSpace::preserve};
+            constexpr SdrVideoGamma curves[]={SdrVideoGamma::srgb,SdrVideoGamma::gamma22,SdrVideoGamma::gamma24,SdrVideoGamma::rec709};
+            o.export_color_space=spaces[(isHdrTarget(target)?hdrSpace_:sdrSpace_)->currentIndex()];
+            if(!isHdrTarget(target)) {
+                o.image_gamma=curves[imageGamma_->currentIndex()];
+                if(o.sdr_shoulder_gamma)o.sdr_shoulder_gamma=o.image_gamma;
+            }
+        }
+        o.srgb_clamp=automatic&&srgbClamp_->isChecked();o.exposure=static_cast<float>(exposure_->value());o.max_edge=maxEdge_->value();o.extended_bt2020=!automatic||bt2020_->isChecked();o.convert_gamut=!automatic||convertGamut_->isChecked();o.raw.hdr_mode=RawHdrMode(rawMode_->currentIndex());o.raw.auto_exposure=rawAutoExposure_->isChecked();o.raw.auto_exposure_protect_highlights=rawProtectHighlights_->isChecked();o.raw.shoulder=static_cast<float>(shoulder_->value());
         if(o.raw.hdr_mode!=RawHdrMode::source)o.raw.target_nits=static_cast<float>(nits_->value());
         if(o.raw.hdr_mode==RawHdrMode::custom){o.raw.exposure=static_cast<float>(rawExposure_->value());o.raw.white_balance=wb_->currentIndex();o.raw.kelvin=kelvin_->value();o.raw.highlight_stops=static_cast<float>(highlight_->value());o.raw.shoulder=static_cast<float>(shoulder_->value());o.raw.target_nits=static_cast<float>(nits_->value());o.raw.shadows=static_cast<float>(shadows_->value());o.raw.midtones=static_cast<float>(midtones_->value());o.raw.highlights=static_cast<float>(highlights_->value());o.raw.camera_look=cameraLook_->isChecked();o.raw.linear_hdr=linearHdr_->isChecked();if(disableRawBoost_->isChecked())o.raw.shoulder=0.f;}
     }
@@ -2322,7 +2352,7 @@ void MainWindow::updateCounts() {
     } else if(video) {
         if(videoMaxEdge_->value()>0)processingNotes.append(QString("%1 px").arg(videoMaxEdge_->value()));
         if(videoMode_->currentIndex()&&videoExposure_->value()!=0)processingNotes.append(QString("EV %1%2").arg(videoExposure_->value()>0?"+":"").arg(videoExposure_->value(),0,'g',3));
-    } else if(mode_->currentIndex()==1){if(maxEdge_->value()>0)processingNotes.append(QString("%1 px").arg(maxEdge_->value()));if(srgbClamp_->isChecked())processingNotes.append("sRGB");if(exposure_->value()!=0)processingNotes.append(QString("EV %1%2").arg(exposure_->value()>0?"+":"").arg(exposure_->value(),0,'g',3));if(rawAutoExposure_->isChecked())processingNotes.append("AE");}
+    } else if(mode_->currentIndex()==1){if(maxEdge_->value()>0)processingNotes.append(QString("%1 px").arg(maxEdge_->value()));if(autoColor_->isChecked()&&srgbClamp_->isChecked())processingNotes.append("sRGB");if(exposure_->value()!=0)processingNotes.append(QString("EV %1%2").arg(exposure_->value()>0?"+":"").arg(exposure_->value(),0,'g',3));if(rawAutoExposure_->isChecked())processingNotes.append("AE");}
     const QString progressCounts=queue_->skipped()||queue_->failed()
         ?QString("%p% (%v/%m/%1/%2)").arg(queue_->skipped()).arg(queue_->failed())
         :QString("%p% (%v/%m)");

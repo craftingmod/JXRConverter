@@ -20,6 +20,8 @@ inline bool named(ExportColorSpace space) {
 inline void validate_request(const Options& o) {
     using E=ExportColorSpace;
     const auto space=o.export_color_space;
+    if(o.image_gamma!=SdrVideoGamma::automatic && (o.mode!=Mode::process||o.jpeg_transcoding||o.image_gamma>SdrVideoGamma::srgb))
+        throw std::invalid_argument("Manual SDR gamma requires pixel processing and an explicit transfer");
     if(space>E::bt2020)throw std::invalid_argument("Invalid export color space");
     if(o.srgb_clamp && space!=E::automatic && space!=E::srgb)
         throw std::invalid_argument("--srgb-clamp conflicts with --export-color-space");
@@ -68,6 +70,7 @@ inline Policy resolve(const Options& o,ColorPrimaries source,bool scrgb,bool ext
     } else if(source==P::bt2020)policy.destination=UHDR_CG_BT_2100;
     else if(source==P::display_p3)policy.destination=UHDR_CG_DISPLAY_P3;
     else if(source==P::bt709 && !extended)policy.destination=UHDR_CG_BT_709;
+    if(o.image_gamma!=SdrVideoGamma::automatic)policy.force_render=true;
     return policy;
 }
 

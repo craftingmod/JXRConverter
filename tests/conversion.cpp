@@ -538,6 +538,21 @@ static void export_color_policy(const fs::path& dir) {
             }
         }
     }
+    for(auto gamma:{jxrc::SdrVideoGamma::rec709,jxrc::SdrVideoGamma::gamma22,jxrc::SdrVideoGamma::gamma24}) {
+        auto manual=o;manual.export_color_space=Space::display_p3;manual.image_gamma=gamma;
+        for(auto target:{Target::png,Target::webp,Target::jpeg,Target::avif,Target::jxl}) {
+            manual.target=target;
+            const auto out=dir/("manual-"+std::to_string(int(gamma))+"-"+std::to_string(int(target)));
+            session.convert(out,manual);
+            check(jxrc::inspect(out).source_primaries==jxrc::ColorPrimaries::display_p3,"Manual SDR gamut");
+            if(target==Target::png||target==Target::webp) {
+                const auto data=bytes(out);const auto image=decode_regular(data.data(),data.size());
+                std::vector<float> decoded;uhdr_color_gamut_t gamut;
+                regular_to_linear(image,decoded,gamut);
+                check(std::abs(decoded[0]-.822462f)<.006f&&std::abs(decoded[1]-.033194f)<.003f,"SDR gamma round trip");
+            }
+        }
+    }
     // Force linear processing for both SDR and HDR Display P3 sources.
     for(bool hdr:{false,true}) {
         const auto input=dir/(hdr?"p3-pq.png":"p3-sdr.png");

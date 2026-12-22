@@ -36,6 +36,7 @@ inline float bt709_oetf(float value) {
 class RenderAnalysis;
 /** One captured export quality selection; existing native callers default to High. */
 struct StillEncodeQuality {
+    jxrc::SdrVideoGamma image_gamma = jxrc::SdrVideoGamma::srgb;
     bool transparency_background_white = false;
     bool remove_alpha = false;
     int gain_map_reconstruction = 1; // jxrc::GainMapReconstruction: Off / Auto / Full.

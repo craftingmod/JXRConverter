@@ -100,6 +100,7 @@ struct Options {
     // Ordinary SDR/HDR sources keep their normal conversion behavior.
     GainMapReconstruction gain_map_reconstruction = GainMapReconstruction::automatic;
     GainMapOptions gain_map;
+    SdrVideoGamma image_gamma = SdrVideoGamma::automatic; // Keep direct SDR paths, otherwise render with sRGB.
 };
 struct Result {
     unsigned width = 0, height = 0;
