@@ -771,6 +771,11 @@ void MainWindow::saveSettings() const {
 QGroupBox* MainWindow::ToneControls::build(bool video) {
     group=new QGroupBox("SDR tone mapping");auto* toneForm=new QFormLayout(group);
     enabled=check("Tone map HDR to SDR","sdrToneMap",true);enabled->setToolTip("Map HDR highlights into SDR outputs and the SDR base of new JPEG, JXL and AVIF gain maps. HDR gain-map reconstruction remains unchanged. Off clips above 203 nits as before.");toneForm->addRow(enabled);
+    if(video) {
+        shader=check("GPU tone mapping (Vulkan)","sdrGpuShader");
+        shader->setToolTip("Use FFmpeg with libplacebo for BT.2020 PQ and HLG video. Samples frame brightness on the GPU. Unsupported inputs and settings use CPU processing.");
+        toneForm->addRow(shader);
+    }
     autoRange=check("Auto HDR range","sdrAutoHdrRange",true);autoRange->setToolTip("Use the full image range instead of the manual cap. SKIV uses its 99.94th-percentile peak by default. V2 rolls off highlights up to the measured maximum. All outputs share the prepared F32 image.");toneForm->addRow(autoRange);
     autoShoulder=check("Auto shoulder","sdrAutoShoulder");
     autoShoulder->setToolTip("Choose the shoulder from highlight detail and SDR brightness in each image or frame.");
@@ -813,6 +818,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
         "Adjust tonal exposure before SDR highlight compression. Zero is neutral. Applies only to SDR outputs and new gain-map SDR bases.");
     auto* resetTone=new QPushButton("Reset SDR tone mapping");resetTone->setObjectName("resetSdrToneMapping");toneForm->addRow(resetTone);
     QObject::connect(resetTone,&QPushButton::clicked,group,[this]{
+        if(shader)shader->setChecked(false);
         enabled->setChecked(true);autoRange->setChecked(true);autoCurve->setCurrentIndex(0);
         autoShoulder->setChecked(false);
         autoThreshold->setChecked(true);thresholdAbl->setCurrentIndex(0);codeValues->setChecked(true);
@@ -836,7 +842,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     return group;
 }
 QList<QWidget*> MainWindow::ToneControls::settings() const {
-    return {enabled,mapper,color,shoulder,range,autoRange,autoShoulder,autoThreshold,thresholdAbl,autoCurve,codeValues,shadows,midtones,highlights};
+    return {shader,enabled,mapper,color,shoulder,range,autoRange,autoShoulder,autoThreshold,thresholdAbl,autoCurve,codeValues,shadows,midtones,highlights};
 }
 void MainWindow::ToneControls::sync() {
     rangeInput->setValue(range->value());
@@ -850,6 +856,7 @@ void MainWindow::ToneControls::update() {
     const int mapperId=mapper->currentData().toInt();
     const bool tone=enabled->isChecked(),mpcvr=mapperId==6;
     const bool skiv=mapperId>=3&&mapperId<=5,customSkiv=mapperId==4||mapperId==5,manualSkiv=mapperId==5;
+    if(shader)shader->setEnabled(tone&&(skiv||mpcvr));
     const bool tonalControls=tone&&!mpcvr&&(!skiv||manualSkiv);
     const bool rangeControls=tone&&!mpcvr&&(!skiv||customSkiv);
     const bool adaptiveShoulder=customSkiv&&autoShoulder->isChecked();
@@ -1392,6 +1399,7 @@ VideoOutput MainWindow::videoTarget() const {
     output.tune=videoTune_->currentData().toString();
     output.parameters=videoParameters_->text();
     output.processPixels=videoMode_->currentIndex()==1;
+    output.gpuShader=videoTone_.shader->isEnabled()&&videoTone_.shader->isChecked();
     output.gpuToneMapping=videoGpuToneMapping_->isEnabled()&&videoGpuToneMapping_->isChecked();
     return output;
 }
