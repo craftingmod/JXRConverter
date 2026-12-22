@@ -692,7 +692,7 @@ const char* settingProperty(QWidget* widget) {
 QList<QWidget*> MainWindow::persistentControls() const {
     return QList<QWidget*>{checkUpdates_,smoothScrolling_,autoAspect_,portraitAspect_,thumbnailFit_,mode_,preset_,avifDepth_,pngDepth_,autoBitDepth_,rawMode_,wb_,quality_,distance_,jxlEffort_,jxlXyb_,downsize_,exif_,transcode_,reconstruction_,transparencyBackground_,
         exposure_,maxEdge_,bt2020_,convertGamut_,srgbClamp_,rawExposure_,kelvin_,highlight_,shoulder_,nits_,shadows_,midtones_,highlights_,cameraLook_,linearHdr_,disableRawBoost_,rawAutoExposure_,rawProtectHighlights_,
-        convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,acceptGif_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
+        convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,parallelRead_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,acceptGif_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
         findChild<QPushButton*>("toggleOutput"),videoMode_,videoAcceptGif_,videoCodec_,videoContainer_,videoTransfer_,videoSdrGamma_,videoDepth_,videoChroma_,videoEncoder_,
         videoAudio_,videoAudioBitrate_,videoMaxEdge_,videoExposure_,videoGpuToneMapping_,animationFormat_,animationTransfer_,animationMilliseconds_,animationSlowMotion_,animationAlignment_,animationEdge_,animationAsVideo_,animationStack_,animationResize_,animationGifIndexedColor_}
         +stillTone_.settings()+videoTone_.settings();
@@ -1534,6 +1534,8 @@ QWidget* MainWindow::buildControls() {
     overwrite_=check("Replace existing output files","overwrite");destinationLayout->addWidget(overwrite_);
     connect(sourceFolder_,&QCheckBox::toggled,this,&MainWindow::updateOutputSettings);
     connect(renameConflicts_,&QCheckBox::toggled,this,&MainWindow::updateOutputSettings);
+    parallelRead_=check("Parallel read (SSD)","parallelRead");destinationLayout->addWidget(parallelRead_);
+    parallelRead_->setToolTip("Read image inputs in parallel. When off, one reader prefetches up to two files while conversion jobs run.");
     const int cores=coreCount();workers_=spin(1,cores,recommendedWorkers(cores),"parallelJobs");connect(workers_,&QSpinBox::valueChanged,this,[this](int value){outputProfiles_[videoQueueProfile_].parallelJobs=value;});auto* workerForm=new QFormLayout;workerForm->addRow("Parallel jobs",workers_);destinationLayout->addLayout(workerForm);
     threadBudget_=new QLabel;threadBudget_->setWordWrap(true);auto updateBudget=[this,cores]{threadBudget_->setText(QString("%1 CPU cores · up to %2 codec threads/job. Default jobs: CPU cores / 4 (minimum 1). Reduce jobs for large RAW files.").arg(cores).arg(std::max(1,cores/workers_->value())));};connect(workers_,&QSpinBox::valueChanged,this,updateBudget);updateBudget();destinationLayout->addWidget(threadBudget_);queueLayout->addWidget(destination);
     selected_=new QPushButton("Convert selected");selected_->setObjectName("convertSelected");selected_->setProperty("primary",true);visible_=new QPushButton("Convert all");visible_->setObjectName("convertVisible");cancel_=new QPushButton("Stop queue");cancel_->setObjectName("cancelQueue");cancel_->setToolTip("Stop pending outputs and active video or animation conversions.");
@@ -2329,7 +2331,7 @@ void MainWindow::updateCounts() {
     cancel_->setEnabled(queue_->busy()||bool(routingToken_));remove_->setEnabled(selected>0&&(statusFilter_->checkedId()==1||!busy));cancelJob_->setVisible(collectionTab()==2);cancelJob_->setEnabled(collectionTab()==2&&(queue_->hasPendingBatch(viewedJob_)||queue_->hasRunningMedia(viewedJob_)));
     clear_->setToolTip("Clear the current tab");
     clear_->setEnabled(statusFilter_->checkedId()==2?false:statusFilter_->checkedId()==1?!collectionSelection().files.isEmpty():statusFilter_->checkedId()==5?!rememberedImages_.isEmpty():!busy&&(proxy_->rowCount()>0||catalog_->scanning()));
-    running_->setEnabled(queue_->busy());clearJobs_->setEnabled(!busy);workers_->setEnabled(!busy);
+    running_->setEnabled(queue_->busy());clearJobs_->setEnabled(!busy);workers_->setEnabled(!busy);parallelRead_->setEnabled(!busy);
 }
 void MainWindow::updateDetailColumns() {
     // Use loaded catalog values without triggering metadata reads. Keep Name
@@ -2606,6 +2608,7 @@ bool MainWindow::startConversion(QVector<Job> jobs,qint64 batch,bool priority,bo
     recordJob(jobs,priority,reuseJob||reuseQuick,quick);
     if(!directory.isEmpty())rememberOutputFolder(directory);
     if(quick)quickJob_=batch;
+    if(!queue_->busy())queue_->setParallelRead(parallelRead_->isChecked());
     if(priority||reuseJob||quick)queue_->enqueueNext(std::move(jobs),parallelJobs);
     else if(append)queue_->enqueue(std::move(jobs),parallelJobs);
     else queue_->start(std::move(jobs),parallelJobs);

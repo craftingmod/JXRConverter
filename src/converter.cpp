@@ -47,11 +47,12 @@ bool linear_jxl(Target t) {return t==Target::jxl_linear||t==Target::jxl_scrgb;}
 bool hlg_target(Target t) {return t==Target::png_hlg||t==Target::jxl_hlg||t==Target::avif_hlg;}
 bool gain_target(Target t) {return t==Target::jpeg_gainmap||t==Target::avif_gainmap||t==Target::jxl_gainmap;}
 bool hdr_target(Target t) {return gain_target(t)||linear_jxl(t)||output_color::display_hdr(t);}
-std::vector<uint8_t> read(const std::filesystem::path& path,const std::function<bool()>& cancelled={}) {
+std::vector<uint8_t> read(const std::filesystem::path& path,const std::function<bool()>& cancelled={},size_t limit=512u*1024*1024) {
     if(cancelled&&cancelled())throw std::runtime_error("Image read cancelled");
     std::ifstream f(path,std::ios::binary|std::ios::ate);
     require(bool(f),"Cannot open input: "+path.u8string());
     const auto n=f.tellg();require(n>0&&n<=512LL*1024*1024,"Input must be 1 byte to 512 MiB");
+    if(static_cast<size_t>(n)>limit)return {};
     std::vector<uint8_t> bytes(static_cast<size_t>(n));f.seekg(0);
     for(size_t offset=0;offset<bytes.size();) {
         if(cancelled&&cancelled())throw std::runtime_error("Image read cancelled");
@@ -316,18 +317,20 @@ BufferResult ConversionSession::convert_bytes(const Options& o,const std::functi
     return out;
 }
 
+void ConversionSession::prefetch(size_t max_bytes,const std::function<bool()>& cancelled) {
+    auto& cache=*impl_;
+    if(cache.from_memory || !cache.bytes.empty() || cache.format>=0)return;
+    require(std::filesystem::is_regular_file(cache.input),"Input must be a regular file");
+    cache.bytes=read(cache.input,cancelled,max_bytes);
+}
+
 void ConversionSession::load(const std::function<bool()>& cancelled) {
     auto& cache=*impl_;
     if(cache.format>=0)return;
     if(cancelled&&cancelled())throw std::runtime_error("Image read cancelled");
-    std::vector<uint8_t> source;
-    if(cache.from_memory) {
-        require(!cache.bytes.empty()&&cache.bytes.size()<=512u*1024*1024,"Input must be 1 byte to 512 MiB");
-        source=std::move(cache.bytes);
-    } else {
-        require(std::filesystem::is_regular_file(cache.input),"Input must be a regular file");
-        source=read(cache.input,cancelled);
-    }
+    prefetch(512u*1024*1024,cancelled);
+    const auto& source=cache.bytes;
+    require(!source.empty()&&source.size()<=512u*1024*1024,"Input must be 1 byte to 512 MiB");
     const int format=kind(source);
     const bool sequence_capable_raster=format==6&&
         ((source.size()>=6&&!std::memcmp(source.data(),"GIF",3))||
@@ -340,7 +343,7 @@ void ConversionSession::load(const std::function<bool()>& cancelled) {
         cache.integer_sdr=!info.hdr&&(format==0||format==1||format==7||
             (format==3&&!info.animated&&is_integer_jxl(source.data(),source.size())));
     }
-    cache.bytes=std::move(source);cache.format=format;
+    cache.format=format;
 }
 
 void ConversionSession::read_frames(const Options& o,const AnimationFrameReader& frame,

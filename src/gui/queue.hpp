@@ -47,6 +47,7 @@ public:
     using Convert = std::function<Result(const std::filesystem::path&, const std::filesystem::path&, const Options&)>;
     explicit ConversionQueue(QObject* parent = nullptr, Convert converter = {});
     ~ConversionQueue() override;
+    void setParallelRead(bool enabled) { if(!busy())parallelRead_=enabled; }
     void start(QVector<Job> jobs, int parallelism, int cores = coreCount());
     void enqueue(QVector<Job> jobs, int parallelism, int cores = coreCount());
     void enqueueNext(QVector<Job> jobs, int parallelism, int cores = coreCount());
@@ -74,6 +75,14 @@ signals:
     void batchFinished(int succeeded, int failed, int cancelled);
 private:
     void pump();
+    void updatePrefetch();
+    struct PendingRead {
+        std::shared_ptr<ConversionSession> session;
+        std::shared_ptr<std::atomic_bool> cancelled;
+    };
+    QHash<QString,PendingRead> upcoming_;
+    QThreadPool reader_;
+    bool parallelRead_=false;
     void cancelPendingMatching(const QSet<QString>* inputs, qint64 batch = -1);
     void recordPending(const Job&);
     void updateJobStatus(const Job&, const QString& state);

@@ -134,6 +134,9 @@ public:
     // Allow encoders to release working pixels early on the last output.
     // The source remains available if another conversion is requested.
     void set_render_reuse(bool enabled);
+    // Read compressed bytes only. Larger files stay on disk until requested.
+    // Like conversion, this must not run concurrently on the same session.
+    void prefetch(size_t max_bytes, const std::function<bool()>& cancelled = {});
     Result convert(const std::filesystem::path& output, const Options& options = {});
     BufferResult convert_bytes(const Options& options = {}, const std::function<bool()>& cancelled = {});
     // Require an animated input and publish a single file with its timing and play count.

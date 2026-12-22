@@ -3741,6 +3741,44 @@ private slots:
         QCOMPARE(finalStates.value("active"),QString("Cancelled"));QCOMPARE(finalStates.value("pending"),QString("Cancelled"));QCOMPARE(finalStates.value("other"),QString("Done"));
         queue.cancelPendingFor({"active","pending"});QCOMPARE(done.count(),1);
     }
+    void parallelReadSettingAndPrefetch() {
+        appSettings().clear();
+        {
+            MainWindow window;
+            auto* toggle=window.findChild<QCheckBox*>("parallelRead");
+            QVERIFY(toggle && !toggle->isChecked());
+            toggle->setChecked(true);
+        }
+        {MainWindow restored;QVERIFY(restored.findChild<QCheckBox*>("parallelRead")->isChecked());}
+        appSettings().clear();
+        const auto dir=root("read-ahead");
+        QDir().mkpath(dir);
+        QStringList paths;
+        for(int i=0;i<5;++i)paths.append(makeImage(dir,QString("%1.jpg").arg(i),32,24,100));
+        jxrc::Options options;options.mode=jxrc::Mode::process;options.target=jxrc::Target::png;
+        ConversionQueue queue;
+        QSignalSpy done(&queue,&ConversionQueue::batchFinished);
+        const auto serial=makeJobs(paths,dir+"/serial",options);
+        queue.start(serial,1,2);
+        QTRY_COMPARE(done.count(),1);
+        QCOMPARE(done.last()[0].toInt(),5);
+        queue.setParallelRead(true);
+        const auto parallel=makeJobs(paths,dir+"/parallel",options);
+        queue.start(parallel,2,2);
+        QTRY_COMPARE(done.count(),2);
+        QCOMPARE(done.last()[0].toInt(),5);
+        for(int i=0;i<5;++i) {
+            QFile a(serial[i].output),b(parallel[i].output);
+            QVERIFY(a.open(QIODevice::ReadOnly)&&b.open(QIODevice::ReadOnly));
+            QCOMPARE(a.readAll(),b.readAll());
+        }
+        jxrc::ConversionSession small(QFileInfo(paths.first()).filesystemFilePath()),buffered(QFileInfo(paths.first()).filesystemFilePath());
+        small.prefetch(1);
+        buffered.prefetch(1024*1024);
+        QVERIFY(QFile::remove(paths.first()));
+        QVERIFY_EXCEPTION_THROWN(small.convert_bytes(options),std::exception);
+        QVERIFY(!buffered.convert_bytes(options).data.empty());
+    }
     void preserveOriginalDate() {
         appSettings().clear();
         {
