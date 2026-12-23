@@ -91,7 +91,8 @@ when enabled, for example `photo_sdr_srgb.avif`.
 
 **Preview tone mapping** opens the first selected image, or the first visible
 image if none is selected. When the list has no images, choose a file directly.
-Drag the divider to compare SKIV (piecewise) at a fixed 50% linear shoulder
+Click another image in the grid or table to change the preview. Press Space or
+click the image icon to switch between full views. Drag the divider to compare SKIV (piecewise) at a fixed 50% linear shoulder
 (101.5 nits) on the left with your current settings on the right. Both sides
 share the same viewport and source processing. You can keep editing the main
 window. The preview uses an in-memory SDR render capped at 1600 pixels on the

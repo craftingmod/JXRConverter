@@ -790,13 +790,6 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     thresholdAbl=combo({"Off","0.5 stop","1 stop","1.5 stops","2 stops","2.5 stops","3 stops","3.5 stops","4 stops"},"sdrThresholdAbl");
     thresholdAbl->setToolTip("Lower the automatic shoulder by up to the selected number of stops in bright scenes.");
     toneForm->addRow("Threshold ABL",thresholdAbl);
-    autoCurve=combo({"Off","Bright highlight","Preserve details"},"sdrAutoToneCurve");
-    autoCurve->setToolTip("Compress isolated peaks above the main HDR range. Preserve details also tones down broad HDR regions based on their area and brightness.");
-    toneForm->addRow("Auto tone curve",autoCurve);
-    curveMode=combo({"Piecewise (SDR)","Piecewise (HDR)","Full range"},"sdrToneCurveMode");
-    curveMode->setCurrentIndex(2);
-    curveMode->setToolTip("Full range adjusts the entire image before compression. Piecewise adjusts below the shoulder (SDR) or above it (HDR).");
-    toneForm->addRow("Tone curve mode",curveMode);
     mapper=combo({"SKIV · full details, dimmed image","SKIV (piecewise) · highlight details","SKIV (manual)","MPCVR","Logarithmic · preserve colors","Extended Reinhard","Reinhard · smooth highlights"},"sdrToneMapper");
     // Stable IDs retain selections saved before the visual list was reordered.
     const int mapperIds[]={3,4,5,6,0,1,2};for(int i=0;i<mapper->count();++i)mapper->setItemData(i,mapperIds[i]);
@@ -812,6 +805,13 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     range=new QSlider(Qt::Horizontal);range->setObjectName("sdrHdrRangeNits");range->setRange(204,10000);range->setSingleStep(50);range->setPageStep(500);range->setValue(2000);rangeInput=spin(204,10000,2000,"sdrHdrRangeInput");rangeInput->setSingleStep(50);rangeInput->setSuffix(" nits");auto* rangeRow=new QHBoxLayout;rangeRow->addWidget(range,1);rangeRow->addWidget(rangeInput);toneForm->addRow("HDR range cap",rangeRow);
     QObject::connect(range,&QSlider::valueChanged,rangeInput,&QSpinBox::setValue);QObject::connect(rangeInput,&QSpinBox::valueChanged,range,&QSlider::setValue);
     rangeInput->setToolTip("Maximum HDR range mapped into SDR. If the image peak is lower, that peak maps to SDR white. Brighter pixels above the cap clip.");
+    autoCurve=combo({"Off","Bright highlight","Preserve details"},"sdrAutoToneCurve");
+    autoCurve->setToolTip("Compress isolated peaks above the main HDR range. Preserve details also tones down broad HDR regions based on their area and brightness.");
+    toneForm->addRow("Auto tone (HDR)",autoCurve);
+    curveMode=combo({"Piecewise (SDR)","Piecewise (HDR)","Full range"},"sdrToneCurveMode");
+    curveMode->setCurrentIndex(2);
+    curveMode->setToolTip("Full range adjusts the entire image before compression. Piecewise adjusts below the shoulder (SDR) or above it (HDR).");
+    toneForm->addRow("Tone curve mode",curveMode);
     const auto updateControls=[this]{update();};
     QObject::connect(mapper,&QComboBox::currentIndexChanged,group,updateControls);
     for(auto* toggle:{enabled,autoRange,autoShoulder,autoThreshold,codeValues})QObject::connect(toggle,&QCheckBox::toggled,group,updateControls);
@@ -1110,7 +1110,7 @@ QWidget* MainWindow::buildAnimationControls() {
     const auto toneSummary=[&](QVBoxLayout* section,auto& entries,const ToneControls& tone) {
         summary(section,entries,"SDR tone mapping",{{"HDR tone mapping",tone.enabled},{"Tone mapper",tone.mapper},
             {"Auto shoulder",tone.autoShoulder},{"Reserve HDR code values",tone.codeValues},{"SDR shoulder",tone.shoulder},{"Auto HDR range",tone.autoRange},{"HDR range cap",tone.range},
-            {"Color mapping",tone.color},{"Auto HDR threshold",tone.autoThreshold},{"Threshold ABL",tone.thresholdAbl},{"Auto tone curve",tone.autoCurve},{"Tone curve mode",tone.curveMode},{"Shadows",tone.shadows},
+            {"Color mapping",tone.color},{"Auto HDR threshold",tone.autoThreshold},{"Threshold ABL",tone.thresholdAbl},{"Auto tone (HDR)",tone.autoCurve},{"Tone curve mode",tone.curveMode},{"Shadows",tone.shadows},
             {"Midtones",tone.midtones},{"Highlights",tone.highlights}});
     };
     summary(imageSettings,animationImageSummary_,"Quality and source settings",{{"Quality preset",preset_},{"JPEG / AVIF / WebP quality",quality_},{"JXL distance",distance_},{"JXL effort",jxlEffort_},
@@ -1479,6 +1479,11 @@ QWidget* MainWindow::buildControls() {
         if(path.isEmpty())path=QFileDialog::getOpenFileName(this,"Choose preview image");
         if(path.isEmpty())return;
         auto* dialog=new TonePreview(this,path,[this]{return optionsForTarget(Target::png);});
+        for(auto* view:QList<QAbstractItemView*>{list_,table_})
+            connect(view,&QAbstractItemView::clicked,dialog,[dialog](const QModelIndex& index){
+                const auto clicked=index.data(Catalog::PathRole).toString();
+                if(!supportedVideoFile(clicked))dialog->selectImage(clicked);
+            });
         for(auto* section:{stillTone_.group,processing_,outputColor_,raw_}) {
             const auto refresh=[dialog,reset=section!=stillTone_.group]{dialog->refresh(reset);};
             for(auto* widget:section->findChildren<QCheckBox*>())connect(widget,&QCheckBox::toggled,dialog,refresh);

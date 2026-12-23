@@ -7,6 +7,8 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QSlider>
+#include <QShortcut>
+#include <QToolButton>
 #include <QThread>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -86,10 +88,35 @@ public:
         viewport=new ToneComparison(slider);
         layout->addWidget(viewport,1);
         layout->addWidget(slider);
+        auto* footer=new QHBoxLayout;
+        auto* toggle=new QToolButton;
+        toggle->setObjectName("togglePreviewImage");
+        toggle->setAutoRaise(true);
+        toggle->setToolTip("Toggle images (Space)");
+        toggle->setAccessibleName("Toggle images");
+        QPixmap icon(40,40);
+        icon.fill(Qt::transparent);
+        QPainter pen(&icon);
+        pen.setRenderHint(QPainter::Antialiasing);
+        pen.setPen(QPen(palette().buttonText(),3));
+        pen.drawRoundedRect(3,6,34,28,4,4);
+        pen.drawEllipse(QPoint(13,15),3,3);
+        pen.drawPolyline(QPolygon({{4,30},{15,21},{20,25},{27,17},{36,27}}));
+        pen.end();
+        toggle->setIcon(icon);
+        toggle->setIconSize(QSize(20,20));
+        auto* space=new QShortcut(QKeySequence(Qt::Key_Space),this);
+        space->setAutoRepeat(false);
+        connect(space,&QShortcut::activated,toggle,&QToolButton::click);
+        connect(toggle,&QToolButton::clicked,this,[slider]{
+            slider->setValue(slider->value()==0?slider->maximum():0);
+        });
+        footer->addWidget(toggle);
         status=new QLabel;
         status->setObjectName("tonePreviewStatus");
         status->setWordWrap(true);
-        layout->addWidget(status);
+        footer->addWidget(status,1);
+        layout->addLayout(footer);
         debounce.setSingleShot(true);
         connect(&debounce,&QTimer::timeout,this,[this]{render();});
         worker->moveToThread(&thread);
@@ -101,6 +128,13 @@ public:
         stopping=true;
         thread.quit();
         thread.wait();
+    }
+    void selectImage(const QString& selected) {
+        if(selected.isEmpty()||selected==path)return;
+        path=selected;
+        setWindowTitle("Tone mapping preview — "+QFileInfo(path).fileName());
+        viewport->display({},{});
+        refresh(true);
     }
     void refresh(bool resetReference=false) {
         if(resetReference)++referenceVersion;
@@ -122,12 +156,16 @@ private:
         options.quality.png_depth=16;
         options.keep_exif=false;
         const auto request=version.load();
-        QMetaObject::invokeMethod(worker,[this,options,request,ref=referenceVersion] {
+        QMetaObject::invokeMethod(worker,[this,options,request,source=path,ref=referenceVersion] {
             if(stopping||request!=version)return;
             QString error;
             QImage live;
             try {
-                if(!session)session=std::make_unique<ConversionSession>(std::filesystem::u8path(path.toUtf8().constData()));
+                if(source!=cachedSource) {
+                    session=std::make_unique<ConversionSession>(std::filesystem::u8path(source.toUtf8().constData()));
+                    cachedSource=source;
+                    reference={};
+                }
                 if(reference.isNull()||cachedVersion!=ref) {
                     auto fixed=options;
                     fixed.sdr_tone_map=true;
@@ -147,7 +185,7 @@ private:
             QMetaObject::invokeMethod(this,[this,request,fixed=reference,live,error] {
                 if(request!=version)return;
                 viewport->display(fixed,live);
-                status->setText(error.isEmpty()?"Drag the divider to compare":error);
+                status->setText(error.isEmpty()?"Press Space to toggle images":error);
             },Qt::QueuedConnection);
         },Qt::QueuedConnection);
     }
@@ -170,6 +208,7 @@ private:
     QObject* worker=new QObject;
     // Only the worker accesses the source session and reference cache.
     std::unique_ptr<ConversionSession> session;
+    QString cachedSource;
     QImage reference;
     unsigned cachedVersion=0;
 };

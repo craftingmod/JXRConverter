@@ -332,7 +332,7 @@ private slots:
         auto* view=dialog->findChild<QWidget*>("toneComparison");
         QVERIFY(view&&status);
         QTRY_VERIFY(status->text()!="Rendering…");
-        QCOMPARE(status->text(),QString("Drag the divider to compare"));
+        QCOMPARE(status->text(),QString("Press Space to toggle images"));
         const auto before=view->grab().toImage();
         window.findChild<QCheckBox*>("sdrToneMap")->setChecked(false);
         QCOMPARE(status->text(),QString("Rendering…"));
@@ -344,6 +344,22 @@ private slots:
         const auto current=view->grab().toImage();
         QCOMPARE(reference.pixelColor(reference.width()/4,reference.height()/2),before.pixelColor(before.width()/4,before.height()/2));
         QVERIFY(reference!=current);
+        dialog->findChild<QToolButton*>("togglePreviewImage")->click();
+        QCOMPARE(slider->value(),1000);
+        dialog->activateWindow();
+        QTRY_VERIFY(dialog->isActiveWindow());
+        QTest::keyClick(slider,Qt::Key_Space);
+        QCOMPARE(slider->value(),0);
+        const auto second=makeImage(root("preview"),"second.jpg",100,100,100);
+        window.addPaths({second});QTRY_COMPARE(window.filterModel()->rowCount(),2);
+        const int row=window.filterModel()->index(0,0).data(Catalog::PathRole).toString()==second?0:1;
+        auto* list=window.findChild<FileListView*>("fileList");
+        const auto index=window.filterModel()->index(row,0);
+        list->scrollTo(index);
+        QTRY_VERIFY(!list->visualRect(index).isEmpty());
+        QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualRect(index).center());
+        QVERIFY(dialog->windowTitle().endsWith("second.jpg"));
+        QTRY_COMPARE(status->text(),QString("Press Space to toggle images"));
         dialog->close();
         QTRY_VERIFY(!window.findChild<QWidget*>("tonePreview"));
     }

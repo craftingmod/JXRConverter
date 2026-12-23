@@ -25,6 +25,9 @@
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QScreen>
+#include <QShortcut>
+#include <QKeyEvent>
 #include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -300,6 +303,9 @@ public:
         }
         playbackRow->addStretch();
         layout->addLayout(playbackRow);
+        auto* space=new QShortcut(QKeySequence(Qt::Key_Space),this);
+        space->setAutoRepeat(false);
+        connect(space,&QShortcut::activated,play_,&QPushButton::click);
 
         auto* timeRow=new QHBoxLayout;
         clock_=new QLabel;
@@ -312,6 +318,7 @@ public:
         time_->setText(timecode(0));
         time_->setValidator(new QRegularExpressionValidator(timecodePattern(),time_));
         time_->setEnabled(false);
+        time_->installEventFilter(this);
         timeRow->addWidget(time_);
         layout->addLayout(timeRow);
 
@@ -403,6 +410,18 @@ public:
     }
 
 private:
+    // A line edit claims printable shortcuts before the window sees them.
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        if(watched==time_&&event->type()==QEvent::KeyPress) {
+            auto* key=static_cast<QKeyEvent*>(event);
+            if(key->key()==Qt::Key_Space&&key->modifiers()==Qt::NoModifier) {
+                if(!key->isAutoRepeat())play_->click();
+                return true;
+            }
+        }
+        return QDialog::eventFilter(watched,event);
+    }
+
     enum class Operation { idle, probe, preview, grab };
     enum class FrameAction { save, saveAs, convert };
 
@@ -500,7 +519,7 @@ private:
             auto image=QImage(pixels,playbackSize_.width(),playbackSize_.height(),stride,QImage::Format_RGB888).copy();
             playbackBytes_.remove(0,frames*frameBytes);
             if(!playbackColor_.isIdentity())image.applyColorTransform(playbackColor_);
-            preview_->setImage(std::move(image),stream_.displayAspect);
+            displayFrame(std::move(image));
             if(position!=seek_->value()) {
                 const QSignalBlocker blocker(seek_);
                 seek_->setValue(position);
@@ -581,8 +600,28 @@ private:
         }
     }
 
+    void displayFrame(QImage image) {
+        if(image.isNull())return;
+        // The probed display aspect includes rotation and non-square pixels.
+        const double aspect=stream_.displayAspect>0?stream_.displayAspect:double(image.width())/image.height();
+        if(!initialSizeSet_) {
+            initialSizeSet_=true;
+            layout()->activate();
+            const QSize chrome=size()-preview_->size();
+            const QRect bounds=screen()->availableGeometry();
+            const QSize limit=bounds.size()*.90-chrome;
+            const int w=std::min(limit.width(),std::max(previewSize.width(),minimumWidth()-chrome.width()));
+            const QSize fit=QSizeF(aspect,1).scaled(QSizeF(w,limit.height()),Qt::KeepAspectRatio).toSize();
+            resize(fit+chrome);
+            const QRect frame=frameGeometry();
+            move(std::clamp(frame.left(),bounds.left(),std::max(bounds.left(),bounds.right()-frame.width()+1)),
+                 std::clamp(frame.top(),bounds.top(),std::max(bounds.top(),bounds.bottom()-frame.height()+1)));
+        }
+        preview_->setImage(std::move(image),aspect);
+    }
+
     void showPreview(const QByteArray& png,const QString& log) {
-        preview_->setImage(framePreview(png,stream_,previewSize.width()),stream_.displayAspect);
+        displayFrame(framePreview(png,stream_,previewSize.width()));
         const auto frameTime=frameTimestampUs(log);
         framePosition_=frameTime>=0?int((frameTime+500)/1000):decodePosition_;
         const auto transfer=stream_.dolbyVision?"Dolby Vision → PQ":stream_.transfer==16?"PQ":stream_.transfer==18?"HLG":"SDR";
@@ -703,6 +742,7 @@ private:
     QByteArray playbackBytes_, playbackLog_;
     QQueue<int> playbackTimes_;
     FramePreview* preview_;
+    bool initialSizeSet_=false;
     QLabel *clock_, *status_;
     QSlider* seek_;
     QLineEdit* time_;
