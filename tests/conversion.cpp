@@ -579,6 +579,41 @@ static void export_color_policy(const fs::path& dir) {
             }
         }
     }
+    for(auto gamma:{jxrc::SdrVideoGamma::rec709,jxrc::SdrVideoGamma::gamma22,jxrc::SdrVideoGamma::gamma24}) {
+        auto manual=o;manual.export_color_space=Space::display_p3;manual.image_gamma=gamma;
+        for(auto target:{Target::png,Target::webp,Target::jpeg,Target::avif,Target::jxl}) {
+            manual.target=target;
+            const auto out=dir/("manual-"+std::to_string(int(gamma))+"-"+std::to_string(int(target)));
+            session.convert(out,manual);
+            check(jxrc::inspect(out).source_primaries==jxrc::ColorPrimaries::display_p3,"Manual SDR gamut");
+            if(target==Target::png||target==Target::webp) {
+                const auto data=bytes(out);const auto image=decode_regular(data.data(),data.size());
+                std::vector<float> decoded;uhdr_color_gamut_t gamut;
+                regular_to_linear(image,decoded,gamut);
+                check(std::abs(decoded[0]-.822462f)<.006f&&std::abs(decoded[1]-.033194f)<.003f,"SDR gamma round trip");
+            }
+        }
+    }
+    // Force linear processing for both SDR and HDR Display P3 sources.
+    for(bool hdr:{false,true}) {
+        const auto input=dir/(hdr?"p3-pq.png":"p3-sdr.png");
+        check(encode_png_f32(8,8,pixels.data(),UHDR_CG_DISPLAY_P3,hdr?16:13,16,
+            input.string().c_str(),StillEncodeQuality(0))==0,"P3 fixture");
+        jxrc::ConversionSession p3(input);
+        auto render=o;
+        render.exposure=.1f;
+        for(auto target:{Target::png,Target::jxl_linear}) {
+            render.target=target;
+            render.sdr_tone_map=hdr && target==Target::png;
+            for(auto space:{Space::automatic,Space::preserve,Space::display_p3,Space::srgb}) {
+                render.export_color_space=space;
+                const auto out=dir/"p3-render";
+                p3.convert(out,render);
+                const auto expected=space==Space::srgb?"BT.709":hdr && space==Space::automatic?"BT.2020":"Display P3";
+                check(jxrc::inspect(out).primaries==expected,"Rendered P3 source gamut");
+            }
+        }
+    }
     // Perturb the red colorant of a valid matrix ICC. It remains renderable
     // by the CMS but cannot be expressed by the encoder's three RGB gamuts.
     const auto profileSource=dir/"policy-icc.jpg";
@@ -1248,7 +1283,7 @@ static void webp_outputs(const fs::path& dir) {
     check(!fs::exists(clipped),"WebP published out of Preserve mode HDR failure");
     o.mode=jxrc::Mode::process;
     jxrc::ConversionSession session(hdr);session.convert(clipped,o);
-    o.sdr_tone_map=true;o.sdr_tone_mapper=jxrc::SdrToneMapper::logarithmic;o.sdr_auto_tone_curve=false;
+    o.sdr_tone_map=true;o.sdr_tone_mapper=jxrc::SdrToneMapper::logarithmic;
     session.convert(toned,o);
     const auto before=load(clipped),after=load(toned);
     check(!jxrc::inspect(toned).hdr&&before.pixels[4]==255&&after.pixels[4]<255,"WebP did not use the SDR tone map");
@@ -2068,7 +2103,7 @@ static void mpcvr_tone_mapping(const fs::path& dir) {
     for(unsigned i=0;i<4;++i)check(sample(i*4+3)==32768,"MPCVR changed straight alpha");
 
     o.sdr_shoulder=.91f;o.sdr_hdr_range_nits=300;o.sdr_auto_hdr_range=false;
-    o.sdr_auto_tone_curve=false;o.sdr_color_mapping=jxrc::SdrColorMapping::per_channel;
+    o.sdr_color_mapping=jxrc::SdrColorMapping::per_channel;
     o.sdr_shadows=.8f;o.sdr_midtones=-.7f;o.sdr_highlights=.9f;
     const auto edited=dir/"mpcvr-ignored-controls.png";
     jxrc::convert(source,edited,o);
@@ -2085,65 +2120,8 @@ static void mpcvr_tone_mapping(const fs::path& dir) {
 }
 
 static void sdr_tone_mapping(const fs::path& dir) {
-    check(jxrc::Options{}.sdr_auto_tone_curve,"Auto tone curve should default to on");
     check(jxrc::Options{}.sdr_color_mapping==jxrc::SdrColorMapping::luminance,"Default SDR color mapping");
     const std::array<float,3> luma={.2126f,.7152f,.0722f};
-    const std::vector<float> dim={.14f,.14f,.14f,1.f,4.f,4.f,4.f,0.f};
-    const std::vector<float> brightSdr={.9f,.9f,.9f,1.f,.85f,.85f,.85f,1.f};
-    std::vector<float> darkBacklit;
-    for(int i=0;i<60;++i)darkBacklit.insert(darkBacklit.end(),{.02f,.02f,.02f,1.f});
-    for(int i=0;i<40;++i)darkBacklit.insert(darkBacklit.end(),{1.2f,1.2f,1.2f,1.f});
-    std::vector<float> nightNeon;
-    for(int i=0;i<85;++i)nightNeon.insert(nightNeon.end(),{.015f,.015f,.015f,1.f});
-    for(int i=0;i<15;++i)nightNeon.insert(nightNeon.end(),{5.f,5.f,5.f,1.f});
-    std::vector<float> mildSunny;
-    for(int i=0;i<30;++i)mildSunny.insert(mildSunny.end(),{.08f,.08f,.08f,1.f});
-    for(int i=0;i<50;++i)mildSunny.insert(mildSunny.end(),{.35f,.35f,.35f,1.f});
-    for(int i=0;i<20;++i)mildSunny.insert(mildSunny.end(),{1.6f,1.6f,1.6f,1.f});
-    const std::vector<float> halfHdr={.4f,.4f,.4f,1.f,4.f,4.f,4.f,1.f};
-    check(!analyze_auto_sdr_tone(dim,luma).active(),"Invisible HDR triggered automatic tone curve");
-    check(!analyze_auto_sdr_tone(brightSdr,luma).active(),"Pure SDR scene triggered automatic tone curve");
-    check(!analyze_auto_sdr_tone(darkBacklit,luma).active(),"Dark backlit scene triggered automatic tone curve");
-    check(!analyze_auto_sdr_tone(nightNeon,luma).active(),"Dark night scene with HDR lights triggered automatic tone curve");
-    const auto mildTone=analyze_auto_sdr_tone(mildSunny,luma);
-    const auto brightTone=analyze_auto_sdr_tone(halfHdr,luma);
-    check(mildTone.active()&&brightTone.active()&&brightTone.strength_ev>mildTone.strength_ev&&brightTone.strength_ev<=1.2001f,"Auto tone curve did not scale within the -1.2 EV limit");
-    // Preserve deep shadows and extreme highlights while strictly increasing across 0..10000 nits.
-    {
-        float sr=.005f,sg=.005f,sb=.005f;
-        apply_auto_sdr_tone(sr,sg,sb,brightTone,luma);
-        check(sr==.005f&&sg==.005f&&sb==.005f,"Auto tone curve altered deep shadows");
-        float hr=25.f,hg=25.f,hb=25.f;
-        apply_auto_sdr_tone(hr,hg,hb,brightTone,luma);
-        check(hr==25.f&&hg==25.f&&hb==25.f,"Auto tone curve altered extreme highlights");
-        float mr=1.2f,mg=.6f,mb=.3f;
-        apply_auto_sdr_tone(mr,mg,mb,brightTone,luma);
-        check(mr<1.2f&&std::abs(mg/mr-.5f)<1e-6f&&std::abs(mb/mr-.25f)<1e-6f,"Auto tone curve failed to dim midtones or changed hue");
-        float prev=-1.f;
-        for(int k=-600;k<=550;++k) {
-            float v=std::exp2(float(k)*.01f),r=v,g=v,b=v;
-            apply_auto_sdr_tone(r,g,b,brightTone,luma);
-            check(r>prev,"Auto tone curve is not strictly monotonic");
-            prev=r;
-        }
-    }
-    const auto mapper=jxrc::SdrToneMapper::reinhard;
-    const auto mapping=jxrc::SdrColorMapping::max_rgb;
-    const auto automatic=tone_map_sdr_base(halfHdr,.5f,406.f,mapper,mapping,luma,{.2f,.3f,.7f},false,true);
-    const auto automaticIgnoredMid=tone_map_sdr_base(halfHdr,.5f,406.f,mapper,mapping,luma,{.2f,-.9f,.7f},false,true);
-    const auto automaticNoShadows=tone_map_sdr_base(halfHdr,.5f,406.f,mapper,mapping,luma,{0.f,.3f,.7f},false,true);
-    const auto manualNeutral=tone_map_sdr_base(halfHdr,.5f,406.f,mapper,mapping,luma,{.2f,0.f,.7f},false,false);
-    check(automatic==automaticIgnoredMid,"Auto curve used manual midtones");
-    check(automatic!=automaticNoShadows,"Auto curve discarded manual shadows/highlights");
-    check(automatic[0]<manualNeutral[0],"Auto curve did not dim bright HDR midtones");
-    const auto automaticSkiv=tone_map_skiv_manual(halfHdr,0,.5f,406.f,mapping,luma,{.2f,.3f,.7f},true);
-    const auto automaticSkivIgnoredMid=tone_map_skiv_manual(halfHdr,0,.5f,406.f,mapping,luma,{.2f,-.9f,.7f},true);
-    const auto manualSkivNeutral=tone_map_skiv_manual(halfHdr,0,.5f,406.f,mapping,luma,{.2f,0.f,.7f},false);
-    check(automaticSkiv==automaticSkivIgnoredMid,"SKIV manual auto curve used manual midtones");
-    check(automaticSkiv[0]<manualSkivNeutral[0],"SKIV manual auto curve did not dim bright HDR midtones");
-    const auto backlitAuto=tone_map_skiv_manual(darkBacklit,0,.5f,2000.f,mapping,luma,{},true);
-    const auto backlitOff=tone_map_skiv_manual(darkBacklit,0,.5f,2000.f,mapping,luma,{},false);
-    check(backlitAuto==backlitOff,"SKIV manual auto curve dimmed a dark backlit scene");
     const std::vector<float> zoneInput={.03f,.02f,.01f,.4f,.4f,.3f,.2f,.8f,4.f,3.f,2.f,1.f};
     const auto neutralZones=tone_map_sdr_base(zoneInput,.67f,1000.f);
     const auto shadowZones=tone_map_sdr_base(zoneInput,.67f,1000.f,jxrc::SdrToneMapper::logarithmic,jxrc::SdrColorMapping::max_rgb,{.2126f,.7152f,.0722f},{.5f,0,0},true);
@@ -2165,7 +2143,7 @@ static void sdr_tone_mapping(const fs::path& dir) {
     const auto log=jxrc::SdrToneMapper::logarithmic;
     const std::vector<float> ictcpInput={.3f,.2f,.1f,.4f,3.f,1.5f,.5f,.6f,peak,peak,peak,.8f,6.f,.2f,-.2f,1.f};
     const auto ictcp709=tone_map_sdr_base(ictcpInput,.5f,1000.f,log,ictcp);
-    const auto ictcp2020=tone_map_sdr_base(ictcpInput,.5f,1000.f,log,ictcp,{.2627f,.6780f,.0593f},{},false,false,2);
+    const auto ictcp2020=tone_map_sdr_base(ictcpInput,.5f,1000.f,log,ictcp,{.2627f,.6780f,.0593f},{},false,2);
     const auto ictcpSkiv=tone_map_skiv_manual(ictcpInput,0,.5f,1000.f,ictcp,luma,{});
     for(const auto* result:{&ictcp709,&ictcp2020,&ictcpSkiv}) {
         check(std::equal(result->begin(),result->begin()+4,ictcpInput.begin()),"ICtCp altered below-shoulder SDR pixels");
@@ -2205,7 +2183,7 @@ static void sdr_tone_mapping(const fs::path& dir) {
     jxrc::ConversionSession session(source);
     jxrc::Options o;o.mode=jxrc::Mode::process;o.quality.preset=jxrc::Preset::lossless;o.target=jxrc::Target::png;
     const auto clipped=dir/"tone-clipped.png";session.convert(clipped,o);
-    o.sdr_tone_map=true;o.sdr_tone_mapper=jxrc::SdrToneMapper::logarithmic;o.sdr_auto_tone_curve=false;o.sdr_shoulder=.8f;o.sdr_hdr_range_nits=1000;
+    o.sdr_tone_map=true;o.sdr_tone_mapper=jxrc::SdrToneMapper::logarithmic;o.sdr_shoulder=.8f;o.sdr_hdr_range_nits=1000;
     const auto toned=dir/"tone-mapped.png";session.convert(toned,o);
     auto decode_sdr=[](const fs::path& path) {
         const auto data=bytes(path);const auto raster=decode_regular(data.data(),data.size());
@@ -2301,6 +2279,40 @@ static void skiv_tone_mapping(const fs::path& dir) {
     auto hidden=input;hidden.insert(hidden.end(),{1000000,1000000,1000000,0});
     const auto invisible=tone_map_skiv_base(hidden,0,false,.67f,2000.f);
     check(std::equal(stock.begin(),stock.end(),invisible.begin())&&invisible.back()==0,"Invisible RGB changed SKIV peak or alpha");
+    // A single sun over a sky should leave contrast for both sky and sun.
+    std::vector<float> sky;
+    for(int i=0;i<1000;++i) {
+        const float v=i<500?.3f:2.f;
+        sky.insert(sky.end(),{v,v,v,1.f});
+    }
+    const auto halfSky=skiv::analyze_hdr(sky,skiv::rgb709_xyz,10000,false);
+    auto fullSky=sky;
+    for(size_t i=0;i<500*4;i+=4)fullSky[i]=fullSky[i+1]=fullSky[i+2]=2.f;
+    const auto full=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false);
+    const auto brightAbl=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false,.5);
+    check(std::abs(brightAbl.automatic_knee(jxrc::SdrVideoGamma::srgb)-full.automatic_knee(jxrc::SdrVideoGamma::srgb)/std::sqrt(2.))<.001,
+          "Full-frame HDR should lower the knee by only half a stop");
+    const auto oneStop=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false,1.);
+    check(std::abs(oneStop.automatic_knee({})-full.shoulder*.5)<1e-6,"One stop should halve the automatic knee");
+    auto dim=fullSky;
+    for(size_t i=4;i<dim.size();i+=4)dim[i]=dim[i+1]=dim[i+2]=.05f;
+    const auto dimAbl=skiv::analyze_hdr(dim,skiv::rgb709_xyz,10000,false,.5);
+    check(dimAbl.automatic_knee({})==dimAbl.shoulder,"A lone highlight triggered ABL");
+    for(size_t i=4;i<dim.size();i+=4)dim[i]=dim[i+1]=dim[i+2]=.4f;
+    const auto mediumAbl=skiv::analyze_hdr(dim,skiv::rgb709_xyz,10000,false,.5);
+    check(mediumAbl.automatic_knee({})<mediumAbl.shoulder&&mediumAbl.automatic_knee({})>mediumAbl.shoulder/std::sqrt(2.),
+          "ABL should ease into the lower shoulder");
+    check(std::abs(full.shoulder-.50)<1e-6,"Automatic threshold for full-frame 406-nit sky");
+    const auto fourStops=skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false,4.);
+    check(std::abs(fourStops.automatic_knee({})-full.shoulder/16.)<1e-6,"Four-stop ABL reduction");
+    check(full.shoulder<halfSky.shoulder,"More HDR area must lower the shoulder");
+    for(size_t i=0;i<fullSky.size();i+=4)fullSky[i]=fullSky[i+1]=fullSky[i+2]=4.f;
+    check(skiv::analyze_hdr(fullSky,skiv::rgb709_xyz,10000,false).shoulder<full.shoulder,"Brighter HDR area must lower the shoulder");
+    sky.insert(sky.end(),{40.f,40.f,40.f,1.f});
+    const auto sun=skiv::analyze_hdr(sky,skiv::rgb709_xyz,10000,false);
+    check(std::abs(sun.shoulder-halfSky.shoulder)<.002,"Sun dominated HDR threshold");
+    tone_map_skiv_inplace(sky,0,true,.5f,10000,true,true);
+    check(sky.front()==.3f&&sky[2000]>.75f&&sky[2000]<sky[4000]&&sky[4000]>.99f,"V2 highlight separation or SDR preservation");
     const auto custom=tone_map_skiv_base(input,0,true,.67f,2000.f);
     for(unsigned c=0;c<3;++c)check(custom[c]==input[c],"SKIV custom changed pixels below shoulder");
     check(custom!=stock&&custom!=tone_map_skiv_base(input,0,true,.3f,2000.f),"SKIV custom ignored shoulder");
@@ -2334,6 +2346,16 @@ static void skiv_tone_mapping(const fs::path& dir) {
     }
     for(auto mapping:{jxrc::SdrColorMapping::max_rgb,jxrc::SdrColorMapping::luminance,jxrc::SdrColorMapping::per_channel}) {
         auto neutral=tone_map_skiv_manual(ramp,0,.67f,2000,mapping,luma,{});float previous=0;
+        for(auto mode:{jxrc::SdrCurveMode::piecewise_sdr,jxrc::SdrCurveMode::piecewise_hdr}) {
+            auto edited=ramp;
+            tone_map_skiv_manual_inplace(edited,0,.67f,2000,mapping,luma,{1,-1,1},false,{},0.,false,mode);
+            check(edited!=neutral,"Piecewise sliders had no effect");
+            for(size_t i=0;i<edited.size();i+=4) {
+                if((ramp[i]<.67f)!=(mode==jxrc::SdrCurveMode::piecewise_sdr))
+                    check(edited[i]==neutral[i],"Piecewise edit crossed the shoulder");
+                check(!i||edited[i]>=edited[i-4]-.0001f,"Piecewise edit reversed gradient");
+            }
+        }
         for(size_t i=0;i<neutral.size();i+=4) {
             check(neutral[i]>=previous-.0001f&&neutral[i]<=1.f,"Manual neutral curve is not monotonic/bounded");previous=neutral[i];
         }
@@ -2344,15 +2366,41 @@ static void skiv_tone_mapping(const fs::path& dir) {
     const auto source=dir/"skiv-source.jxl";
     check(encode_jxl_f32(16,16,pixels.data(),UHDR_CG_BT_709,true,source.string().c_str(),StillEncodeQuality(0),false)==0,"SKIV source fixture");
     jxrc::ConversionSession session(source);jxrc::Options o;o.mode=jxrc::Mode::process;o.sdr_tone_map=true;o.sdr_auto_hdr_range=false;o.sdr_hdr_range_nits=1000;o.target=jxrc::Target::png;o.quality.preset=jxrc::Preset::lossless;
-    const auto customPath=dir/"skiv-custom.png";session.convert(customPath,o);o.sdr_tone_mapper=jxrc::SdrToneMapper::skiv;
+    const auto customPath=dir/"skiv-custom.png";session.convert(customPath,o);
+    auto adaptive=o;
+    adaptive.sdr_auto_hdr_threshold=true;
+    const auto thresholdPath=dir/"skiv-threshold.png";session.convert(thresholdPath,adaptive);
+    adaptive.sdr_auto_tone_curve=true;
+    check(adaptive.sdr_auto_tone_mode==jxrc::SdrAutoToneMode::preserve_details,"Auto tone default");
+    adaptive.sdr_auto_tone_mode=jxrc::SdrAutoToneMode::bright_highlight;
+    const auto curvePath=dir/"skiv-v2.png";session.convert(curvePath,adaptive);
+    adaptive.sdr_auto_tone_mode=jxrc::SdrAutoToneMode::preserve_details;
+    const auto detailPath=dir/"skiv-details.png";session.convert(detailPath,adaptive);
+    check(bytes(detailPath)!=bytes(curvePath),"Auto tone mode reused stale render");
+    adaptive.sdr_auto_tone_mode=jxrc::SdrAutoToneMode::bright_highlight;
+    check(std::abs(jxrc::linear_shoulder(128./255.,jxrc::SdrVideoGamma::srgb)*203.-43.8197)<.01,"sRGB code 128 shoulder");
+    adaptive.sdr_shoulder_gamma=jxrc::SdrVideoGamma::srgb;
+    const auto encodedPath=dir/"skiv-v2-codes.png";session.convert(encodedPath,adaptive);
+    check(bytes(encodedPath)!=bytes(curvePath),"Auto threshold ignored the output transfer");
+    adaptive.sdr_auto_hdr_threshold=false;
+    const auto manualCodes=dir/"skiv-manual-codes.png";session.convert(manualCodes,adaptive);
+    adaptive.sdr_shoulder_gamma.reset();
+    adaptive.sdr_shoulder=srgb_eotf(.5f);
+    const auto linearEquivalent=dir/"skiv-linear-equivalent.png";session.convert(linearEquivalent,adaptive);
+    check(bytes(manualCodes)==bytes(linearEquivalent),"Manual code threshold disagrees with linear equivalent");
+    check(bytes(customPath)!=bytes(thresholdPath)&&bytes(thresholdPath)!=bytes(curvePath),"Stale SKIV adaptive render");
+    o.sdr_tone_mapper=jxrc::SdrToneMapper::skiv;
     const auto stockPath=dir/"skiv-stock.png";session.convert(stockPath,o);check(bytes(customPath)!=bytes(stockPath),"SKIV mode change reused stale SDR render");
-    o.sdr_color_mapping=jxrc::SdrColorMapping::per_channel;o.sdr_auto_tone_curve=false;o.sdr_shadows=1;o.sdr_midtones=-1;o.sdr_highlights=.5;o.sdr_shoulder=.1;o.sdr_hdr_range_nits=204;
+    o.sdr_color_mapping=jxrc::SdrColorMapping::per_channel;o.sdr_shadows=1;o.sdr_midtones=-1;o.sdr_highlights=.5;o.sdr_shoulder=.1;o.sdr_hdr_range_nits=204;
     const auto ignored=dir/"skiv-stock-ignored.png";session.convert(ignored,o);check(bytes(ignored)==bytes(stockPath),"Stock SKIV used disabled controls");
     o.sdr_tone_mapper=jxrc::SdrToneMapper::skiv_custom;o.sdr_shoulder=jxrc::Options{}.sdr_shoulder;o.sdr_hdr_range_nits=1000;
     const auto customIgnored=dir/"skiv-custom-ignored.png";session.convert(customIgnored,o);check(bytes(customIgnored)==bytes(customPath),"SKIV custom used disabled color/auto/tonal controls");
     o.sdr_tone_mapper=jxrc::SdrToneMapper::skiv_manual;o.sdr_auto_tone_curve=true;
     const auto manualPath=dir/"skiv-manual.png";session.convert(manualPath,o);
-    o.sdr_shadows=-.6f;o.sdr_midtones=.4f;o.sdr_highlights=-.3f;
+    o.sdr_auto_tone_curve=false;
+    const auto manualWithoutAuto=dir/"skiv-manual-no-auto.png";session.convert(manualWithoutAuto,o);
+    check(bytes(manualPath)==bytes(manualWithoutAuto),"SKIV manual used the automatic curve");
+    o.sdr_midtones=.4f;
     const auto manualEdited=dir/"skiv-manual-edited.png";session.convert(manualEdited,o);
     check(bytes(manualPath)!=bytes(manualEdited),"Manual tonal change reused cached SDR pixels");
     o.sdr_tone_mapper=jxrc::SdrToneMapper::skiv_custom;

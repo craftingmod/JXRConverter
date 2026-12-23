@@ -36,6 +36,7 @@ struct VideoOutput {
     QString preset, tune, parameters;
     bool processPixels = false;
     bool gpuToneMapping = false;
+    bool gpuShader = false;
 };
 
 const VideoEncoderSettings& videoEncoderSettings(VideoCodec, VideoEncoder);

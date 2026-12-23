@@ -106,7 +106,9 @@ void process_video_pixels(uint8_t* codes,size_t count,VideoColor source,VideoCol
                           const Options& options,std::vector<float>& working,unsigned output_bits,SdrVideoGamma gamma) {
     JxrcThreadBudget budget(options.threads);
     const bool sdr_output=output.transfer==1;
-    render_video_pixels_inplace(codes,count,3,source,sdr_output,options,working);
+    auto renderOptions=options;
+    if(renderOptions.sdr_shoulder_gamma)renderOptions.sdr_shoulder_gamma=gamma;
+    render_video_pixels_inplace(codes,count,3,source,sdr_output,renderOptions,working);
     const float* linear=working.data();
     const unsigned jobs=hdr_pixel_jobs(count);
     const bool rematrix=source.primaries!=output.primaries;

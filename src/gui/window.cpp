@@ -4,6 +4,7 @@
 #include "updater.hpp"
 #include "output_capture.hpp"
 #include "video_frame.hpp"
+#include "tone_preview.hpp"
 #include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QTextCursor>
@@ -511,7 +512,10 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
             auto* open=menu.addAction(video?"Open video":"Open image");
             open->setObjectName("openMediaFile");
             auto* grab=video?menu.addAction("Grab video frame…"):nullptr;
-            auto* folder=menu.addAction("Open folder");folder->setObjectName("revealImageFile");auto* camera=menu.addAction("Add camera to search");auto* format=menu.addAction("Add format to search");auto* bits=menu.addAction("Add bit depth to search");auto* date=menu.addAction("Set date");date->setObjectName("setImageDate");date->setToolTip("Filter to this file’s day");auto* start=menu.addAction("Set start date");auto* end=menu.addAction("Set end date");
+            auto* folder=menu.addAction("Open folder");folder->setObjectName("revealImageFile");
+            auto* previewTone=video?nullptr:menu.addAction("Preview tone mapping…");
+            if(previewTone)previewTone->setObjectName("previewImageToneMapping");
+            auto* camera=menu.addAction("Add camera to search");auto* format=menu.addAction("Add format to search");auto* bits=menu.addAction("Add bit depth to search");auto* date=menu.addAction("Set date");date->setObjectName("setImageDate");date->setToolTip("Filter to this file’s day");auto* start=menu.addAction("Set start date");auto* end=menu.addAction("Set end date");
             const QString currentImage=index.data(Catalog::PathRole).toString();rememberedImages_.insert(currentImage);
             auto* convertImage=menu.addAction("Convert image");convertImage->setObjectName("convertImage");convertImage->setEnabled(!video&&!updater_->installing()&&!selectedTargets().isEmpty());
             auto* convertTo=menu.addMenu("Convert to…");convertTo->setObjectName("convertTo");convertTo->setEnabled(!video&&!updater_->installing());
@@ -561,6 +565,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
             }else if(action==open)QDesktopServices::openUrl(QUrl::fromLocalFile(currentImage));
             else if(grab&&action==grab)importVideoFrame(currentImage);
             else if(action==folder)revealFile(currentImage);
+            else if(previewTone&&action==previewTone)openTonePreview(currentImage);
             else if(action==remove)removeImageSelection();
         });
     }
@@ -608,14 +613,20 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
     connect(proxy_,&QAbstractItemModel::rowsInserted,this,[this]{syncSelection();updateCounts();});connect(proxy_,&QAbstractItemModel::rowsRemoved,this,&MainWindow::updateCounts);
     connect(catalog_,&QAbstractItemModel::rowsInserted,this,&MainWindow::updateVideoTab);
     connect(catalog_,&QAbstractItemModel::rowsAboutToBeRemoved,this,[this](const QModelIndex&,int first,int last){
+        QSet<QString> removed;
         for(int row=first;row<=last;++row) {
             const auto entry=catalog_->entryKey(row);
+            removed.insert(entry);
             list_->setCardDelay(entry,0);
             for(auto& selected:collectionSelections_) {
                 selected.files.remove(entry);selected.highlighted.remove(entry);
-                selected.copies.remove(entry);selected.order.removeAll(entry);
+                selected.copies.remove(entry);
             }
             if(!catalog_->isDuplicate(row))rememberedImages_.remove(entry);
+        }
+        for(auto& selected:collectionSelections_) {
+            auto& order=selected.order;
+            order.erase(std::remove_if(order.begin(),order.end(),[&](const QString& entry){return removed.contains(entry);}),order.end());
         }
     });
     connect(catalog_,&QAbstractItemModel::rowsRemoved,this,[this]{if(!catalog_->rowCount())aspectSamplePending_=false;updateVideoTab();updateFilter();});
@@ -685,8 +696,8 @@ const char* settingProperty(QWidget* widget) {
 }
 QList<QWidget*> MainWindow::persistentControls() const {
     return QList<QWidget*>{checkUpdates_,smoothScrolling_,autoAspect_,portraitAspect_,thumbnailFit_,mode_,preset_,avifDepth_,pngDepth_,autoBitDepth_,rawMode_,wb_,quality_,distance_,jxlEffort_,jxlXyb_,downsize_,exif_,transcode_,reconstruction_,transparencyBackground_,
-        exposure_,maxEdge_,bt2020_,convertGamut_,srgbClamp_,rawExposure_,kelvin_,highlight_,shoulder_,nits_,shadows_,midtones_,highlights_,cameraLook_,linearHdr_,disableRawBoost_,rawAutoExposure_,rawProtectHighlights_,
-        convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,acceptGif_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
+        exposure_,maxEdge_,bt2020_,convertGamut_,srgbClamp_,autoColor_,sdrSpace_,imageGamma_,hdrSpace_,rawExposure_,kelvin_,highlight_,shoulder_,nits_,shadows_,midtones_,highlights_,cameraLook_,linearHdr_,disableRawBoost_,rawAutoExposure_,rawProtectHighlights_,
+        convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,parallelRead_,insertSuffix_,outputSuffix_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,acceptGif_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
         findChild<QPushButton*>("toggleOutput"),videoMode_,videoAcceptGif_,videoCodec_,videoContainer_,videoTransfer_,videoSdrGamma_,videoDepth_,videoChroma_,videoEncoder_,
         videoAudio_,videoAudioBitrate_,videoMaxEdge_,videoExposure_,videoGpuToneMapping_,animationFormat_,animationTransfer_,animationMilliseconds_,animationSlowMotion_,animationAlignment_,animationEdge_,animationAsVideo_,animationStack_,animationResize_,animationGifIndexedColor_}
         +stillTone_.settings()+videoTone_.settings();
@@ -698,11 +709,26 @@ void MainWindow::restoreSettings() {
     auto settings=appSettings();
     loadFilters_->setChecked(settings.value("controls/loadFilters",false).toBool());
     const auto filters=filterControls();
+    // Older settings stored the curve toggle and the mode separately.
+    for(auto* curve:{stillTone_.autoCurve,videoTone_.autoCurve}) {
+        const auto key="controls/"+curve->objectName();
+        if(!settings.contains(key)&&settings.contains(key+"V2")) {
+            const auto modeKey=QString(key).replace("Curve","Mode");
+            curve->setCurrentIndex(settings.value(key+"V2").toBool()?1+settings.value(modeKey,1).toInt():0);
+        }
+    }
     for(auto* widget:persistentControls()) {
         if(!widget||(!loadFilters_->isChecked()&&filters.contains(widget)))continue;
         const auto key="controls/"+widget->objectName();
         if(settings.contains(key)){const QSignalBlocker blocker(widget);
             if(widget==stillTone_.mapper||widget==videoTone_.mapper){auto* mapper=static_cast<QComboBox*>(widget);const int index=mapper->findData(settings.value(key).toInt());mapper->setCurrentIndex(index<0?1:index);}
+            else if(widget==stillTone_.thresholdAbl||widget==videoTone_.thresholdAbl) {
+                // An enabled checkbox in older profiles meant half a stop.
+                const auto saved=settings.value(key);
+                const int index=saved.toString()=="true"?1:saved.toInt();
+                auto* abl=static_cast<QComboBox*>(widget);
+                abl->setCurrentIndex(std::clamp(index,0,abl->count()-1));
+            }
             else if(widget==sort_)sort_->setCurrentIndex(std::max(0,sort_->findData(settings.value(key).toInt())));
             else widget->setProperty(settingProperty(widget),settings.value(key));}
     }
@@ -750,37 +776,61 @@ void MainWindow::saveSettings() const {
 QGroupBox* MainWindow::ToneControls::build(bool video) {
     group=new QGroupBox("SDR tone mapping");auto* toneForm=new QFormLayout(group);
     enabled=check("Tone map HDR to SDR","sdrToneMap",true);enabled->setToolTip("Map HDR highlights into SDR outputs and the SDR base of new JPEG, JXL and AVIF gain maps. HDR gain-map reconstruction remains unchanged. Off clips above 203 nits as before.");toneForm->addRow(enabled);
-    autoRange=check("Auto HDR range","sdrAutoHdrRange",true);autoRange->setToolTip("Use the full image range instead of the manual cap. SKIV (custom) uses its own 99.94th-percentile luminance peak. All outputs share the prepared F32 image.");toneForm->addRow(autoRange);
-    autoCurve=check("Auto tone curve","sdrAutoToneCurve",Options{}.sdr_auto_tone_curve);
-    autoCurve->setToolTip(video?
-        "Automatically dim midtones in bright HDR scenes while preserving shadows and peak highlights. Dark, backlit, and SDR scenes remain neutral.":
-        "Automatically dim bright HDR midtones in bright daylight scenes while preserving shadows and peak highlights. Dark, backlit, and SDR scenes remain neutral. The selected tone mapper, shadows and highlights still apply.");toneForm->addRow(autoCurve);
-    mapper=combo({"SKIV · full details, dimmed image","SKIV (custom) · highlight details","SKIV (manual)","MPCVR","Logarithmic · preserve colors","Extended Reinhard","Reinhard · smooth highlights"},"sdrToneMapper");
+    if(video) {
+        shader=check("GPU tone mapping (Vulkan)","sdrGpuShader");
+        shader->setToolTip("Use FFmpeg with libplacebo for BT.2020 PQ and HLG video. Samples frame brightness on the GPU. Unsupported inputs and settings use CPU processing.");
+        toneForm->addRow(shader);
+    }
+    autoRange=check("Auto HDR range","sdrAutoHdrRange",true);autoRange->setToolTip("Use the full image range instead of the manual cap. SKIV uses its 99.94th-percentile peak by default. V2 rolls off highlights up to the measured maximum. All outputs share the prepared F32 image.");toneForm->addRow(autoRange);
+    autoShoulder=check("Auto shoulder","sdrAutoShoulder");
+    autoShoulder->setToolTip("Choose the shoulder from highlight detail and SDR brightness in each image or frame.");
+    toneForm->addRow(autoShoulder);
+    codeValues=check("Reserve HDR code values","sdrCodeValues",true);
+    codeValues->setToolTip("Reserve a percentage of the encoded SDR range for highlights. Auto HDR threshold uses the same scale.");
+    toneForm->addRow(codeValues);
+    autoThreshold=check("Auto HDR threshold","sdrAutoHdrThreshold",true);
+    autoThreshold->setToolTip("Set the SDR shoulder from the area and brightness of pixels above 203 nits.");
+    toneForm->addRow(autoThreshold);
+    thresholdAbl=combo({"Off","0.5 stop","1 stop","1.5 stops","2 stops","2.5 stops","3 stops","3.5 stops","4 stops"},"sdrThresholdAbl");
+    thresholdAbl->setToolTip("Lower the automatic shoulder by up to the selected number of stops in bright scenes.");
+    toneForm->addRow("Threshold ABL",thresholdAbl);
+    mapper=combo({"SKIV · full details, dimmed image","SKIV (piecewise) · highlight details","SKIV (manual)","MPCVR","Logarithmic · preserve colors","Extended Reinhard","Reinhard · smooth highlights"},"sdrToneMapper");
     // Stable IDs retain selections saved before the visual list was reordered.
     const int mapperIds[]={3,4,5,6,0,1,2};for(int i=0;i<mapper->count();++i)mapper->setItemData(i,mapperIds[i]);
     mapper->setCurrentIndex(1);toneForm->addRow("Tone mapper",mapper);
     mapper->setItemData(mapper->findData(6),video?
         "MPCVR measures each frame's peak and maps to a fixed 203-nit SDR white.":
         "MPCVR measures the image peak and maps to a fixed 203-nit SDR white.",Qt::ToolTipRole);
-    mapper->setToolTip("Logarithmic spreads highlight texture over more SDR levels. Extended Reinhard is intermediate. Reinhard gives the softest highlights. SKIV uses its own ICtCp mapping and a 99.94th-percentile peak. SKIV (custom) adds shoulder and HDR range controls. SKIV (manual) applies tonal edits first, then uses SKIV’s curve with the selected color mapping.");
+    mapper->setToolTip("Logarithmic spreads highlight texture over more SDR levels. Extended Reinhard is intermediate. Reinhard gives the softest highlights. SKIV uses its own ICtCp mapping and a 99.94th-percentile peak. SKIV (piecewise) adds shoulder and HDR range controls. SKIV (manual) applies tonal edits first, then uses SKIV’s curve with the selected color mapping.");
     color=combo({"Max RGB","Luminance","Per channel","ICtCp"},"sdrColorMapping");color->setCurrentIndex(int(Options{}.sdr_color_mapping));toneForm->addRow("Color mapping",color);
     color->setToolTip("Max RGB preserves RGB ratios. Luminance scales using the working gamut luminance and clips channels above SDR white. Per channel compresses RGB independently. ICtCp maps perceptual intensity and reduces highlight saturation as needed to fit the SDR gamut.");
-    shoulder=new QSlider(Qt::Horizontal);shoulder->setObjectName("sdrShoulder");shoulder->setRange(0,95);shoulder->setValue(qRound(Options{}.sdr_shoulder*100.f));shoulderValue=new QLabel;auto* sdrShoulderRow=new QHBoxLayout;sdrShoulderRow->addWidget(shoulder,1);sdrShoulderRow->addWidget(shoulderValue);toneForm->addRow("SDR shoulder",sdrShoulderRow);
+    shoulder=new QSlider(Qt::Horizontal);shoulder->setObjectName("sdrShoulder");shoulder->setRange(0,95);shoulder->setValue(qRound(Options{}.sdr_shoulder*100.f));shoulderValue=new QLabel;auto* sdrShoulderRow=new QHBoxLayout;sdrShoulderRow->addWidget(shoulder,1);sdrShoulderRow->addWidget(shoulderValue);shoulderLabel=new QLabel("SDR shoulder");
+    toneForm->addRow(shoulderLabel,sdrShoulderRow);
     range=new QSlider(Qt::Horizontal);range->setObjectName("sdrHdrRangeNits");range->setRange(204,10000);range->setSingleStep(50);range->setPageStep(500);range->setValue(2000);rangeInput=spin(204,10000,2000,"sdrHdrRangeInput");rangeInput->setSingleStep(50);rangeInput->setSuffix(" nits");auto* rangeRow=new QHBoxLayout;rangeRow->addWidget(range,1);rangeRow->addWidget(rangeInput);toneForm->addRow("HDR range cap",rangeRow);
     QObject::connect(range,&QSlider::valueChanged,rangeInput,&QSpinBox::setValue);QObject::connect(rangeInput,&QSpinBox::valueChanged,range,&QSlider::setValue);
     rangeInput->setToolTip("Maximum HDR range mapped into SDR. If the image peak is lower, that peak maps to SDR white. Brighter pixels above the cap clip.");
+    autoCurve=combo({"Off","Bright highlight","Preserve details"},"sdrAutoToneCurve");
+    autoCurve->setToolTip("Compress isolated peaks above the main HDR range. Preserve details also tones down broad HDR regions based on their area and brightness.");
+    toneForm->addRow("Auto tone (HDR)",autoCurve);
+    curveMode=combo({"Piecewise (SDR)","Piecewise (HDR)","Full range"},"sdrToneCurveMode");
+    curveMode->setCurrentIndex(2);
+    curveMode->setToolTip("Full range adjusts the entire image before compression. Piecewise adjusts below the shoulder (SDR) or above it (HDR).");
+    toneForm->addRow("Tone curve mode",curveMode);
     const auto updateControls=[this]{update();};
     QObject::connect(mapper,&QComboBox::currentIndexChanged,group,updateControls);
-    for(auto* toggle:{enabled,autoRange,autoCurve})QObject::connect(toggle,&QCheckBox::toggled,group,updateControls);
+    for(auto* toggle:{enabled,autoRange,autoShoulder,autoThreshold,codeValues})QObject::connect(toggle,&QCheckBox::toggled,group,updateControls);
     QObject::connect(shoulder,&QSlider::valueChanged,group,updateControls);
     shadows=real(-1,1,0,.05,"sdrShadows");midtones=real(-1,1,0,.05,"sdrMidtones");highlights=real(-1,1,0,.05,"sdrHighlights");
     toneForm->addRow("Shadows",sliderInput(shadows,"sdrShadowsSlider"));toneForm->addRow("Midtones",sliderInput(midtones,"sdrMidtonesSlider"));toneForm->addRow("Highlights",sliderInput(highlights,"sdrHighlightsSlider"));
     for(auto* input:{shadows,midtones,highlights})input->setToolTip(video?
-        "Adjust tonal exposure before SDR highlight compression. Zero is neutral. Applies only to HDR-to-SDR video.":
-        "Adjust tonal exposure before SDR highlight compression. Zero is neutral. Applies only to SDR outputs and new gain-map SDR bases.");
+        "Adjust tonal exposure in the selected range. Zero is neutral. Applies only to HDR-to-SDR video.":
+        "Adjust tonal exposure in the selected range. Zero is neutral. Applies only to SDR outputs and new gain-map SDR bases.");
     auto* resetTone=new QPushButton("Reset SDR tone mapping");resetTone->setObjectName("resetSdrToneMapping");toneForm->addRow(resetTone);
     QObject::connect(resetTone,&QPushButton::clicked,group,[this]{
-        enabled->setChecked(true);autoRange->setChecked(true);autoCurve->setChecked(Options{}.sdr_auto_tone_curve);
+        if(shader)shader->setChecked(false);
+        enabled->setChecked(true);autoRange->setChecked(true);autoCurve->setCurrentIndex(0);curveMode->setCurrentIndex(2);
+        autoShoulder->setChecked(false);
+        autoThreshold->setChecked(true);thresholdAbl->setCurrentIndex(0);codeValues->setChecked(true);
         mapper->setCurrentIndex(1);color->setCurrentIndex(int(Options{}.sdr_color_mapping));shoulder->setValue(qRound(Options{}.sdr_shoulder*100.f));range->setValue(2000);
         for(auto* input:{shadows,midtones,highlights})input->setValue(0.);
         update();
@@ -788,7 +838,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     if(video) {
         group->setObjectName("videoSdrToneMapping");
         enabled->setToolTip("Map HDR highlights into SDR video. Off clips above 203 nits.");
-        autoRange->setToolTip("Measure the range of each frame. SKIV uses its 99.94th-percentile peak.");
+        autoRange->setToolTip("Measure the range of each frame. SKIV uses its 99.94th-percentile peak by default. V2 uses the measured maximum.");
         for(auto* widget:group->findChildren<QWidget*>()) {
             auto name=widget->objectName();
             if(name.startsWith("sdr")||name=="resetSdrToneMapping") {
@@ -801,7 +851,7 @@ QGroupBox* MainWindow::ToneControls::build(bool video) {
     return group;
 }
 QList<QWidget*> MainWindow::ToneControls::settings() const {
-    return {enabled,mapper,color,shoulder,range,autoRange,autoCurve,shadows,midtones,highlights};
+    return {shader,enabled,mapper,color,shoulder,range,autoRange,autoShoulder,autoThreshold,thresholdAbl,autoCurve,curveMode,codeValues,shadows,midtones,highlights};
 }
 void MainWindow::ToneControls::sync() {
     rangeInput->setValue(range->value());
@@ -815,24 +865,50 @@ void MainWindow::ToneControls::update() {
     const int mapperId=mapper->currentData().toInt();
     const bool tone=enabled->isChecked(),mpcvr=mapperId==6;
     const bool skiv=mapperId>=3&&mapperId<=5,customSkiv=mapperId==4||mapperId==5,manualSkiv=mapperId==5;
+    if(shader)shader->setEnabled(tone&&(skiv||mpcvr));
     const bool tonalControls=tone&&!mpcvr&&(!skiv||manualSkiv);
     const bool rangeControls=tone&&!mpcvr&&(!skiv||customSkiv);
-    const bool automaticCurve=tonalControls&&autoCurve->isChecked();
+    const bool adaptiveShoulder=customSkiv&&autoShoulder->isChecked();
+    const bool automaticThreshold=adaptiveShoulder||(customSkiv&&autoThreshold->isChecked());
+    autoShoulder->setEnabled(tone&&customSkiv);
+    autoThreshold->setEnabled(tone&&customSkiv&&!adaptiveShoulder);
+    thresholdAbl->setEnabled(tone&&automaticThreshold);
+    curveMode->setEnabled(tone&&manualSkiv);
+    autoCurve->setEnabled(tone&&mapperId==4);
     mapper->setEnabled(tone);color->setEnabled(tonalControls);
     shadows->parentWidget()->setEnabled(tonalControls);
-    midtones->parentWidget()->setEnabled(tonalControls&&!automaticCurve);
+    midtones->parentWidget()->setEnabled(tonalControls);
     highlights->parentWidget()->setEnabled(tonalControls);
-    shoulder->setEnabled(rangeControls);
+    shoulder->setEnabled(rangeControls&&!automaticThreshold);
     const bool manualRange=rangeControls&&!autoRange->isChecked();
     range->setEnabled(manualRange);rangeInput->setEnabled(manualRange);
-    autoRange->setEnabled(rangeControls);autoCurve->setEnabled(tonalControls);
-    shoulderValue->setText(QString("%1% (%2 nits)").arg(shoulder->value()).arg(qRound(shoulder->value()*2.03)));
+    autoRange->setEnabled(rangeControls);
+    codeValues->setEnabled(rangeControls&&!adaptiveShoulder);
+    const bool encoded=codeValues->isChecked()&&!adaptiveShoulder;
+    shoulderLabel->setText(encoded?"HDR reserve":"SDR shoulder");
+    // The stored slider position always represents the fraction below the knee.
+    shoulder->setInvertedAppearance(encoded);
+    shoulder->setInvertedControls(encoded);
+    const int percent=encoded?100-shoulder->value():shoulder->value();
+    const auto gamma=outputGamma?SdrVideoGamma(outputGamma->currentIndex()):SdrVideoGamma::srgb;
+    const double fraction=shoulder->value()/100.;
+    const double knee=encoded?linear_shoulder(fraction,gamma):fraction;
+    shoulderValue->setText(automaticThreshold?QString("Auto"):QString("%1% (%2 nits)").arg(percent).arg(qRound(knee*203.)));
 }
 void MainWindow::ToneControls::apply(Options& o) const {
     o.sdr_shadows=float(shadows->value());o.sdr_midtones=float(midtones->value());o.sdr_highlights=float(highlights->value());o.sdr_color_mapping=static_cast<SdrColorMapping>(color->currentIndex());
     const SdrToneMapper mappers[]={SdrToneMapper::logarithmic,SdrToneMapper::extended_reinhard,SdrToneMapper::reinhard,SdrToneMapper::skiv,SdrToneMapper::skiv_custom,SdrToneMapper::skiv_manual,SdrToneMapper::mpcvr};
     o.sdr_tone_mapper=mappers[std::clamp(mapper->currentData().toInt(),0,6)];
-    o.sdr_tone_map=enabled->isChecked();o.sdr_shoulder=shoulder->value()/100.f;o.sdr_hdr_range_nits=range->value();o.sdr_auto_hdr_range=autoRange->isChecked();o.sdr_auto_tone_curve=autoCurve->isChecked();
+    o.sdr_tone_map=enabled->isChecked();o.sdr_shoulder=shoulder->value()/100.f;o.sdr_hdr_range_nits=range->value();o.sdr_auto_hdr_range=autoRange->isChecked();
+    const bool adaptive=o.sdr_tone_mapper==SdrToneMapper::skiv_custom||o.sdr_tone_mapper==SdrToneMapper::skiv_manual;
+    o.sdr_curve_mode=o.sdr_tone_mapper==SdrToneMapper::skiv_manual?SdrCurveMode(curveMode->currentIndex()):SdrCurveMode::full_range;
+    if(autoCurve->currentIndex()>0)o.sdr_auto_tone_mode=SdrAutoToneMode(autoCurve->currentIndex()-1);
+    o.sdr_auto_tone_curve=o.sdr_tone_mapper==SdrToneMapper::skiv_custom&&autoCurve->currentIndex()>0;
+    o.sdr_auto_shoulder=adaptive&&autoShoulder->isChecked();
+    if(o.sdr_auto_shoulder||codeValues->isChecked())o.sdr_shoulder_gamma=outputGamma?SdrVideoGamma(outputGamma->currentIndex()):SdrVideoGamma::srgb;
+    else o.sdr_shoulder_gamma.reset();
+    o.sdr_auto_hdr_threshold=adaptive&&!o.sdr_auto_shoulder&&autoThreshold->isChecked();
+    o.sdr_threshold_abl_stops=.5f*thresholdAbl->currentIndex();
 }
 QWidget* MainWindow::buildVideoControls() {
     auto* panel=new QWidget;
@@ -924,7 +1000,9 @@ QWidget* MainWindow::buildVideoControls() {
     videoGpuToneMapping_=check("GPU HDR-to-SDR tone mapping (BT.2390)","videoGpuToneMapping");
     videoGpuToneMapping_->setToolTip("Use FFmpeg’s libplacebo tone mapper in Automatic mode. Requires a Vulkan-capable device and an FFmpeg build with libplacebo.");
     layout->addWidget(videoGpuToneMapping_);
+    videoTone_.outputGamma=videoSdrGamma_;
     layout->addWidget(videoTone_.build(true));
+    connect(videoSdrGamma_,&QComboBox::currentIndexChanged,this,[this]{videoTone_.update();});
     auto* processing=new QGroupBox("Pixel processing");
     auto* processingForm=new QFormLayout(processing);
     videoExposure_=real(-3,3,0,.1,"videoExposure");
@@ -1035,8 +1113,8 @@ QWidget* MainWindow::buildAnimationControls() {
     };
     const auto toneSummary=[&](QVBoxLayout* section,auto& entries,const ToneControls& tone) {
         summary(section,entries,"SDR tone mapping",{{"HDR tone mapping",tone.enabled},{"Tone mapper",tone.mapper},
-            {"SDR shoulder",tone.shoulder},{"Auto HDR range",tone.autoRange},{"HDR range cap",tone.range},
-            {"Color mapping",tone.color},{"Auto tone curve",tone.autoCurve},{"Shadows",tone.shadows},
+            {"Auto shoulder",tone.autoShoulder},{"Reserve HDR code values",tone.codeValues},{"SDR shoulder",tone.shoulder},{"Auto HDR range",tone.autoRange},{"HDR range cap",tone.range},
+            {"Color mapping",tone.color},{"Auto HDR threshold",tone.autoThreshold},{"Threshold ABL",tone.thresholdAbl},{"Auto tone (HDR)",tone.autoCurve},{"Tone curve mode",tone.curveMode},{"Shadows",tone.shadows},
             {"Midtones",tone.midtones},{"Highlights",tone.highlights}});
     };
     summary(imageSettings,animationImageSummary_,"Quality and source settings",{{"Quality preset",preset_},{"JPEG / AVIF / WebP quality",quality_},{"JXL distance",distance_},{"JXL effort",jxlEffort_},
@@ -1140,7 +1218,11 @@ void MainWindow::updateAnimationSummary() {
         if(const auto* spinBox=qobject_cast<QSpinBox*>(field))text=spinBox->text();
         if(const auto* spinBox=qobject_cast<QDoubleSpinBox*>(field))text=QString::number(spinBox->value(),'g',5)+spinBox->suffix();
         if(const auto* edit=qobject_cast<QLineEdit*>(field))text=edit->text().isEmpty()?QString("Default"):edit->text();
-        if(field==tone.shoulder)text=tone.shoulderValue->text();
+        if(field==tone.shoulder) {
+            text=tone.shoulderValue->text();
+            auto* form=static_cast<QFormLayout*>(label->parentWidget()->layout());
+            static_cast<QLabel*>(form->labelForField(label))->setText(tone.shoulderLabel->text());
+        }
         if(field==tone.range)text=QString("%1 nits").arg(tone.range->value());
         bool applies=field->isEnabled();
         if(asVideo) {
@@ -1328,6 +1410,7 @@ VideoOutput MainWindow::videoTarget() const {
     output.tune=videoTune_->currentData().toString();
     output.parameters=videoParameters_->text();
     output.processPixels=videoMode_->currentIndex()==1;
+    output.gpuShader=videoTone_.shader->isEnabled()&&videoTone_.shader->isChecked();
     output.gpuToneMapping=videoGpuToneMapping_->isEnabled()&&videoGpuToneMapping_->isChecked();
     return output;
 }
@@ -1387,6 +1470,20 @@ QWidget* MainWindow::buildControls() {
     connect(autoBitDepth_,&QCheckBox::toggled,this,[this](bool automatic){pngDepth_->setEnabled(!automatic);});pngDepth_->setEnabled(!autoBitDepth_->isChecked());
     autoBitDepth_->setToolTip("PNG uses 8 bits for 8-bit sources and 16 bits for deeper sources. Disable to choose PNG depth directly. Independent of quality presets.");
     layout->addWidget(stillTone_.build(false));
+    auto* previewTone=new QPushButton("Preview tone mapping…");
+    previewTone->setObjectName("previewToneMapping");
+    stillTone_.group->layout()->addWidget(previewTone);
+    connect(previewTone,&QPushButton::clicked,this,[this] {
+        const auto selected=imagePaths(selectedPaths());
+        QString path=selected.value(0);
+        for(int i=0;path.isEmpty()&&i<proxy_->rowCount();++i) {
+            const auto candidate=proxy_->index(i,0).data(Catalog::PathRole).toString();
+            if(!supportedVideoFile(candidate))path=candidate;
+        }
+        if(path.isEmpty())path=QFileDialog::getOpenFileName(this,"Choose preview image");
+        if(path.isEmpty())return;
+        openTonePreview(path);
+    });
     processing_=new QGroupBox("Pixel processing");auto* processingForm=new QFormLayout(processing_);exposure_=real(-3,3,0,0.1,"exposure");exposure_->setSuffix(" EV");
     exposure_->setToolTip("0 EV leaves exposure unchanged. −3 EV multiplies linear RGB by 1/8; +3 EV multiplies it by 8. For RAW gain-map output, use Custom RAW exposure instead.");
     maxEdge_=spin(0,65535,0,"maxEdge");maxEdge_->setSpecialValueText("Original size");bt2020_=check("Extended BT.2020 · JXL decoding","extendedBt2020",true);
@@ -1403,6 +1500,22 @@ QWidget* MainWindow::buildControls() {
     for(auto* widget:pixelControls)widget->setProperty("pixelDefault",widget->property(settingProperty(widget)));
     auto* resetPixels=new QPushButton("Reset pixel processing");resetPixels->setObjectName("resetPixelProcessing");processingForm->addRow(resetPixels);
     connect(resetPixels,&QPushButton::clicked,this,[this,pixelControls]{for(auto* widget:pixelControls){const QSignalBlocker blocker(widget);widget->setProperty(settingProperty(widget),widget->property("pixelDefault"));}updateMode();});
+    outputColor_=new QGroupBox("Output color space");
+    auto* colorForm=new QFormLayout(outputColor_);
+    autoColor_=check("Auto","autoOutputColor",true);
+    autoColor_->setToolTip("Keep compatible source colors. HDR renders default to BT.2020, including tone-mapped SDR.");
+    const QStringList spaces={"sRGB / BT.709","Display P3","BT.2020","Preserve source"};
+    sdrSpace_=combo(spaces,"sdrColorSpace");
+    imageGamma_=combo({"sRGB","Gamma 2.2","Gamma 2.4","Rec.709"},"imageSdrGamma");
+    hdrSpace_=combo(spaces,"hdrColorSpace");
+    hdrSpace_->setCurrentIndex(2);
+    hdrSpace_->setToolTip("Includes gain maps. Their SDR bases use the sRGB curve. scRGB always uses extended BT.709.");
+    colorForm->addRow(autoColor_);
+    colorForm->addRow("SDR color space",sdrSpace_);
+    colorForm->addRow("SDR gamma",imageGamma_);
+    colorForm->addRow("HDR color space",hdrSpace_);
+    layout->addWidget(outputColor_);
+    connect(autoColor_,&QCheckBox::toggled,this,&MainWindow::updateMode);
     raw_=new QGroupBox("RAW rendering");auto* rawLayout=new QFormLayout(raw_);rawMode_=combo({"Source headroom","Boost highlights","Custom"},"rawMode");rawMode_->setCurrentIndex(1);rawLayout->addRow("HDR mode",rawMode_);
     rawAutoExposure_=check("Auto exposure","rawAutoExposure");
     connect(rawAutoExposure_,&QCheckBox::toggled,this,&MainWindow::updateMode);
@@ -1473,6 +1586,17 @@ QWidget* MainWindow::buildControls() {
     overwrite_=check("Replace existing output files","overwrite");destinationLayout->addWidget(overwrite_);
     connect(sourceFolder_,&QCheckBox::toggled,this,&MainWindow::updateOutputSettings);
     connect(renameConflicts_,&QCheckBox::toggled,this,&MainWindow::updateOutputSettings);
+    parallelRead_=check("Parallel read (SSD)","parallelRead");destinationLayout->addWidget(parallelRead_);
+    parallelRead_->setToolTip("Read image inputs in parallel. When off, one reader prefetches up to two files while conversion jobs run.");
+    insertSuffix_=check("Insert suffix","insertSuffix");
+    outputSuffix_=new QLineEdit;
+    outputSuffix_->setObjectName("outputSuffix");
+    outputSuffix_->setPlaceholderText("Filename suffix");
+    auto* suffixRow=new QHBoxLayout;
+    suffixRow->addWidget(insertSuffix_);
+    suffixRow->addWidget(outputSuffix_,1);
+    destinationLayout->addLayout(suffixRow);
+    connect(insertSuffix_,&QCheckBox::toggled,this,&MainWindow::updateOutputSettings);
     const int cores=coreCount();workers_=spin(1,cores,recommendedWorkers(cores),"parallelJobs");connect(workers_,&QSpinBox::valueChanged,this,[this](int value){outputProfiles_[videoQueueProfile_].parallelJobs=value;});auto* workerForm=new QFormLayout;workerForm->addRow("Parallel jobs",workers_);destinationLayout->addLayout(workerForm);
     threadBudget_=new QLabel;threadBudget_->setWordWrap(true);auto updateBudget=[this,cores]{threadBudget_->setText(QString("%1 CPU cores · up to %2 codec threads/job. Default jobs: CPU cores / 4 (minimum 1). Reduce jobs for large RAW files.").arg(cores).arg(std::max(1,cores/workers_->value())));};connect(workers_,&QSpinBox::valueChanged,this,updateBudget);updateBudget();destinationLayout->addWidget(threadBudget_);queueLayout->addWidget(destination);
     selected_=new QPushButton("Convert selected");selected_->setObjectName("convertSelected");selected_->setProperty("primary",true);visible_=new QPushButton("Convert all");visible_->setObjectName("convertVisible");cancel_=new QPushButton("Stop queue");cancel_->setObjectName("cancelQueue");cancel_->setToolTip("Stop pending outputs and active video or animation conversions.");
@@ -1499,13 +1623,19 @@ void MainWindow::updateMode() {
     processing_->setEnabled(process);raw_->setEnabled(process);rawCustom_->setEnabled(rawMode_->currentIndex()==2);cameraLook_->setEnabled(rawMode_->currentIndex()==2);boostTarget_->setEnabled(rawMode_->currentIndex()!=0);kelvin_->setEnabled(wb_->currentIndex()==8);
     shoulder_->parentWidget()->setEnabled(!(rawMode_->currentIndex()==2&&disableRawBoost_->isChecked()));
     rawProtectHighlights_->setEnabled(process&&rawAutoExposure_->isChecked());
-    custom_->setEnabled(preset_->currentIndex()==4);transcode_->setEnabled(!process||(!exposure_->value()&&!maxEdge_->value()&&!srgbClamp_->isChecked()));
+    downsize_->setEnabled(process);
+    outputColor_->setEnabled(process);
+    const bool automatic=autoColor_->isChecked();
+    srgbClamp_->setEnabled(automatic);
+    for(auto* box:{sdrSpace_,imageGamma_,hdrSpace_})box->setEnabled(!automatic);
+    custom_->setEnabled(preset_->currentIndex()==4);transcode_->setEnabled(!process||(!exposure_->value()&&!maxEdge_->value()&&autoColor_->isChecked()&&!srgbClamp_->isChecked()));
     pngDepth_->setEnabled(!autoBitDepth_->isChecked());
-    convertGamut_->setEnabled(!srgbClamp_->isChecked());bt2020_->setEnabled(!srgbClamp_->isChecked());
+    convertGamut_->setEnabled(automatic&&!srgbClamp_->isChecked());bt2020_->setEnabled(automatic&&!srgbClamp_->isChecked());
     updateOutputSettings();updateCounts();
     if(animationConversionActive())updateAnimationSummary();
 }
 void MainWindow::updateOutputSettings() {
+    outputSuffix_->setEnabled(insertSuffix_->isChecked());
     overwrite_->setEnabled(!renameConflicts_->isChecked());
     output_->setEnabled(!sourceFolder_->isChecked());
     parentFolders_->setEnabled(!sourceFolder_->isChecked());
@@ -1522,16 +1652,47 @@ Options MainWindow::options() const {
     if(targets.isEmpty())throw std::invalid_argument("Select at least one output format");
     return optionsForTarget(targets.first());
 }
+void MainWindow::openTonePreview(const QString& path) {
+    auto* dialog=new TonePreview(this,path,[this]{return optionsForTarget(Target::png);});
+    for(auto* view:QList<QAbstractItemView*>{list_,table_})
+        connect(view,&QAbstractItemView::clicked,dialog,[dialog](const QModelIndex& index){
+            const auto clicked=index.data(Catalog::PathRole).toString();
+            if(!supportedVideoFile(clicked))dialog->selectImage(clicked);
+        });
+    for(auto* section:{stillTone_.group,processing_,outputColor_,raw_}) {
+        const auto refresh=[dialog,reset=section!=stillTone_.group]{dialog->refresh(reset);};
+        for(auto* widget:section->findChildren<QCheckBox*>())connect(widget,&QCheckBox::toggled,dialog,refresh);
+        for(auto* widget:section->findChildren<QComboBox*>())connect(widget,&QComboBox::currentIndexChanged,dialog,refresh);
+        for(auto* widget:section->findChildren<QSlider*>())connect(widget,&QSlider::valueChanged,dialog,refresh);
+        for(auto* widget:section->findChildren<QDoubleSpinBox*>())connect(widget,&QDoubleSpinBox::valueChanged,dialog,refresh);
+        for(auto* widget:section->findChildren<QSpinBox*>())connect(widget,&QSpinBox::valueChanged,dialog,refresh);
+    }
+    for(auto* combo:{reconstruction_,transparencyBackground_,mode_})
+        connect(combo,&QComboBox::currentIndexChanged,dialog,[dialog]{dialog->refresh(true);});
+    connect(findChild<QPushButton*>("resetPixelProcessing"),&QPushButton::clicked,dialog,[dialog]{dialog->refresh(true);});
+    dialog->show();
+}
+
 Options MainWindow::optionsForTarget(Target target) const {
     Options o;o.transparency_background=TransparencyBackground(transparencyBackground_->currentIndex());o.gain_map_reconstruction=GainMapReconstruction(reconstruction_->currentIndex());o.mode=mode_->currentIndex()?Mode::process:Mode::preserve;o.target=target;o.quality.preset=Preset(preset_->currentIndex());
-    o.quality.codec_quality=quality_->value();o.quality.jxl_distance=static_cast<float>(distance_->value());o.quality.avif_depth=avifDepth_->currentIndex()==0?10:avifDepth_->currentIndex()==1?12:8;o.quality.downsize_gainmap=downsize_->isChecked();o.quality.auto_bit_depth=autoBitDepth_->isChecked();o.quality.png_depth=pngDepth_->currentIndex()?16:8;
+    o.quality.codec_quality=quality_->value();o.quality.jxl_distance=static_cast<float>(distance_->value());o.quality.avif_depth=avifDepth_->currentIndex()==0?10:avifDepth_->currentIndex()==1?12:8;o.quality.downsize_gainmap=o.mode==Mode::process&&o.quality.preset==Preset::custom&&downsize_->isChecked();o.quality.auto_bit_depth=autoBitDepth_->isChecked();o.quality.png_depth=pngDepth_->currentIndex()?16:8;
     o.quality.jxl_xyb=jxlXyb_->isChecked();
     o.quality.jxl_effort=static_cast<uint8_t>(jxlEffort_->value());
-    o.keep_exif=exif_->isChecked();o.overwrite=overwrite_->isEnabled()&&overwrite_->isChecked();o.jpeg_transcoding=transcode_->isChecked()&&target==Target::jxl&&(o.mode==Mode::preserve||(!exposure_->value()&&!maxEdge_->value()&&!srgbClamp_->isChecked()));
+    o.keep_exif=exif_->isChecked();o.overwrite=overwrite_->isEnabled()&&overwrite_->isChecked();o.jpeg_transcoding=transcode_->isChecked()&&target==Target::jxl&&(o.mode==Mode::preserve||(!exposure_->value()&&!maxEdge_->value()&&autoColor_->isChecked()&&!srgbClamp_->isChecked()));
     if(o.mode==Mode::process) {
         if(!isHdrTarget(target)||target==Target::jpeg_gainmap||target==Target::avif_gainmap||target==Target::jxl_gainmap)
             stillTone_.apply(o);
-        o.srgb_clamp=srgbClamp_->isChecked();o.exposure=static_cast<float>(exposure_->value());o.max_edge=maxEdge_->value();o.extended_bt2020=bt2020_->isChecked();o.convert_gamut=convertGamut_->isChecked();o.raw.hdr_mode=RawHdrMode(rawMode_->currentIndex());o.raw.auto_exposure=rawAutoExposure_->isChecked();o.raw.auto_exposure_protect_highlights=rawProtectHighlights_->isChecked();o.raw.shoulder=static_cast<float>(shoulder_->value());
+        const bool automatic=autoColor_->isChecked()||animationConversionActive();
+        if(!automatic && target!=Target::jxl_scrgb) {
+            constexpr ExportColorSpace spaces[]={ExportColorSpace::srgb,ExportColorSpace::display_p3,ExportColorSpace::bt2020,ExportColorSpace::preserve};
+            constexpr SdrVideoGamma curves[]={SdrVideoGamma::srgb,SdrVideoGamma::gamma22,SdrVideoGamma::gamma24,SdrVideoGamma::rec709};
+            o.export_color_space=spaces[(isHdrTarget(target)?hdrSpace_:sdrSpace_)->currentIndex()];
+            if(!isHdrTarget(target)) {
+                o.image_gamma=curves[imageGamma_->currentIndex()];
+                if(o.sdr_shoulder_gamma)o.sdr_shoulder_gamma=o.image_gamma;
+            }
+        }
+        o.srgb_clamp=automatic&&srgbClamp_->isChecked();o.exposure=static_cast<float>(exposure_->value());o.max_edge=maxEdge_->value();o.extended_bt2020=!automatic||bt2020_->isChecked();o.convert_gamut=!automatic||convertGamut_->isChecked();o.raw.hdr_mode=RawHdrMode(rawMode_->currentIndex());o.raw.auto_exposure=rawAutoExposure_->isChecked();o.raw.auto_exposure_protect_highlights=rawProtectHighlights_->isChecked();o.raw.shoulder=static_cast<float>(shoulder_->value());
         if(o.raw.hdr_mode!=RawHdrMode::source)o.raw.target_nits=static_cast<float>(nits_->value());
         if(o.raw.hdr_mode==RawHdrMode::custom){o.raw.exposure=static_cast<float>(rawExposure_->value());o.raw.white_balance=wb_->currentIndex();o.raw.kelvin=kelvin_->value();o.raw.highlight_stops=static_cast<float>(highlight_->value());o.raw.shoulder=static_cast<float>(shoulder_->value());o.raw.target_nits=static_cast<float>(nits_->value());o.raw.shadows=static_cast<float>(shadows_->value());o.raw.midtones=static_cast<float>(midtones_->value());o.raw.highlights=static_cast<float>(highlights_->value());o.raw.camera_look=cameraLook_->isChecked();o.raw.linear_hdr=linearHdr_->isChecked();if(disableRawBoost_->isChecked())o.raw.shoulder=0.f;}
     }
@@ -1925,11 +2086,17 @@ void MainWindow::clearCurrentTab() {
     if(tab==2)return;
     if(tab==1){collectionSelection().files.clear();pruneCollectionCopies();updateFilter();showMetadata();return;}
     if(tab==5){rememberedImages_.clear();imageSelection().clear();pruneCollectionCopies();updateFilter();return;}
+    // The unfiltered All tab can reset the library without visiting every proxy index.
+    if(tab==0&&(catalog_->scanning()||proxy_->rowCount()==catalog_->libraryCount())) {
+        imageSelection().clear();
+        if(catalog_->artifactCount())pruneCollectionCopies();
+        catalog_->clearLibrary();
+        return;
+    }
     QStringList paths;for(int row=0;row<proxy_->rowCount();++row)paths.append(proxy_->index(row,0).data(Catalog::PathRole).toString());
     for(const auto& path:paths)imageSelection().remove(path);
     pruneCollectionCopies();
-    if(tab==0&&catalog_->scanning()){imageSelection().clear();pruneCollectionCopies();catalog_->clearLibrary();}
-    else catalog_->removeFromCollection(paths,tab==3);
+    catalog_->removeFromCollection(paths,tab==3);
     updateFilter();
 }
 OutputLayout MainWindow::outputLayout(qint64 batch,bool quick) const {
@@ -1941,6 +2108,7 @@ OutputLayout MainWindow::outputLayout(qint64 batch,bool quick) const {
     layout.format_subfolders=formatFolders_->isChecked();layout.flatten_subfolders=flattenFolders_->isChecked();
     layout.converted_subfolder=convertedFolder_->isChecked();
     layout.source_folder=sourceFolder_->isChecked();layout.rename_conflicts=renameConflicts_->isChecked();layout.preserve_original_date=preserveOriginalDate_->isChecked();
+    if(insertSuffix_->isChecked())layout.suffix=outputSuffix_->text().trimmed();
     return layout;
 }
 void MainWindow::openOutputFolder() {
@@ -2230,7 +2398,7 @@ void MainWindow::updateCounts() {
     } else if(video) {
         if(videoMaxEdge_->value()>0)processingNotes.append(QString("%1 px").arg(videoMaxEdge_->value()));
         if(videoMode_->currentIndex()&&videoExposure_->value()!=0)processingNotes.append(QString("EV %1%2").arg(videoExposure_->value()>0?"+":"").arg(videoExposure_->value(),0,'g',3));
-    } else if(mode_->currentIndex()==1){if(maxEdge_->value()>0)processingNotes.append(QString("%1 px").arg(maxEdge_->value()));if(srgbClamp_->isChecked())processingNotes.append("sRGB");if(exposure_->value()!=0)processingNotes.append(QString("EV %1%2").arg(exposure_->value()>0?"+":"").arg(exposure_->value(),0,'g',3));if(rawAutoExposure_->isChecked())processingNotes.append("AE");}
+    } else if(mode_->currentIndex()==1){if(maxEdge_->value()>0)processingNotes.append(QString("%1 px").arg(maxEdge_->value()));if(autoColor_->isChecked()&&srgbClamp_->isChecked())processingNotes.append("sRGB");if(exposure_->value()!=0)processingNotes.append(QString("EV %1%2").arg(exposure_->value()>0?"+":"").arg(exposure_->value(),0,'g',3));if(rawAutoExposure_->isChecked())processingNotes.append("AE");}
     const QString progressCounts=queue_->skipped()||queue_->failed()
         ?QString("%p% (%v/%m/%1/%2)").arg(queue_->skipped()).arg(queue_->failed())
         :QString("%p% (%v/%m)");
@@ -2261,7 +2429,7 @@ void MainWindow::updateCounts() {
     cancel_->setEnabled(queue_->busy()||bool(routingToken_));remove_->setEnabled(selected>0&&(statusFilter_->checkedId()==1||!busy));cancelJob_->setVisible(collectionTab()==2);cancelJob_->setEnabled(collectionTab()==2&&(queue_->hasPendingBatch(viewedJob_)||queue_->hasRunningMedia(viewedJob_)));
     clear_->setToolTip("Clear the current tab");
     clear_->setEnabled(statusFilter_->checkedId()==2?false:statusFilter_->checkedId()==1?!collectionSelection().files.isEmpty():statusFilter_->checkedId()==5?!rememberedImages_.isEmpty():!busy&&(proxy_->rowCount()>0||catalog_->scanning()));
-    running_->setEnabled(queue_->busy());clearJobs_->setEnabled(!busy);workers_->setEnabled(!busy);
+    running_->setEnabled(queue_->busy());clearJobs_->setEnabled(!busy);workers_->setEnabled(!busy);parallelRead_->setEnabled(!busy);
 }
 void MainWindow::updateDetailColumns() {
     // Use loaded catalog values without triggering metadata reads. Keep Name
@@ -2538,6 +2706,7 @@ bool MainWindow::startConversion(QVector<Job> jobs,qint64 batch,bool priority,bo
     recordJob(jobs,priority,reuseJob||reuseQuick,quick);
     if(!directory.isEmpty())rememberOutputFolder(directory);
     if(quick)quickJob_=batch;
+    if(!queue_->busy())queue_->setParallelRead(parallelRead_->isChecked());
     if(priority||reuseJob||quick)queue_->enqueueNext(std::move(jobs),parallelJobs);
     else if(append)queue_->enqueue(std::move(jobs),parallelJobs);
     else queue_->start(std::move(jobs),parallelJobs);

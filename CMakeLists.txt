@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(JXRConverter VERSION 0.6.5 LANGUAGES C CXX)
+project(JXRConverter VERSION 0.6.7 LANGUAGES C CXX)
 option(JXRC_DEPLOY_QT "Bundle Qt runtime dependencies when installing the GUI" OFF)
 if(JXRC_DEPLOY_QT)
     # Portable desktop archives launch directly from the extracted root.
@@ -136,6 +136,12 @@ if(JXRC_BUILD_TESTS)
         "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-output.avif"
         --target avif --preset lossless --overwrite)
     set_tests_properties(cli_convert PROPERTIES FIXTURES_REQUIRED cli_input)
+    add_test(NAME cli_gainmap_piecewise COMMAND jxrconvert
+        "${jpegxr_src_SOURCE_DIR}/samples/panel-hdr.jxr" cli-gainmap.avif
+        --mode process --target avif-gainmap --max-edge 128 --overwrite
+        --avif-speed 9 --avif-chroma 444 --gain-map scale=2,quality=75,depth=8
+        --export-color-space srgb --sdr-tone-map --sdr-tone-mapper skiv-piecewise
+        --sdr-piecewise-auto-tone --sdr-shoulder-auto-threshold --sdr-shoulder-code-values)
     add_test(NAME cli_animation_fixture COMMAND jxrc_tests --animation-fixture cli-animation.gif)
     set_tests_properties(cli_animation_fixture PROPERTIES FIXTURES_SETUP animation_input)
     add_test(NAME cli_animated COMMAND jxrconvert cli-animation.gif cli-animation.avif --target avif --animated --overwrite)

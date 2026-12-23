@@ -57,7 +57,7 @@ To convert whole videos, open **Video** next to **Conversion** on the right, cho
 
 **Auto** dynamic range follows the input transfer when supported by the selected codec and bit depth, and tone maps HDR to SDR for H.264 or 8-bit output. **PQ** and **HLG** require an HDR source and auto or 10-bit depth. Automatic mode re-encodes compatible source pixels directly and preserves variable frame timing. Color changes that need linear light and **Process pixels** stream frames through the float32 pipeline at the source's nominal frame rate. The SDR tone-mapping controls affect HDR-to-SDR video only and adapt to each frame. Stopping the queue cancels active video encodes and removes their partial outputs.
 
-Double-click a video in the library to open a resizable frame-grab window. You can keep several windows open and seek with the slider, a timecode such as `00:01:23.450`, or the 1-, 5-, and 60-second jump buttons. **Play** shows a fast, silent preview. **Pause** decodes the displayed frame for an accurate still preview. **Save and add frame** writes a full-resolution 16-bit PNG to the output folder's `video_frames` subfolder. The folder icon opens that subfolder, and **Save frame as…** lets you pick a different destination. **Convert frame** queues the last PNG saved by that window at the current seek position, or captures a new PNG after a seek. It uses the main window's current conversion settings and keeps the grab window open.
+Double-click a video in the library to open a resizable frame-grab window. You can keep several windows open and seek with the slider, a timecode such as `00:01:23.450`, or the 1-, 5-, and 60-second jump buttons. **Play** shows a fast, silent preview. **Pause** decodes the displayed frame for an accurate still preview. **JXL (High)** beside the frame information defaults on and uses the image converter’s High preset. Uncheck it to save 16-bit PNG. **Save and add frame** writes a full-resolution frame to the output folder's `video_frames` subfolder. The folder icon opens that subfolder, and **Save frame as…** lets you pick a different destination. **Convert frame** reuses the last frame saved by that window when the position and format still match. Otherwise it captures a new frame. It uses the main window's current conversion settings and keeps the grab window open.
 
 Video thumbnails and frame grabbing use the external `ffmpeg` and `ffprobe` executables from PATH or the application directory. SDR frames use an sRGB tag or an ICC profile, with sRGB as the fallback for untagged sources. **Convert frame** applies the same **Accept SDR formats** routing as image conversion. Tagged PQ and HLG keep their source transfer. Dolby Vision Profile 5 uses the RPU metadata to produce BT.2020 PQ and needs an FFmpeg build with libplacebo and Vulkan support. The picker shows an SDR preview for both SDR and HDR sources.
 
@@ -89,8 +89,29 @@ BT.2020. The CLI
 option is `--srgb-clamp`. GUI-generated filenames add `_srgb` before the extension
 when enabled, for example `photo_sdr_srgb.avif`.
 
+**Preview tone mapping** opens the first selected image, or the first visible
+image if none is selected. When the list has no images, choose a file directly.
+Click another image in the grid or table to change the preview. Press Space or
+click the image icon to switch between full views. Drag the divider to compare SKIV (piecewise) at a fixed 50% linear shoulder
+(101.5 nits) on the left with your current settings on the right. Click the snowflake to freeze the current right-hand render on the left. Click
+it again to restore SKIV. Selecting another image clears the snapshot. Both sides
+share the same viewport and source processing. You can keep editing the main
+window. The preview uses an in-memory SDR render capped at 1600 pixels on the
+long edge, so peak measurements can differ from a full-resolution export.
+
 **Reset pixel processing** restores exposure, resizing, gamut conversion, and
 sRGB clamp to their defaults. It leaves quality and RAW rendering settings alone.
+
+**Output color space** follows Pixel processing. **Auto** keeps compatible direct
+exports and defaults rendered HDR sources to BT.2020, including tone-mapped SDR.
+Turn Auto off to choose SDR and HDR primaries independently. Each supports
+sRGB/BT.709, Display P3, BT.2020 and Preserve source. Manual choices take
+precedence over the earlier gamut controls and disable JPEG coefficient transfer.
+SDR gamma offers sRGB, Gamma 2.2, Gamma 2.4 and Rec.709. Gain maps use the HDR
+primaries with an sRGB base curve. PQ and HLG retain their transfer functions,
+and scRGB always uses extended BT.709. These controls apply to still exports in
+Process pixels mode. Video and GIF retain their own color handling.
+
 **Load filters** on the top toolbar restores saved searches and image filters at
 startup. It defaults off; display preferences and conversion settings still load.
 

@@ -1,4 +1,5 @@
 #include "video_conversion.hpp"
+#include "video_shader.hpp"
 #include "animation_conversion.hpp"
 #include "video_frame.hpp"
 #include "video_source.hpp"
@@ -166,6 +167,10 @@ public:
         auto detail=QString::fromLocal8Bit(errors).trimmed().section('\n',-5);
         if(detail.isEmpty())detail=process.errorString();
         throw std::runtime_error((action+": "+detail).toStdString());
+    }
+    bool hasErrors() {
+        readErrors();
+        return !errors.isEmpty();
     }
     void checkExit(const QString& action) {
         if(process.exitStatus()!=QProcess::NormalExit||process.exitCode()!=0)fail(action);
@@ -526,10 +531,13 @@ QString videoTransferName(VideoTransfer transfer) {
     return transfer==VideoTransfer::sdr?"sdr":transfer==VideoTransfer::pq?"pq":transfer==VideoTransfer::hlg?"hlg":"auto";
 }
 
-bool convertVideo(const QString& input,const std::filesystem::path& output,const Options& options,
+static bool runVideo(const QString& input,const std::filesystem::path& output,const Options& options,
                   const VideoOutput& target,const std::function<bool()>& cancelled,
-                  const std::function<void(int)>& reportProgress) {
-    validate(options);
+                  const std::function<void(int)>& reportProgress,bool& shaderRunning) {
+    // The video or animation transfer supersedes the still-image target.
+    auto processing = options;
+    processing.target = Target::png;
+    validate(processing);
     checkCancelled(cancelled);
     const auto ffmpeg=video::executable("ffmpeg");
     if(ffmpeg.isEmpty())throw std::runtime_error("Video conversion requires ffmpeg and ffprobe on PATH.");
@@ -550,9 +558,14 @@ bool convertVideo(const QString& input,const std::filesystem::path& output,const
     const int outputTransfer=!hdrOutput?1:transfer==VideoTransfer::pq?16:transfer==VideoTransfer::hlg?18:stream.transfer;
     const bool customSdrGamma=!hdrOutput&&target.sdrGamma!=SdrVideoGamma::automatic;
     const bool gpuToneMap=target.gpuToneMapping&&!target.processPixels&&stream.hdr()&&!hdrOutput&&!customSdrGamma;
-    const bool processed=!gpuToneMap&&(stream.dolbyVision||target.processPixels||customSdrGamma||
+    const auto mapper=options.sdr_tone_mapper;
+    const bool supported=mapper==SdrToneMapper::skiv||mapper==SdrToneMapper::skiv_custom||
+        mapper==SdrToneMapper::mpcvr||mapper==SdrToneMapper::skiv_manual;
+    const bool shader=target.gpuShader&&supported&&options.sdr_tone_map&&!gpuToneMap&&stream.hdr()&&
+        !hdrOutput&&!stream.dolbyVision&&stream.primaries==9&&stream.matrixName=="bt2020nc";
+    const bool processed=!shader&&!gpuToneMap&&(stream.dolbyVision||target.processPixels||customSdrGamma||
         (stream.hdr()&&stream.transfer!=outputTransfer));
-    const bool converted=processed||gpuToneMap;
+    const bool converted=processed||gpuToneMap||shader;
     const QString rgbFormat=QSysInfo::ByteOrder==QSysInfo::LittleEndian?"rgb48le":"rgb48be";
     const auto size=outputSize(stream.size,options.max_edge);
     const auto format=stream.pixelFormat.chopped(2);
@@ -594,10 +607,25 @@ bool convertVideo(const QString& input,const std::filesystem::path& output,const
         if(!stream.dolbyVision&&!rgbSource&&!tagged(stream.matrixName))
             filter="setparams=colorspace="+defaultMatrix+","+filter;
     }
+    if(shader) {
+        // Keep the original YUV matrix for MAIN. The shader owns both transfer
+        // functions and gamut conversion, so bypass libplacebo's color mapping.
+        const auto bytes=videoShader(options,target.sdrGamma,stream.transfer==18);
+        filter=QString("setparams=color_primaries=bt709:color_trc=bt709,"
+                       "libplacebo=w=%1:h=%2:custom_shader_bin=%3:colorspace=bt709:range=tv:"
+                       "peak_detect=0:apply_filmgrain=0:format=%4,hwdownload,format=%4,%5")
+            .arg(size.width()).arg(size.height()).arg(QString::fromLatin1(bytes.toHex()),pixFmt,sar);
+    }
     QStringList encode={"-hide_banner","-loglevel","error","-nostdin","-xerror","-filter_threads",encodeThreads,
                         "-progress","pipe:1","-y"};
     if(processed)encode << "-thread_queue_size" << "8" << "-f" << "rawvideo" << "-pixel_format" << encodeRgbFormat << "-video_size" << raster
                         << "-framerate" << stream.frameRate << "-i" << "pipe:0";
+    if(shader) {
+        // On hybrid laptops the default Vulkan adapter may be the integrated GPU.
+        const QString device=target.encoder==VideoEncoder::nvenc?"vulkan=jxrc:NVIDIA":"vulkan=jxrc";
+        encode << "-init_hw_device" << device << "-filter_hw_device" << "jxrc"
+               << "-hwaccel" << "vulkan" << "-hwaccel_device" << "jxrc" << "-hwaccel_output_format" << "vulkan";
+    }
     const QString sourceIndex=processed?"1":"0";
     encode << "-threads" << decodeThreads << "-i" << input << "-map"
            << (processed?QString("0:v:0"):QString("0:%1").arg(stream.index))
@@ -622,6 +650,7 @@ bool convertVideo(const QString& input,const std::filesystem::path& output,const
     const VideoColor destColor{hdrOutput?9u:1u,unsigned(outputTransfer)};
     VideoColor srcColor{};
     if(processed)srcColor={sourcePrimaries(stream),sourceTransfer(stream)};
+    shaderRunning=shader;
     VideoProcess encoder(ffmpeg,encode);
     EncodeProgress progress(encoder,stream.duration,reportProgress);
     if(processed) {
@@ -638,14 +667,35 @@ bool convertVideo(const QString& input,const std::filesystem::path& output,const
         checkCancelled(cancelled);
         encoder.process.waitForFinished(50);
         progress.poll();
+        // libplacebo may disable a failed hook and still return exit code zero.
+        if(shader&&encoder.hasErrors())encoder.fail("GPU tone mapping failed");
     }
     checkCancelled(cancelled);
+    if(shader&&encoder.hasErrors())encoder.fail("GPU tone mapping failed");
     encoder.checkExit(gpuToneMap?"GPU video conversion failed (requires FFmpeg with libplacebo and Vulkan)":"Video encode failed");
+    shaderRunning=false;
     if(std::filesystem::file_size(stage.file)==0)throw std::runtime_error("FFmpeg produced an empty output.");
     if(!options.overwrite&&std::filesystem::exists(output))return true;
     stage.publish(output,options.overwrite);
     return false;
 }
+bool convertVideo(const QString& input,const std::filesystem::path& output,const Options& options,
+                  const VideoOutput& target,const std::function<bool()>& cancelled,
+                  const std::function<void(int)>& reportProgress) {
+    bool shaderRunning=false;
+    try {
+        return runVideo(input,output,options,target,cancelled,reportProgress,shaderRunning);
+    } catch(const std::runtime_error& error) {
+        if(!shaderRunning)throw;
+        checkCancelled(cancelled);
+        qWarning("GPU tone mapping unavailable, retrying on CPU: %s",error.what());
+    }
+    auto cpu=target;
+    cpu.gpuShader=false;
+    reportProgress(0);
+    return runVideo(input,output,options,cpu,cancelled,reportProgress,shaderRunning);
+}
+
 QString animationExtension(const AnimationOutput& target) {
     if(target.video)return videoExtension(target.video->container);
     switch(target.format) {
@@ -720,7 +770,10 @@ struct AnimationSource {
 
 bool convertAnimation(const std::filesystem::path& output,const Options& options,const AnimationOutput& target,
                       const std::function<bool()>& cancelled,const std::function<void(int)>& progress) {
-    validate(options);
+    // The video or animation transfer supersedes the still-image target.
+    auto processing = options;
+    processing.target = Target::png;
+    validate(processing);
     checkCancelled(cancelled);
     const auto& placement=target.placement;
     if(target.inputs.isEmpty()||target.delayUs<1000||target.delayUs>600000000||
@@ -896,6 +949,7 @@ bool convertAnimation(const std::filesystem::path& output,const Options& options
     std::vector<unsigned> gifDelays;
     bool transparentGif=false;
     auto renderOptions=options;
+    if(renderOptions.sdr_shoulder_gamma&&asVideo)renderOptions.sdr_shoulder_gamma=gamma;
     if(placement.stack!=AnimationStack::off||placement.resize!=AnimationResize::off) {
         // Preserve transparency through rendering. Flatten the completed canvas if requested.
         if(renderOptions.transparency_background==TransparencyBackground::black_remove_alpha)
@@ -964,7 +1018,7 @@ bool convertAnimation(const std::filesystem::path& output,const Options& options
                 const double step=target.slowMotion?(stream.fps>0?1./stream.fps:0):target.delayUs/1000000.;
                 readFrames(ffmpeg,args,source.size,8,cancelled,[&](QByteArray& frame) {
                     addFrame(render_animation_video_frame(reinterpret_cast<const uint8_t*>(frame.constData()),
-                        unsigned(source.size.width()),unsigned(source.size.height()),color,sdr,options),target.delayUs);
+                        unsigned(source.size.width()),unsigned(source.size.height()),color,sdr,renderOptions),target.delayUs);
                     ++frames;
                     if(stream.duration>0)update(frames*step/stream.duration);
                 });

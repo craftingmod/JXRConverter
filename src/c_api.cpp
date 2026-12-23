@@ -381,7 +381,7 @@ jxrc::SdrToneMapper parse_tone_mapper(const std::string& s) {
     if (s == "extended-reinhard") return M::extended_reinhard;
     if (s == "logarithmic") return M::logarithmic;
     if (s == "skiv") return M::skiv;
-    if (s == "skiv-custom") return M::skiv_custom;
+    if (s == "skiv-piecewise") return M::skiv_custom;
     if (s == "skiv-manual") return M::skiv_manual;
     if (s == "mpcvr") return M::mpcvr;
     throw std::invalid_argument("Invalid sdrToneMapper: " + s);
@@ -554,6 +554,16 @@ jxrc::Options parse_options_json(const char* options_json) {
             o.sdr_shoulder = static_cast<float>(v.as_double("sdrShoulder"));
         } else if (k == "sdrHdrRangeNits" || k == "sdr_hdr_range_nits") {
             o.sdr_hdr_range_nits = v.as_int("sdrHdrRangeNits");
+        } else if (k == "sdrAutoShoulder" || k == "sdr_auto_shoulder") {
+            o.sdr_auto_shoulder = v.as_bool("sdrAutoShoulder");
+        } else if (k == "sdrAutoHdrThreshold" || k == "sdr_auto_hdr_threshold") {
+            o.sdr_auto_hdr_threshold = v.as_bool("sdrAutoHdrThreshold");
+        } else if (k == "sdrThresholdAbl" || k == "sdr_threshold_abl") {
+            o.sdr_threshold_abl_stops = v.is_bool() ? (v.as_bool("sdrThresholdAbl") ? .5f : 0.f)
+                                                   : static_cast<float>(v.as_double("sdrThresholdAbl"));
+        } else if (k == "sdrCodeValues" || k == "sdr_code_values") {
+            if (v.as_bool("sdrCodeValues")) o.sdr_shoulder_gamma = jxrc::SdrVideoGamma::srgb;
+            else o.sdr_shoulder_gamma.reset();
         } else if (k == "sdrAutoToneCurve" || k == "sdr_auto_tone_curve") {
             o.sdr_auto_tone_curve = v.as_bool("sdrAutoToneCurve");
         } else if (k == "sdrAutoHdrRange" || k == "sdr_auto_hdr_range") {

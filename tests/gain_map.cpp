@@ -212,6 +212,10 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
             }
         };
         compare(sdr,base,.002f);compare(hdr,alternate,.02f);
+        auto automatic=convert;
+        automatic.export_color_space=jxrc::ExportColorSpace::automatic;
+        automatic.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;
+        check(jxrc::convert_bytes(sourceBytes,automatic).data==encoded,"Full reconstruction should default to BT.2020");
         convert.gain_map_reconstruction=jxrc::GainMapReconstruction::off;
         bool rejected=false;
         try{jxrc::convert(source,dir/"gain-off.avif",convert);}catch(const std::runtime_error&){rejected=true;}
@@ -257,6 +261,9 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
     }
     jxrc::ConversionSession session(source);jxrc::Options options;options.mode=jxrc::Mode::process;options.gain_map_reconstruction=jxrc::GainMapReconstruction::full_image;options.quality.preset=jxrc::Preset::lossless;
     for(auto target:{jxrc::Target::jxl_linear,jxrc::Target::avif_gainmap,jxrc::Target::jxl_gainmap,jxrc::Target::jxl_pq,jxrc::Target::png_hdr,jxrc::Target::png_hlg,jxrc::Target::jxl_hlg,jxrc::Target::avif_hlg,jxrc::Target::jpeg_gainmap,jxrc::Target::jxl_scrgb}) {
+        // The paired rendition checks below compare channel values against the P3 fixture.
+        options.export_color_space=(target==jxrc::Target::avif_gainmap || target==jxrc::Target::jxl_gainmap)
+            ?jxrc::ExportColorSpace::preserve:jxrc::ExportColorSpace::automatic;
         options.target=target;const auto shared=dir/("gain-shared-"+std::to_string(int(target))),independent=dir/("gain-independent-"+std::to_string(int(target)));
         const auto result=session.convert(shared,options);jxrc::convert(source,independent,options);
         check(read(shared)==read(independent),"Gain-map multi-output F32 cache changed output");
@@ -521,6 +528,7 @@ void gain_map_benchmark(const std::filesystem::path& dir) {
                 {jxrc::Target::jpeg, &jpeg_base_bytes}}) {
             jxrc::Options bo;
             bo.mode = jxrc::Mode::process;
+            bo.export_color_space = jxrc::ExportColorSpace::preserve;
             bo.target = t;
             bo.quality.preset = jxrc::Preset::high;
             bo.sdr_tone_map = true;
@@ -602,6 +610,8 @@ void gain_map_benchmark(const std::filesystem::path& dir) {
         o.quality.preset = preset;
         o.sdr_tone_map = true;
         o.gain_map = gm;
+        // PSNR and chroma metrics compare RGB channels directly in the source gamut.
+        o.export_color_space = jxrc::ExportColorSpace::preserve;
         const auto out = dir / ("bench_" + label);
         session.convert(out, o);
         const auto bytes = read_bytes(out);
@@ -899,6 +909,8 @@ void gain_map_policy_tests(const std::filesystem::path& dir) {
     struct PolicyMetrics { size_t total = 0, gm = 0; double pq_psnr = 0, rmse = 0, chroma = 0, edge = 0; };
     auto measure = [&](jxrc::Target target, jxrc::Preset preset, const jxrc::GainMapOptions& gm, const std::string& tag) -> PolicyMetrics {
         jxrc::Options o; o.mode = jxrc::Mode::process; o.target = target; o.quality.preset = preset; o.sdr_tone_map = true; o.gain_map = gm;
+        // PSNR and chroma metrics compare RGB channels directly in the source gamut.
+        o.export_color_space = jxrc::ExportColorSpace::preserve;
         const auto out = dir / ("reg_" + tag);
         session.convert(out, o);
         const auto bytes = read_bytes(out);

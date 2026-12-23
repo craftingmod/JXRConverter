@@ -5,6 +5,7 @@
 #include <functional>
 #include <string>
 #include <memory>
+#include <optional>
 #include <vector>
 
 struct DecodedAnimationFrame;
@@ -17,7 +18,10 @@ enum class TransparencyBackground { white, black, white_remove_alpha, black_remo
 enum class GainMapReconstruction { off, automatic, full_image };
 // Append targets to retain saved GUI target identifiers.
 enum class Target { jpeg, jpeg_gainmap, jxl, jxl_linear, avif, avif_pq, avif_gainmap, jxl_pq, jxl_scrgb, png, png_hdr, png_hlg, jxl_hlg, avif_hlg, webp, jxl_gainmap };
+enum class SdrVideoGamma : uint8_t { automatic, rec709, gamma22, gamma24, srgb };
 enum class SdrColorMapping { max_rgb, luminance, per_channel, ictcp };
+enum class SdrAutoToneMode { bright_highlight, preserve_details };
+enum class SdrCurveMode : uint8_t { piecewise_sdr, piecewise_hdr, full_range };
 enum class SdrToneMapper { reinhard, extended_reinhard, logarithmic, skiv, skiv_custom, skiv_manual, mpcvr };
 enum class Preset { lossless, high, medium, low, custom };
 enum class AvifChroma : uint8_t { automatic, yuv444, yuv420, yuv422 };
@@ -73,9 +77,13 @@ struct Options {
     SdrToneMapper sdr_tone_mapper = SdrToneMapper::skiv_custom; // SKIV with the manual SDR shoulder/range.
     SdrColorMapping sdr_color_mapping = SdrColorMapping::luminance;
     float sdr_shadows = 0, sdr_midtones = 0, sdr_highlights = 0; // SDR-only tonal adjustments, -1..1.
-    float sdr_shoulder = 0.50f; // Linear fraction of 203-nit SDR white left unchanged.
+    float sdr_shoulder = 0.50f; // Fraction preserved below the shoulder, in linear light or output code values.
     int sdr_hdr_range_nits = 2000; // Ceiling in nits; a lower image peak maps to SDR white.
-    bool sdr_auto_tone_curve = true; // Dim bright HDR midtones automatically, preserving shadows and highlights.
+    bool sdr_auto_tone_curve = false; // SKIV piecewise highlight rolloff.
+    SdrAutoToneMode sdr_auto_tone_mode = SdrAutoToneMode::preserve_details;
+    bool sdr_auto_shoulder = false;
+    bool sdr_auto_hdr_threshold = false;
+    float sdr_threshold_abl_stops = 0; // Maximum automatic shoulder reduction in stops.
     // Independent of mode and transfer. Preserve requires a representable source gamut.
     ExportColorSpace export_color_space = ExportColorSpace::automatic;
     bool sdr_auto_hdr_range = false; // Use the prepared F32 image peak instead.
@@ -91,10 +99,13 @@ struct Options {
     bool srgb_clamp = false; // Process mode: constrain output gamut to sRGB/BT.709; retain HDR transfer/headroom.
     bool extended_bt2020 = true;
     bool convert_gamut = true; // Process mode: convert scRGB to BT.2020 for wider viewer compatibility.
+    std::optional<SdrVideoGamma> sdr_shoulder_gamma; // Empty selects linear light.
     // Gain-map inputs only: transfer source, repair source, or reconstruct F32.
     // Ordinary SDR/HDR sources keep their normal conversion behavior.
     GainMapReconstruction gain_map_reconstruction = GainMapReconstruction::automatic;
     GainMapOptions gain_map;
+    SdrCurveMode sdr_curve_mode = SdrCurveMode::full_range;
+    SdrVideoGamma image_gamma = SdrVideoGamma::automatic; // Keep direct SDR paths, otherwise render with sRGB.
 };
 struct Result {
     unsigned width = 0, height = 0;
@@ -129,6 +140,9 @@ public:
     // Allow encoders to release working pixels early on the last output.
     // The source remains available if another conversion is requested.
     void set_render_reuse(bool enabled);
+    // Read compressed bytes only. Larger files stay on disk until requested.
+    // Like conversion, this must not run concurrently on the same session.
+    void prefetch(size_t max_bytes, const std::function<bool()>& cancelled = {});
     Result convert(const std::filesystem::path& output, const Options& options = {});
     BufferResult convert_bytes(const Options& options = {}, const std::function<bool()>& cancelled = {});
     // Require an animated input and publish a single file with its timing and play count.

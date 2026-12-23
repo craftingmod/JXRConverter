@@ -319,6 +319,84 @@ private slots:
             QCOMPARE(QFileInfo::exists(output+"/ordinary_high_sdr_tm.avif"),allow);
         }
     }
+    void tonePreviewComparison() {
+        appSettings().clear();
+        MainWindow window;window.show();
+        const auto file=makeImage(root("preview"),"source.jpg",160,90,100);
+        window.addPaths({file});QTRY_COMPARE(window.filterModel()->rowCount(),1);
+        window.findChild<QDoubleSpinBox*>("exposure")->setValue(3.);
+        window.findChild<QPushButton*>("previewToneMapping")->click();
+        auto* dialog=window.findChild<QWidget*>("tonePreview");
+        QVERIFY(dialog&&dialog->isWindow()&&!dialog->isModal());
+        auto* status=dialog->findChild<QLabel*>("tonePreviewStatus");
+        auto* view=dialog->findChild<QWidget*>("toneComparison");
+        QVERIFY(view&&status);
+        QTRY_VERIFY(status->text()!="Rendering…");
+        QCOMPARE(status->text(),QString("Press Space to toggle images"));
+        const auto before=view->grab().toImage();
+        window.findChild<QCheckBox*>("sdrToneMap")->setChecked(false);
+        QCOMPARE(status->text(),QString("Rendering…"));
+        QTRY_VERIFY(status->text()!="Rendering…");
+        auto* slider=dialog->findChild<QSlider*>();
+        slider->setValue(1000);
+        const auto reference=view->grab().toImage();
+        slider->setValue(0);
+        const auto current=view->grab().toImage();
+        QCOMPARE(reference.pixelColor(reference.width()/4,reference.height()/2),before.pixelColor(before.width()/4,before.height()/2));
+        QVERIFY(reference!=current);
+        dialog->findChild<QToolButton*>("togglePreviewImage")->click();
+        QCOMPARE(slider->value(),1000);
+        dialog->activateWindow();
+        QTRY_VERIFY(dialog->isActiveWindow());
+        QTest::keyClick(slider,Qt::Key_Space);
+        QCOMPARE(slider->value(),0);
+        auto* freeze=dialog->findChild<QToolButton*>("freezeTonePreview");
+        QVERIFY(freeze&&freeze->isEnabled());
+        freeze->click();
+        slider->setValue(1000);
+        QTRY_COMPARE(view->grab().toImage(),current);
+        window.findChild<QCheckBox*>("sdrToneMap")->setChecked(true);
+        QTRY_COMPARE(status->text(),QString("Press Space to toggle images"));
+        QCOMPARE(view->grab().toImage(),current);
+        freeze->click();
+        QTRY_COMPARE(view->grab().toImage(),reference);
+        slider->setValue(0);
+        const auto updated=view->grab().toImage();
+        QVERIFY(updated!=current);
+        freeze->click();
+        slider->setValue(1000);
+        QTRY_COMPARE(view->grab().toImage(),updated);
+        const auto frozenLabel=dialog->findChildren<QLabel*>();
+        QVERIFY(std::any_of(frozenLabel.begin(),frozenLabel.end(),[](QLabel* label) {
+            return label->text().startsWith("Frozen snapshot (");
+        }));
+        window.findChild<QDoubleSpinBox*>("exposure")->setValue(0.);
+        const auto second=makeImage(root("preview"),"second.jpg",100,100,100);
+        window.addPaths({second});QTRY_COMPARE(window.filterModel()->rowCount(),2);
+        const int row=window.filterModel()->index(0,0).data(Catalog::PathRole).toString()==second?0:1;
+        auto* list=window.findChild<FileListView*>("fileList");
+        const auto index=window.filterModel()->index(row,0);
+        list->scrollTo(index);
+        QTRY_VERIFY(!list->visualRect(index).isEmpty());
+        QTest::mouseClick(list->viewport(),Qt::LeftButton,Qt::NoModifier,list->visualRect(index).center());
+        QVERIFY(dialog->windowTitle().endsWith("second.jpg"));
+        QVERIFY(freeze->isChecked());
+        QCOMPARE(status->text(),QString("Rendering…"));
+        QTRY_COMPARE(status->text(),QString("Press Space to toggle images"));
+        slider->setValue(0);
+        const auto secondCurrent=view->grab().toImage();
+        slider->setValue(1000);
+        const auto secondFrozen=view->grab().toImage();
+        QVERIFY(secondFrozen!=secondCurrent);
+        window.findChild<QDoubleSpinBox*>("exposure")->setValue(3.);
+        QTRY_COMPARE(status->text(),QString("Press Space to toggle images"));
+        slider->setValue(0);
+        QCOMPARE(view->grab().toImage(),secondFrozen);
+        freeze->click();
+        QTRY_COMPARE(status->text(),QString("Press Space to toggle images"));
+        dialog->close();
+        QTRY_VERIFY(!window.findChild<QWidget*>("tonePreview"));
+    }
     void tonalSliderInputs() {
         appSettings().clear();
         MainWindow window;
@@ -334,34 +412,41 @@ private slots:
     }
     void autoToneControlsAndReset() {
         appSettings().clear();MainWindow window;
-        auto* automatic=window.findChild<QCheckBox*>("sdrAutoToneCurve");QVERIFY(automatic);QVERIFY(automatic->isChecked());
+        auto* automatic=window.findChild<QComboBox*>("sdrAutoToneCurve");QVERIFY(automatic);
+        QCOMPARE(automatic->currentIndex(),0);QVERIFY(automatic->isEnabled());
+        QCOMPARE(window.findChild<QComboBox*>("videoSdrAutoToneCurve")->currentIndex(),0);
+        automatic->setCurrentIndex(1);QVERIFY(window.options().sdr_auto_tone_mode==jxrc::SdrAutoToneMode::bright_highlight);
+        automatic->setCurrentIndex(0);QVERIFY(!window.options().sdr_auto_tone_curve);
         auto* mapper=window.findChild<QComboBox*>("sdrToneMapper");QVERIFY(mapper);mapper->setCurrentIndex(mapper->findData(2));
         QVERIFY(mapper->isEnabled());
         QVERIFY(window.findChild<QSlider*>("sdrShoulder")->isEnabled());
         for(const auto* name:{"sdrShadows","sdrMidtones","sdrHighlights"}) {
-            const bool enabled=QString(name)!="sdrMidtones";
+            const bool enabled=true;
             auto* input=window.findChild<QDoubleSpinBox*>(name);QCOMPARE(input->isEnabled(),enabled);
             QCOMPARE(window.findChild<QSlider*>(QString(name)+"Slider")->isEnabled(),enabled);
         }
-        automatic->setChecked(false);QVERIFY(mapper->isEnabled());QCOMPARE(mapper->currentData().toInt(),2);
+        automatic->setCurrentIndex(0);QVERIFY(mapper->isEnabled());QCOMPARE(mapper->currentData().toInt(),2);
+        automatic->setCurrentIndex(2);
         window.findChild<QDoubleSpinBox*>("sdrShadows")->setValue(.5);
         window.findChild<QSlider*>("sdrShoulder")->setValue(40);
         auto* reset=window.findChild<QPushButton*>("resetSdrToneMapping");QVERIFY(reset);reset->click();
-        const auto options=window.options();QVERIFY(options.sdr_auto_tone_curve);QCOMPARE(options.sdr_tone_mapper,jxrc::SdrToneMapper::skiv_custom);QVERIFY(options.sdr_tone_map&&options.sdr_auto_hdr_range);
-        QVERIFY(window.findChild<QSlider*>("sdrShoulder")->isEnabled());
+        const auto options=window.options();QVERIFY(!options.sdr_auto_tone_curve);QCOMPARE(options.sdr_tone_mapper,jxrc::SdrToneMapper::skiv_custom);QVERIFY(options.sdr_tone_map&&options.sdr_auto_hdr_range);
+        QVERIFY(!window.findChild<QSlider*>("sdrShoulder")->isEnabled());
         QCOMPARE(options.sdr_shoulder,.50f);QCOMPARE(options.sdr_hdr_range_nits,2000);QCOMPARE(options.sdr_shadows,0.f);
         QCOMPARE(window.findChild<QSlider*>("sdrShadowsSlider")->value(),0);
         QCOMPARE(mapper->currentIndex(),1);
     }
     void skivToneMapControls() {
         appSettings().clear();MainWindow window;
-        auto* mapper=window.findChild<QComboBox*>("sdrToneMapper");QCOMPARE(mapper->count(),7);QCOMPARE(mapper->currentText(),QString("SKIV (custom) · highlight details"));
-        QVERIFY(window.options().sdr_tone_mapper==jxrc::SdrToneMapper::skiv_custom);QVERIFY(window.options().sdr_auto_tone_curve);
+        auto* mapper=window.findChild<QComboBox*>("sdrToneMapper");QCOMPARE(mapper->count(),7);QCOMPARE(mapper->currentText(),QString("SKIV (piecewise) · highlight details"));
+        QVERIFY(window.options().sdr_tone_mapper==jxrc::SdrToneMapper::skiv_custom);QVERIFY(!window.options().sdr_auto_tone_curve);
         auto* shoulder=window.findChild<QSlider*>("sdrShoulder");auto* range=window.findChild<QSpinBox*>("sdrHdrRangeInput");
         QCOMPARE(shoulder->value(),50);
+        QVERIFY(window.options().sdr_auto_hdr_threshold&&window.options().sdr_shoulder_gamma.has_value());
+        window.findChild<QCheckBox*>("sdrAutoHdrThreshold")->setChecked(false);
         auto* autoRange=window.findChild<QCheckBox*>("sdrAutoHdrRange");QVERIFY(shoulder->isEnabled());QVERIFY(autoRange->isEnabled());
         autoRange->setChecked(false);QVERIFY(range->isEnabled());
-        QVERIFY(!window.findChild<QCheckBox*>("sdrAutoToneCurve")->isEnabled());
+        QVERIFY(window.findChild<QComboBox*>("sdrAutoToneCurve")->isEnabled());
         QVERIFY(!window.findChild<QComboBox*>("sdrColorMapping")->isEnabled());
         for(const auto* name:{"sdrShadows","sdrMidtones","sdrHighlights"})QVERIFY(!window.findChild<QDoubleSpinBox*>(name)->isEnabled());
         mapper->setCurrentIndex(0);QCOMPARE(window.options().sdr_tone_mapper,jxrc::SdrToneMapper::skiv);
@@ -369,21 +454,54 @@ private slots:
         const int mpcvr=mapper->findText("MPCVR");QVERIFY(mpcvr>=0);QCOMPARE(mpcvr+1,mapper->findData(0));
         mapper->setCurrentIndex(mpcvr);QCOMPARE(window.options().sdr_tone_mapper,jxrc::SdrToneMapper::mpcvr);
         QVERIFY(mapper->isEnabled());QVERIFY(!shoulder->isEnabled());QVERIFY(!range->isEnabled());QVERIFY(!autoRange->isEnabled());
-        QVERIFY(!window.findChild<QCheckBox*>("sdrAutoToneCurve")->isEnabled());
+        QVERIFY(!window.findChild<QComboBox*>("sdrAutoToneCurve")->isEnabled());
         QVERIFY(!window.findChild<QComboBox*>("sdrColorMapping")->isEnabled());
         for(const auto* name:{"sdrShadows","sdrMidtones","sdrHighlights"})QVERIFY(!window.findChild<QDoubleSpinBox*>(name)->isEnabled());
+        auto* curveMode=window.findChild<QComboBox*>("sdrToneCurveMode");
+        QVERIFY(curveMode&&!curveMode->isEnabled());
         mapper->setCurrentIndex(mapper->findData(5));QCOMPARE(window.options().sdr_tone_mapper,jxrc::SdrToneMapper::skiv_manual);
+        QVERIFY(curveMode->isEnabled());
+        QCOMPARE(window.options().sdr_curve_mode,jxrc::SdrCurveMode::full_range);
+        curveMode->setCurrentIndex(0);QCOMPARE(window.options().sdr_curve_mode,jxrc::SdrCurveMode::piecewise_sdr);
+        curveMode->setCurrentIndex(1);QCOMPARE(window.options().sdr_curve_mode,jxrc::SdrCurveMode::piecewise_hdr);
         QVERIFY(shoulder->isEnabled());QVERIFY(range->isEnabled());
         QVERIFY(window.findChild<QComboBox*>("sdrColorMapping")->isEnabled());
-        QVERIFY(window.findChild<QCheckBox*>("sdrAutoToneCurve")->isEnabled());
-        window.findChild<QCheckBox*>("sdrAutoToneCurve")->setChecked(true);
+        auto* automatic=window.findChild<QComboBox*>("sdrAutoToneCurve");
+        auto* threshold=window.findChild<QCheckBox*>("sdrAutoHdrThreshold");
+        auto* codes=window.findChild<QCheckBox*>("sdrCodeValues");
+        auto* abl=window.findChild<QComboBox*>("sdrThresholdAbl");
+        QVERIFY(abl&&!abl->isEnabled()&&abl->currentIndex()==0);
+        QVERIFY(automatic&&threshold&&codes);
+        QVERIFY(!automatic->isEnabled());
+        mapper->setCurrentIndex(1);
+        QVERIFY(automatic->isEnabled());
+        codes->setChecked(true);
+        QVERIFY(shoulder->invertedAppearance());
+        QVERIFY(window.options().sdr_shoulder_gamma==jxrc::SdrVideoGamma::srgb);
+        threshold->setChecked(false);
+        QVERIFY(!abl->isEnabled());
+        auto* adaptive=window.findChild<QCheckBox*>("sdrAutoShoulder");
+        QVERIFY(adaptive && !adaptive->isChecked());
+        adaptive->setChecked(true);
+        QVERIFY(!threshold->isEnabled() && !codes->isEnabled() && !shoulder->isEnabled());
+        QVERIFY(window.options().sdr_auto_shoulder && !window.options().sdr_auto_hdr_threshold);
+        adaptive->setChecked(false);
+        QVERIFY(threshold->isEnabled() && codes->isEnabled() && !threshold->isChecked());
+        threshold->setChecked(true);automatic->setCurrentIndex(2);
+        QVERIFY(abl->isEnabled());
+        QCOMPARE(abl->count(),9);
+        for(int i=0;i<abl->count();++i) {
+            abl->setCurrentIndex(i);
+            QCOMPARE(window.options().sdr_threshold_abl_stops,.5f*i);
+        }
+        QVERIFY(!shoulder->isEnabled()&&window.options().sdr_auto_hdr_threshold);
+        QVERIFY(window.options().sdr_auto_tone_curve);
+        mapper->setCurrentIndex(mapper->findData(5));
+        QVERIFY(!automatic->isEnabled()&&!window.options().sdr_auto_tone_curve);
         for(const auto* name:{"sdrShadows","sdrMidtones","sdrHighlights"})
-            QCOMPARE(window.findChild<QDoubleSpinBox*>(name)->isEnabled(),QString(name)!="sdrMidtones");
-        window.findChild<QCheckBox*>("sdrAutoToneCurve")->setChecked(false);
-        mapper->setCurrentIndex(mapper->findData(0));QVERIFY(shoulder->isEnabled());QVERIFY(range->isEnabled());QVERIFY(autoRange->isEnabled());
-        QVERIFY(window.findChild<QComboBox*>("sdrColorMapping")->isEnabled());QVERIFY(window.findChild<QCheckBox*>("sdrAutoToneCurve")->isEnabled());
+            QVERIFY(window.findChild<QDoubleSpinBox*>(name)->isEnabled());
         mapper->setCurrentIndex(1);window.findChild<QCheckBox*>("sdrToneMap")->setChecked(false);QVERIFY(!mapper->isEnabled());
-        window.findChild<QPushButton*>("resetSdrToneMapping")->click();QCOMPARE(mapper->currentIndex(),1);QVERIFY(shoulder->isEnabled());
+        window.findChild<QPushButton*>("resetSdrToneMapping")->click();QCOMPARE(mapper->currentIndex(),1);QVERIFY(!shoulder->isEnabled());
     }
     void sdrToneMapControls() {
         appSettings().clear();
@@ -394,7 +512,7 @@ private slots:
             const int ictcp=int(jxrc::SdrColorMapping::ictcp);
             QCOMPARE(color->itemText(ictcp),QString("ICtCp"));
             QCOMPARE(window.findChild<QComboBox*>("videoSdrColorMapping")->itemText(ictcp),QString("ICtCp"));
-            auto* autoCurve=window.findChild<QCheckBox*>("sdrAutoToneCurve");QVERIFY(autoCurve);QVERIFY(autoCurve->isChecked());autoCurve->setChecked(false);
+            auto* autoCurve=window.findChild<QComboBox*>("sdrAutoToneCurve");QVERIFY(autoCurve);QCOMPARE(autoCurve->currentIndex(),0);autoCurve->setCurrentIndex(2);
             auto* mapper=window.findChild<QComboBox*>("sdrToneMapper");
             QVERIFY(mapper);mapper->setCurrentIndex(mapper->findData(1));
             auto* enabled=window.findChild<QCheckBox*>("sdrToneMap");
@@ -416,7 +534,7 @@ private slots:
             color->setCurrentIndex(ictcp);
             QVERIFY(window.options().sdr_color_mapping==jxrc::SdrColorMapping::ictcp);
         }
-        {MainWindow restored;QVERIFY(!restored.findChild<QCheckBox*>("sdrAutoToneCurve")->isChecked());QCOMPARE(restored.findChild<QComboBox*>("sdrColorMapping")->currentText(),QString("ICtCp"));QCOMPARE(restored.findChild<QComboBox*>("sdrToneMapper")->currentData().toInt(),1);QVERIFY(restored.findChild<QCheckBox*>("sdrToneMap")->isChecked());QCOMPARE(restored.findChild<QSlider*>("sdrShoulder")->value(),75);QCOMPARE(restored.findChild<QSlider*>("sdrHdrRangeNits")->value(),1500);QCOMPARE(restored.findChild<QSpinBox*>("sdrHdrRangeInput")->value(),1500);}
+        {MainWindow restored;QCOMPARE(restored.findChild<QComboBox*>("sdrAutoToneCurve")->currentIndex(),2);QCOMPARE(restored.findChild<QComboBox*>("sdrColorMapping")->currentText(),QString("ICtCp"));QCOMPARE(restored.findChild<QComboBox*>("sdrToneMapper")->currentData().toInt(),1);QVERIFY(restored.findChild<QCheckBox*>("sdrToneMap")->isChecked());QCOMPARE(restored.findChild<QSlider*>("sdrShoulder")->value(),75);QCOMPARE(restored.findChild<QSlider*>("sdrHdrRangeNits")->value(),1500);QCOMPARE(restored.findChild<QSpinBox*>("sdrHdrRangeInput")->value(),1500);}
         appSettings().clear();
     }
     void pngThumbnailFallback() {
@@ -1708,15 +1826,20 @@ private slots:
         auto* gpuTone=window.findChild<QCheckBox*>("videoGpuToneMapping");
         auto* cpuTone=window.findChild<QCheckBox*>("videoSdrToneMap");
         auto* mode=window.findChild<QComboBox*>("videoConversionMode");
+        auto* shader=window.findChild<QCheckBox*>("videoSdrGpuShader");
+        QVERIFY(shader&&shader->isEnabled()&&!shader->isChecked());
+        shader->setChecked(true);
         QVERIFY(gpuTone&&cpuTone&&mode);
         QVERIFY(gpuTone->isEnabled()&&!gpuTone->isChecked());
         gpuTone->setChecked(true);
-        QVERIFY(!cpuTone->isEnabled());
+        QVERIFY(!cpuTone->isEnabled()&&!shader->isEnabled());
         gamma->setCurrentIndex(int(jxrc::SdrVideoGamma::gamma24));
         QVERIFY(!gpuTone->isEnabled()&&cpuTone->isEnabled());
         gamma->setCurrentIndex(int(jxrc::SdrVideoGamma::automatic));
         mode->setCurrentIndex(1);
         QVERIFY(!gpuTone->isEnabled()&&cpuTone->isEnabled());
+        QVERIFY(shader->isEnabled()&&shader->isChecked());
+        shader->setChecked(false);
         mode->setCurrentIndex(0);
         gpuTone->setChecked(false);
         QVERIFY(!window.findChild<QListWidget*>("videoConversionTargets"));
@@ -2874,6 +2997,8 @@ private slots:
             auto* target=window.findChild<QSlider*>("rawTargetNitsSlider");auto* shoulder=window.findChild<QSlider*>("rawShoulderSlider");
             enabled->setChecked(false);wheel(target,120);wheel(shoulder,120);
             QCOMPARE(target->value(),1500);QCOMPARE(shoulder->value(),50);
+        QVERIFY(window.options().sdr_auto_hdr_threshold&&window.options().sdr_shoulder_gamma.has_value());
+        window.findChild<QCheckBox*>("sdrAutoHdrThreshold")->setChecked(false);
             enabled->setChecked(true);wheel(target,120);wheel(shoulder,120);
             QVERIFY(target->value()>1500);QVERIFY(shoulder->value()>50);
             auto* button=window.findChild<QToolButton*>("statusJob");
@@ -3068,6 +3193,30 @@ private slots:
         {
             MainWindow window;window.show();QTest::qWait(80);QCOMPARE(window.catalog()->rowCount(),0);QCOMPARE(window.findChild<QMenu*>("jobMenu")->actions().size(),1);
             window.addPaths({a});QTRY_COMPARE(window.catalog()->rowCount(),1);QSignalSpy done(window.queue(),&ConversionQueue::batchFinished);window.findChild<QPushButton*>("convertVisible")->click();QTRY_COMPARE(done.count(),1);QVERIFY(savedJob(window,2));QVERIFY(!savedJob(window,1));
+        }
+    }
+    void clearLibraryInBulk() {
+        appSettings().clear();
+        MainWindow window;
+        auto* catalog=window.catalog();
+        const auto output=makeImage(root("bulk-output"),"result.jpg",32,24,100);
+        QTemporaryDir directory;
+        QVERIFY(directory.isValid());
+        constexpr int count=32;
+        for(int i=0;i<count;++i) {
+            QFile file(directory.filePath(QString::number(i)+".jpg"));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+        }
+        for(bool keepOutput:{false,true}) {
+            window.addPaths({directory.path()});
+            QTRY_VERIFY_WITH_TIMEOUT(!catalog->scanning()&&catalog->libraryCount()==count,30000);
+            if(keepOutput)catalog->addOutputArtifacts({output});
+            QSignalSpy removed(catalog,&QAbstractItemModel::rowsRemoved);
+            window.findChild<QPushButton*>("clearLibrary")->click();
+            QCOMPARE(catalog->libraryCount(),0);
+            QCOMPARE(catalog->rowCount(),int(keepOutput));
+            QCOMPARE(removed.count(),int(keepOutput));
+            if(keepOutput)QVERIFY(catalog->isOutputArtifact(output));
         }
     }
     void selectAllRememberAndTabClear() {
@@ -3539,6 +3688,7 @@ private slots:
         QCOMPARE(o.quality.avif_depth,12);QCOMPARE(o.quality.jxl_distance,1.25f);QCOMPARE(o.quality.jxl_effort,6);QVERIFY(o.quality.downsize_gainmap);
         QCOMPARE(o.raw.hdr_mode,jxrc::RawHdrMode::custom);QCOMPARE(o.raw.exposure,0.7f);QCOMPARE(o.raw.white_balance,8);QCOMPARE(o.raw.kelvin,6400);
         mode->setCurrentIndex(0);const auto preserved=window.options();QCOMPARE(preserved.mode,jxrc::Mode::preserve);QCOMPARE(preserved.raw.exposure,0.f);QCOMPARE(preserved.raw.hdr_mode,jxrc::RawHdrMode::source);
+        QVERIFY(!preserved.quality.downsize_gainmap);
         QVERIFY(!window.findChild<QDoubleSpinBox*>("rawExposure")->isEnabled());
     }
     void startupFilterPreference() {
@@ -3562,6 +3712,33 @@ private slots:
         {
             MainWindow restored;restored.addPaths({orange,purple});QTRY_COMPARE(restored.filterModel()->rowCount(),2);
             QVERIFY(restored.findChild<QLineEdit*>("search")->text().isEmpty());QCOMPARE(restored.options().exposure,1.2f);
+        }
+        appSettings().clear();
+    }
+    void imageOutputColor() {
+        appSettings().clear();
+        {
+            MainWindow window;
+            auto* automatic=window.findChild<QCheckBox*>("autoOutputColor");
+            auto* sdr=window.findChild<QComboBox*>("sdrColorSpace");
+            auto* hdr=window.findChild<QComboBox*>("hdrColorSpace");
+            auto* gamma=window.findChild<QComboBox*>("imageSdrGamma");
+            QVERIFY(automatic&&sdr&&hdr&&gamma);
+            QVERIFY(automatic->isChecked()&&!sdr->isEnabled()&&!hdr->isEnabled()&&!gamma->isEnabled());
+            QCOMPARE(window.options().export_color_space,jxrc::ExportColorSpace::automatic);
+            automatic->click();
+            QVERIFY(sdr->isEnabled()&&hdr->isEnabled()&&gamma->isEnabled());
+            sdr->setCurrentIndex(1);gamma->setCurrentIndex(2);
+            QCOMPARE(window.options().export_color_space,jxrc::ExportColorSpace::display_p3);
+            QCOMPARE(window.options().image_gamma,jxrc::SdrVideoGamma::gamma24);
+            auto* targets=window.findChild<QListWidget*>("conversionTargets");
+            for(int i=0;i<targets->count();++i)
+                if(targets->item(i)->data(Qt::UserRole).toInt()==int(jxrc::Target::png_hdr))
+                    targets->item(i)->setCheckState(Qt::Checked);
+            QCOMPARE(window.options().export_color_space,jxrc::ExportColorSpace::bt2020);
+            QCOMPARE(window.options().image_gamma,jxrc::SdrVideoGamma::automatic);
+            window.findChild<QComboBox*>("conversionMode")->setCurrentIndex(0);
+            QVERIFY(!automatic->isEnabled());
         }
         appSettings().clear();
     }
@@ -3685,6 +3862,44 @@ private slots:
         QCOMPARE(finalStates.value("active"),QString("Cancelled"));QCOMPARE(finalStates.value("pending"),QString("Cancelled"));QCOMPARE(finalStates.value("other"),QString("Done"));
         queue.cancelPendingFor({"active","pending"});QCOMPARE(done.count(),1);
     }
+    void parallelReadSettingAndPrefetch() {
+        appSettings().clear();
+        {
+            MainWindow window;
+            auto* toggle=window.findChild<QCheckBox*>("parallelRead");
+            QVERIFY(toggle && !toggle->isChecked());
+            toggle->setChecked(true);
+        }
+        {MainWindow restored;QVERIFY(restored.findChild<QCheckBox*>("parallelRead")->isChecked());}
+        appSettings().clear();
+        const auto dir=root("read-ahead");
+        QDir().mkpath(dir);
+        QStringList paths;
+        for(int i=0;i<5;++i)paths.append(makeImage(dir,QString("%1.jpg").arg(i),32,24,100));
+        jxrc::Options options;options.mode=jxrc::Mode::process;options.target=jxrc::Target::png;
+        ConversionQueue queue;
+        QSignalSpy done(&queue,&ConversionQueue::batchFinished);
+        const auto serial=makeJobs(paths,dir+"/serial",options);
+        queue.start(serial,1,2);
+        QTRY_COMPARE(done.count(),1);
+        QCOMPARE(done.last()[0].toInt(),5);
+        queue.setParallelRead(true);
+        const auto parallel=makeJobs(paths,dir+"/parallel",options);
+        queue.start(parallel,2,2);
+        QTRY_COMPARE(done.count(),2);
+        QCOMPARE(done.last()[0].toInt(),5);
+        for(int i=0;i<5;++i) {
+            QFile a(serial[i].output),b(parallel[i].output);
+            QVERIFY(a.open(QIODevice::ReadOnly)&&b.open(QIODevice::ReadOnly));
+            QCOMPARE(a.readAll(),b.readAll());
+        }
+        jxrc::ConversionSession small(QFileInfo(paths.first()).filesystemFilePath()),buffered(QFileInfo(paths.first()).filesystemFilePath());
+        small.prefetch(1);
+        buffered.prefetch(1024*1024);
+        QVERIFY(QFile::remove(paths.first()));
+        QVERIFY_EXCEPTION_THROWN(small.convert_bytes(options),std::exception);
+        QVERIFY(!buffered.convert_bytes(options).data.empty());
+    }
     void preserveOriginalDate() {
         appSettings().clear();
         {
@@ -3719,6 +3934,42 @@ private slots:
         queue.start({jobs[0]},1,1);QTRY_COMPARE(done.count(),3);QCOMPARE(queue.skipped(),1);
         QCOMPARE(QFileInfo(jobs[0].output).lastModified().toSecsSinceEpoch(),untouched.toSecsSinceEpoch());
         appSettings().clear();
+    }
+    void outputSuffix() {
+        appSettings().clear();
+        {
+            MainWindow window;
+            auto* toggle=window.findChild<QCheckBox*>("insertSuffix");
+            auto* field=window.findChild<QLineEdit*>("outputSuffix");
+            QVERIFY(toggle && field && !toggle->isChecked() && !field->isEnabled());
+            toggle->setChecked(true);
+            QVERIFY(field->isEnabled());
+            field->setText("試作.v2");
+        }
+        {
+            MainWindow restored;
+            auto* field=restored.findChild<QLineEdit*>("outputSuffix");
+            QVERIFY(field->isEnabled());
+            QCOMPARE(field->text(),QString("試作.v2"));
+        }
+        appSettings().clear();
+        OutputLayout layout;
+        layout.suffix="試作.v2";
+        const auto dir=root("suffix");
+        const auto input=dir+"/source.jpg";
+        jxrc::Options options;
+        options.target=jxrc::Target::png;
+        const auto jobs=makeJobs({input,input},dir,options,layout);
+        QVERIFY(jobs.first().output.endsWith("source_sdr_試作.v2.png"));
+        QVERIFY(jobs.last().output.endsWith("source_2_sdr_試作.v2.png"));
+        const auto video=makeVideoJobs({dir+"/video.mp4"},dir,options,{},layout);
+        QVERIFY(QFileInfo(video.first().output).completeBaseName().endsWith("_試作.v2"));
+        AnimationOutput animation;
+        animation.inputs.append(input);
+        const auto job=makeAnimationJob(dir,options,animation,layout);
+        QVERIFY(QFileInfo(job.output).completeBaseName().endsWith("_試作.v2"));
+        layout.suffix="../escape";
+        QVERIFY_EXCEPTION_THROWN(makeJobs({input},dir,options,layout),std::invalid_argument);
     }
     void outputLayoutAndRawNames() {
         const QString a=makeImage(root("layout/a"),"same.jpg",16,12,100),b=makeImage(root("layout/b"),"same.jpg",16,12,100);

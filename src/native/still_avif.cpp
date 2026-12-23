@@ -1,3 +1,4 @@
+#include "still_gamma.h"
 #include "output_file.h"
 #include "avif_chroma.h"
 #include "image_size.h"
@@ -31,11 +32,11 @@ avifColorPrimaries primaries(uhdr_color_gamut_t gamut) {
            gamut == UHDR_CG_DISPLAY_P3 ? AVIF_COLOR_PRIMARIES_SMPTE432 : AVIF_COLOR_PRIMARIES_BT709;
 }
 
-bool set_sdr_profile(avifImage* image, uhdr_color_gamut_t gamut,uhdr_color_transfer_t transfer=UHDR_CT_SRGB) {
+bool set_sdr_profile(avifImage* image, uhdr_color_gamut_t gamut,uhdr_color_transfer_t transfer=UHDR_CT_SRGB,jxrc::SdrVideoGamma gamma=jxrc::SdrVideoGamma::srgb) {
     // CICP alone cannot describe BT.2020 + sRGB to every platform decoder.
-    // Describe the encoded pixels: processing uses the sRGB curve, while a
+    // Describe the encoded pixels: processing uses the selected curve, while a
     // direct source export may retain a linear curve instead.
-    auto profile = ultrahdr::IccHelper::writeIccProfile(transfer, gamut);
+    auto profile = transfer==UHDR_CT_SRGB?still_gamma::profile(gamut,gamma):ultrahdr::IccHelper::writeIccProfile(transfer, gamut);
     if (!profile || profile->getLength() <= ultrahdr::kICCIdentifierSize) return false;
     // IccHelper returns a JPEG APP2 payload. AVIF needs the bare ICC profile.
     return avifImageSetProfileICC(image,
@@ -294,7 +295,10 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
     auto image=make_image(w,h,depth,gamut,pq,quality);
     if(!image)return -71;
     if(hlg)image->transferCharacteristics=AVIF_TRANSFER_CHARACTERISTICS_HLG;
-    if(!pq&&!gain_map&&!hlg&&!set_sdr_profile(image.get(),gamut))return -77;
+    if(!pq&&!gain_map&&!hlg) {
+        image->transferCharacteristics=static_cast<avifTransferCharacteristics>(still_gamma::cicp(quality.image_gamma));
+        if(!set_sdr_profile(image.get(),gamut,UHDR_CT_SRGB,quality.image_gamma))return -77;
+    }
     std::vector<uint16_t> encoded(depth>8?pixels*4:0),hdr_codes(gain_map?pixels*4:0);
     std::vector<uint8_t> encoded8(depth==8?pixels*4:0);
     std::array<float,8> peaks{};std::array<double,8> averages{};
@@ -311,7 +315,7 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
                 v=std::clamp(v,0.f,kMaxLinear);
                 peak=std::max(peak,v);luminance=std::max(luminance,v);
                 const float base=gain_map&&sdr_base?sdr_base[i*4+c]:v;
-                const float code=hlg?hlg_rgb[c]:pq?linear_to_pq_code(v):srgb_oetf(base);
+                const float code=hlg?hlg_rgb[c]:pq?linear_to_pq_code(v):still_gamma::encode(base,quality.image_gamma);
                 if(collect)code_peak=std::max(code_peak,code);
                 const unsigned packed=static_cast<unsigned>(std::lround(code*maximum));
                 if(depth==8)encoded8[i*4+c]=static_cast<uint8_t>(packed);else encoded[i*4+c]=static_cast<uint16_t>(packed);

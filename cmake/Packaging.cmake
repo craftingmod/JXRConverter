@@ -8,7 +8,7 @@ if(APPLE AND JXRC_BUILD_GUI)
 endif()
 install(FILES README.md LICENSE COPYING NOTICE
     DESTINATION ${jxrc_runtime_data} COMPONENT Runtime)
-install(FILES docs/dependencies.md docs/build-warnings.md docs/release-audit.md docs/redistribution.md
+install(FILES docs/cli.md docs/dependencies.md docs/build-warnings.md docs/release-audit.md docs/redistribution.md
     DESTINATION ${jxrc_runtime_data}/docs COMPONENT Runtime)
 # Retain dependency licenses and patents, including upstream submodules.
 foreach(source libultrahdr jpeg libjxl libaom libavif libraw jpegxr_src exiv2 libheif libde265 zlib libpng libwebp libtiff stb openexr imath)

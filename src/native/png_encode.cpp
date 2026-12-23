@@ -1,3 +1,4 @@
+#include "still_gamma.h"
 #include "output_file.h"
 #include "image_size.h"
 #include "codec_api.h"
@@ -178,10 +179,10 @@ int encode_png_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t ga
     auto* analysis=quality.analysis&&quality.analysis->matches(rgba,size_t(w)*h,gamut)?quality.analysis:nullptr;
     if(analysis&&transfer==16)analysis->pq_levels(depth);
     StillSourceColor color;color.primaries=gamut==UHDR_CG_BT_2100?9:gamut==UHDR_CG_DISPLAY_P3?12:1;
-    color.transfer=transfer;
+    color.transfer=transfer==13?still_gamma::cicp(quality.image_gamma):transfer;
     // Match AVIF's SDR profile so readers without PNG cICP support still see
-    // the actual output primaries and sRGB curve. HDR keeps its explicit CICP.
-    auto profile=transfer==13?ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,gamut):nullptr;
+    // the actual output primaries and transfer curve. HDR keeps its explicit CICP.
+    auto profile=transfer==13?still_gamma::profile(gamut,quality.image_gamma):nullptr;
     if(transfer==13) {
         if(!profile||profile->getLength()<=ultrahdr::kICCIdentifierSize)return -106;
         color.icc=static_cast<const uint8_t*>(profile->getData())+ultrahdr::kICCIdentifierSize;
@@ -196,9 +197,9 @@ int encode_png_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t ga
             for(unsigned c=0;c<channels;++c) {
                 float v=c==3?p[3]:rgb[c];if(!std::isfinite(v))v=0.f;
                 if(c==3||transfer==18)v=std::clamp(v,0.f,1.f);
-                else v=transfer==16?linear_to_pq_code(v):srgb_oetf(v);
+                else v=transfer==16?linear_to_pq_code(v):still_gamma::encode(v,quality.image_gamma);
                 put_sample(row,size_t(x)*channels+c,unsigned(std::lround(v*(depth==8?255.f:65535.f))),depth);
             }
         }
-    },true,analysis);
+    },color.transfer!=2&&color.transfer!=4,analysis);
 }

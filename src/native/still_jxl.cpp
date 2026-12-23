@@ -1,3 +1,4 @@
+#include "still_gamma.h"
 #include "output_file.h"
 #include "image_size.h"
 // Derived from LocalViewer; see NOTICE and COPYING. Android entry points removed.
@@ -105,6 +106,13 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
     color.white_point = JXL_WHITE_POINT_D65;
     color.primaries = cg == UHDR_CG_BT_2100 ? JXL_PRIMARIES_2100 : cg == UHDR_CG_DISPLAY_P3 ? JXL_PRIMARIES_P3 : JXL_PRIMARIES_SRGB;
     color.transfer_function = transfer;
+    if(transfer==JXL_TRANSFER_FUNCTION_SRGB && quality.image_gamma!=jxrc::SdrVideoGamma::srgb) {
+        if(quality.image_gamma==jxrc::SdrVideoGamma::rec709)color.transfer_function=JXL_TRANSFER_FUNCTION_709;
+        else {
+            color.transfer_function=JXL_TRANSFER_FUNCTION_GAMMA;
+            color.gamma=quality.image_gamma==jxrc::SdrVideoGamma::gamma22?1./2.2:1./2.4;
+        }
+    }
     if (source) {
         if (source->primaries == 12 || source->primaries == 11) {
             color.primaries = JXL_PRIMARIES_P3;
@@ -219,7 +227,7 @@ static int encode_jxl_sdr(unsigned w,unsigned h,const Sample* rgba,uhdr_color_ga
             if constexpr(std::is_same_v<Sample,uint16_t>)value=half_to_float(rgba[i]);
             else value=rgba[i];
             if(!std::isfinite(value))value=0.f;
-            value=i%4==3?std::clamp(value,0.f,1.f):srgb_oetf(value);
+            value=i%4==3?std::clamp(value,0.f,1.f):still_gamma::encode(value,quality.image_gamma);
             output[i]=static_cast<typename std::decay_t<decltype(output)>::value_type>(std::lround(value*maximum));
         }
         if (quality.release_input) quality.release_input();

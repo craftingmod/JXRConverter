@@ -9,6 +9,7 @@
 #include <QThread>
 #include <algorithm>
 #include <stdexcept>
+#include <future>
 namespace jxrc::gui {
 namespace {
 std::filesystem::path nativePath(const QString& value) {
@@ -139,7 +140,22 @@ QString outputFolder(const QString& input,const QString& directory,const QString
     else for(const auto& part:parts)folder=QDir(folder).filePath(part);
     return QDir(folder).absolutePath();
 }
-QVector<Job> makeJobs(const QStringList& inputs,const QString& directory,const Options& options,const OutputLayout& layout,bool* numbered) {
+static QString withOutputSuffix(QString name,const OutputLayout& layout) {
+    if(layout.suffix.isEmpty())return name;
+    for(const auto ch:layout.suffix) {
+        if(ch.unicode()<32 || QStringLiteral(R"(<>:"/\|?*)").contains(ch))
+            throw std::invalid_argument("The output suffix contains an invalid filename character.");
+    }
+    return name.insert(name.lastIndexOf('.'),"_"+layout.suffix);
+}
+
+QVector<Job> makeJobs(const QStringList& inputs,const QString& directory,const Options& requested,const OutputLayout& layout,bool* numbered) {
+    auto options=requested;
+    switch(options.target) {
+    case Target::png_hdr: case Target::png_hlg: case Target::avif_pq: case Target::avif_hlg:
+    case Target::jxl_pq: case Target::jxl_hlg: options.sdr_tone_map=false;break;
+    default: break;
+    }
     validate(options);QVector<Job> result;QSet<QString> outputs;QHash<QString,int> nextSuffix;
     if(numbered)*numbered=false;
     const int target=int(options.target);
@@ -158,6 +174,7 @@ QVector<Job> makeJobs(const QStringList& inputs,const QString& directory,const O
     if(sdr&&options.mode==Mode::process&&options.sdr_tone_map)representation.replace(0,3,"sdr_tm");
     QString suffix=png?representation:quality+"_"+representation;
     if(options.mode==Mode::process&&options.srgb_clamp)suffix.insert(suffix.lastIndexOf('.'),"_srgb");
+    suffix=withOutputSuffix(suffix,layout);
     static const QSet<QString> rawExtensions={"dng","cr2","cr3","crw","nef","nrw","arw","sr2","srf","raf","rw2","orf","ori","pef","ptx","rwl","srw","3fr","fff","iiq","kdc","dcr","mos","mrw","x3f","raw","erf","mef","mdc"};
     auto pathKey=[](const QString& path){return QDir::cleanPath(QFileInfo(path).absoluteFilePath()).toCaseFolded();};
     QSet<QString> sources;for(const auto& input:inputs)sources.insert(pathKey(input));
@@ -190,7 +207,7 @@ QVector<Job> makeJobs(const QStringList& inputs,const QString& directory,const O
 }
 QVector<Job> makeVideoJobs(const QStringList& inputs,const QString& directory,const Options& options,
                            const VideoOutput& target,const OutputLayout& layout) {
-    validate(options);
+    auto processing=options;processing.target=Target::png;validate(processing);
     QVector<Job> jobs;
     QSet<QString> outputs;
     QHash<QString,int> nextSuffix;
@@ -199,7 +216,7 @@ QVector<Job> makeVideoJobs(const QStringList& inputs,const QString& directory,co
     Options snapshot=options;
     if(layout.rename_conflicts)snapshot.overwrite=false;
     const auto extension=videoExtension(target.container);
-    const auto suffix="_"+videoCodecName(target.codec)+"_"+videoQualityName(target)+"_"+videoTransferName(target.transfer)+"."+extension;
+    const auto suffix=withOutputSuffix("_"+videoCodecName(target.codec)+"_"+videoQualityName(target)+"_"+videoTransferName(target.transfer)+"."+extension,layout);
     for(const auto& input:inputs) {
         const auto folder=QDir(outputFolder(input,directory,extension,layout));
         const auto stem=QFileInfo(input).completeBaseName();
@@ -225,7 +242,7 @@ Job makeAnimationJob(const QString& directory,const Options& options,AnimationOu
     const auto input=target.inputs.front();
     const auto stem=QFileInfo(input).completeBaseName();
     const auto folder=QDir(outputFolder(input,directory,animationExtension(target),layout));
-    const auto suffix=animationSuffix(target);
+    const auto suffix=withOutputSuffix(animationSuffix(target),layout);
     auto output=folder.absoluteFilePath(stem+suffix);
     const auto key=[](const QString& path){return QDir::cleanPath(QFileInfo(path).absoluteFilePath()).toCaseFolded();};
     QSet<QString> sources;
@@ -237,8 +254,15 @@ Job makeAnimationJob(const QString& directory,const Options& options,AnimationOu
     if(sources.contains(key(output)))throw std::invalid_argument("Output would replace an input file.");
     return {input,output,snapshot,0,layout.preserve_original_date,{},false,{},std::move(target)};
 }
-ConversionQueue::ConversionQueue(QObject* parent,Convert converter):QObject(parent),converter_(std::move(converter)) {}
-ConversionQueue::~ConversionQueue() { for(const auto& token:activeMedia_)token->store(true);pool_.clear();pool_.waitForDone(); }
+ConversionQueue::ConversionQueue(QObject* parent,Convert converter):QObject(parent),converter_(std::move(converter)) { reader_.setMaxThreadCount(1); }
+ConversionQueue::~ConversionQueue() {
+    for(const auto& token:activeMedia_)token->store(true);
+    for(const auto& entry:upcoming_)entry.cancelled->store(true);
+    pool_.clear();
+    reader_.clear(); // Destroy queued packaged tasks to wake any waiting workers.
+    reader_.waitForDone();
+    pool_.waitForDone();
+}
 static void setJobBudget(Job& job,int parallelism,int cores) {
     job.parallelism=std::clamp(parallelism,1,std::max(1,cores));
     job.options.threads=std::max(1,cores/job.parallelism);
@@ -336,9 +360,45 @@ void ConversionQueue::cancelPendingMatching(const QSet<QString>* inputs,qint64 b
     const int stop=int(end-jobs_.begin());
     if(stop==next_)return;
     while(next_<stop){const auto& job=jobs_[next_++];++cancelled_;++finished_;finishFile(job,{},true);}
+    updatePrefetch();
     emit progress(finished_,jobs_.size(),active_);
     if(!busy())emit batchFinished(succeeded_,failed_,cancelled_);
 }
+void ConversionQueue::updatePrefetch() {
+    if(parallelRead_ || converter_)return;
+    // Keep only compressed inputs in the lookahead window. Reconcile by path
+    // after priority changes and cancellations, including multi-output jobs.
+    QStringList wanted;
+    for(int i=next_;i<jobs_.size() && wanted.size()<2;++i) {
+        const auto& job=jobs_[i];
+        if(job.video || job.animation)break;
+        if(job.skip_existing || !job.preparation_error.isEmpty() || sessions_.contains(job.input)
+           || activeInputs_.contains(job.input) || wanted.contains(job.input))continue;
+        wanted.append(job.input);
+    }
+    for(auto it=upcoming_.begin();it!=upcoming_.end();) {
+        if(wanted.contains(it.key())) {++it;continue;}
+        it->cancelled->store(true);
+        it=upcoming_.erase(it);
+    }
+    for(const auto& path:wanted) {
+        if(upcoming_.contains(path))continue;
+        PendingRead entry{std::make_shared<ConversionSession>(nativePath(path)),std::make_shared<std::atomic_bool>(false)};
+        upcoming_.insert(path,entry);
+        // A dispatched job can overtake queued lookahead. Only the pending
+        // entry owns this token until its reader starts.
+        reader_.start([session=entry.session,pending=std::weak_ptr(entry.cancelled)] {
+            const auto cancelled=pending.lock();
+            if(!cancelled)return;
+            try {
+                session->prefetch(64u*1024*1024,[&]{return cancelled->load();});
+            } catch(const std::exception&) {
+                // Retry at dispatch so speculative failures never fail pending jobs.
+            }
+        });
+    }
+}
+
 void ConversionQueue::pump() {
     while(activeThreads_<cores_&&next_<jobs_.size()) {
         int candidate=next_;
@@ -357,6 +417,7 @@ void ConversionQueue::pump() {
         }
         ++active_;activeThreads_+=int(job.options.threads);forJobInput(job,[&](const QString& input){activeInputs_.insert(input);});activeOutputs_.insert(job.input,job.output);activeBatches_.insert(job.input,job.batch);
         std::shared_ptr<ConversionSession> session;
+        std::shared_future<void> readReady;
         std::shared_ptr<std::atomic_bool> mediaCancelled;
         if(job.video||job.animation||couldExpand) {
             mediaCancelled=std::make_shared<std::atomic_bool>(false);
@@ -364,18 +425,29 @@ void ConversionQueue::pump() {
         }
         if(!job.video&&!job.animation&&!converter_) {
             auto& stored=sessions_[job.input];
+            if(!stored)stored=upcoming_.take(job.input).session;
             if(!stored)stored=std::make_shared<ConversionSession>(nativePath(job.input));
             session=stored;
-            session->set_render_reuse(remaining_.value(job.input)>1);
+            if(!parallelRead_ && job.preparation_error.isEmpty()) {
+                // The serial task also fences an in-flight speculative read.
+                // The session skips I/O if the bytes are already available.
+                auto task=std::make_shared<std::packaged_task<void()>>([session,mediaCancelled] {
+                    session->prefetch(512u*1024*1024,[&]{return mediaCancelled && mediaCancelled->load();});
+                });
+                readReady=task->get_future().share();
+                reader_.start([task]{(*task)();},1);
+            }
         }
         emit outputStarted(job.batch,job.input,job.output);
         updateJobStatus(job,"Converting");
         std::shared_ptr<QDateTime> original;
         if(job.preserve_original_date){auto& stored=originalDates_[job.input];if(!stored)stored=std::make_shared<QDateTime>();original=stored;}
-        pool_.start([this,job,session,original,mediaCancelled] {
+        pool_.start([this,job,session,original,mediaCancelled,readReady,reuse=remaining_.value(job.input)>1] {
             QString error;QStringList artifacts;bool skipped=false,cancelled=false;
             try {
                 if(!job.preparation_error.isEmpty())throw std::runtime_error(job.preparation_error.toStdString());
+                if(readReady.valid())readReady.get();
+                if(session)session->set_render_reuse(reuse);
                 if(!QDir().mkpath(QFileInfo(job.output).absolutePath()))throw std::runtime_error("Cannot create output folder");
                 if(original&&!original->isValid())*original=originalDate(job.input);
                 const auto stop=[&]{return mediaCancelled&&mediaCancelled->load();};
@@ -409,6 +481,7 @@ void ConversionQueue::pump() {
             },Qt::QueuedConnection);
         });
     }
+    updatePrefetch();
     emit progress(finished_,jobs_.size(),active_);
     if(!busy())emit batchFinished(succeeded_,failed_,cancelled_);
 }

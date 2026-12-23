@@ -3,6 +3,9 @@
 #include "catalog.hpp"
 #include "jxrc/converter.hpp"
 #include <QColorSpace>
+#include <QCheckBox>
+#include <QThread>
+#include <memory>
 #include <QColorTransform>
 #include <QDesktopServices>
 #include <QDialog>
@@ -25,6 +28,9 @@
 #include <QSaveFile>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QScreen>
+#include <QShortcut>
+#include <QKeyEvent>
 #include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -300,6 +306,9 @@ public:
         }
         playbackRow->addStretch();
         layout->addLayout(playbackRow);
+        auto* space=new QShortcut(QKeySequence(Qt::Key_Space),this);
+        space->setAutoRepeat(false);
+        connect(space,&QShortcut::activated,play_,&QPushButton::click);
 
         auto* timeRow=new QHBoxLayout;
         clock_=new QLabel;
@@ -312,6 +321,7 @@ public:
         time_->setText(timecode(0));
         time_->setValidator(new QRegularExpressionValidator(timecodePattern(),time_));
         time_->setEnabled(false);
+        time_->installEventFilter(this);
         timeRow->addWidget(time_);
         layout->addLayout(timeRow);
 
@@ -319,7 +329,14 @@ public:
         status_->setObjectName("videoFrameStatus");
         status_->setTextFormat(Qt::PlainText);
         status_->setWordWrap(true);
-        layout->addWidget(status_);
+        auto* infoRow=new QHBoxLayout;
+        infoRow->addWidget(status_,1);
+        jxl_=new QCheckBox("JXL (High)");
+        jxl_->setChecked(true);
+        jxl_->setObjectName("videoFrameJxl");
+        jxl_->setToolTip("Save and convert frames using the JPEG XL High preset. Uncheck for PNG.");
+        infoRow->addWidget(jxl_);
+        layout->addLayout(infoRow);
         auto* buttons=new QDialogButtonBox(QDialogButtonBox::Close);
         auto* folder=buttons->addButton(QString{},QDialogButtonBox::ActionRole);
         folder->setObjectName("openVideoFramesFolder");
@@ -403,6 +420,18 @@ public:
     }
 
 private:
+    // A line edit claims printable shortcuts before the window sees them.
+    bool eventFilter(QObject* watched,QEvent* event) override {
+        if(watched==time_&&event->type()==QEvent::KeyPress) {
+            auto* key=static_cast<QKeyEvent*>(event);
+            if(key->key()==Qt::Key_Space&&key->modifiers()==Qt::NoModifier) {
+                if(!key->isAutoRepeat())play_->click();
+                return true;
+            }
+        }
+        return QDialog::eventFilter(watched,event);
+    }
+
     enum class Operation { idle, probe, preview, grab };
     enum class FrameAction { save, saveAs, convert };
 
@@ -500,7 +529,7 @@ private:
             auto image=QImage(pixels,playbackSize_.width(),playbackSize_.height(),stride,QImage::Format_RGB888).copy();
             playbackBytes_.remove(0,frames*frameBytes);
             if(!playbackColor_.isIdentity())image.applyColorTransform(playbackColor_);
-            preview_->setImage(std::move(image),stream_.displayAspect);
+            displayFrame(std::move(image));
             if(position!=seek_->value()) {
                 const QSignalBlocker blocker(seek_);
                 seek_->setValue(position);
@@ -566,23 +595,72 @@ private:
                 showPreview(output,log);
             } else {
                 const auto path=frameAction_==FrameAction::saveAs?destination_:availableFilename(QDir(destination_));
-                QSaveFile file(path);
-                if(!file.open(QIODevice::WriteOnly)||file.write(output)!=output.size()||!file.commit())
-                    throw std::runtime_error(("Cannot save frame: "+file.errorString()).toStdString());
-                const QFileInfo saved(path);
-                lastSavedPath_=saved.canonicalFilePath();
-                if(lastSavedPath_.isEmpty())lastSavedPath_=saved.absoluteFilePath();
-                publishFrame(lastSavedPath_,frameAction_==FrameAction::convert);
-                setSeekEnabled(true);
-                setSaveEnabled(true);
+                if(jxl_->isChecked())encodeJxl(path,std::move(output));
+                else saveFrame(path,output);
             }
         }catch(const std::exception& error) {
             errorMessage(operation,QString::fromUtf8(error.what()));
         }
     }
 
+    void encodeJxl(const QString& path,QByteArray png) {
+        // Transcode the tagged RGB samples directly, retaining PQ/HLG or the SDR ICC.
+        operation_=Operation::grab;
+        status_->setText("Encoding JXL (High)…");
+        struct Result { std::vector<uint8_t> bytes; QString error; };
+        auto result=std::make_shared<Result>();
+        auto* task=QThread::create([png=std::move(png),result] {
+            try {
+                Options options;
+                options.mode=Mode::preserve;
+                options.target=Target::jxl;
+                options.quality.preset=Preset::high;
+                result->bytes=convert_bytes(reinterpret_cast<const uint8_t*>(png.constData()),png.size(),options).data;
+            } catch(const std::exception& e) {result->error=QString::fromUtf8(e.what());}
+        });
+        connect(task,&QThread::finished,task,&QObject::deleteLater);
+        connect(task,&QThread::finished,this,[this,path,result] {
+            operation_=Operation::idle;
+            if(!result->error.isEmpty())return errorMessage(Operation::grab,result->error);
+            saveFrame(path,QByteArray::fromRawData(reinterpret_cast<const char*>(result->bytes.data()),result->bytes.size()));
+        });
+        task->start();
+    }
+
+    void saveFrame(const QString& path,const QByteArray& output) {
+        QSaveFile file(path);
+        if(!file.open(QIODevice::WriteOnly)||file.write(output)!=output.size()||!file.commit())
+            return errorMessage(Operation::grab,"Cannot save frame: "+file.errorString());
+        const QFileInfo saved(path);
+        lastSavedPath_=saved.canonicalFilePath();
+        if(lastSavedPath_.isEmpty())lastSavedPath_=saved.absoluteFilePath();
+        publishFrame(lastSavedPath_,frameAction_==FrameAction::convert);
+        setSeekEnabled(true);
+        setSaveEnabled(true);
+    }
+
+    void displayFrame(QImage image) {
+        if(image.isNull())return;
+        // The probed display aspect includes rotation and non-square pixels.
+        const double aspect=stream_.displayAspect>0?stream_.displayAspect:double(image.width())/image.height();
+        if(!initialSizeSet_) {
+            initialSizeSet_=true;
+            layout()->activate();
+            const QSize chrome=size()-preview_->size();
+            const QRect bounds=screen()->availableGeometry();
+            const QSize limit=bounds.size()*.90-chrome;
+            const int w=std::min(limit.width(),std::max(previewSize.width(),minimumWidth()-chrome.width()));
+            const QSize fit=QSizeF(aspect,1).scaled(QSizeF(w,limit.height()),Qt::KeepAspectRatio).toSize();
+            resize(fit+chrome);
+            const QRect frame=frameGeometry();
+            move(std::clamp(frame.left(),bounds.left(),std::max(bounds.left(),bounds.right()-frame.width()+1)),
+                 std::clamp(frame.top(),bounds.top(),std::max(bounds.top(),bounds.bottom()-frame.height()+1)));
+        }
+        preview_->setImage(std::move(image),aspect);
+    }
+
     void showPreview(const QByteArray& png,const QString& log) {
-        preview_->setImage(framePreview(png,stream_,previewSize.width()),stream_.displayAspect);
+        displayFrame(framePreview(png,stream_,previewSize.width()));
         const auto frameTime=frameTimestampUs(log);
         framePosition_=frameTime>=0?int((frameTime+500)/1000):decodePosition_;
         const auto transfer=stream_.dolbyVision?"Dolby Vision → PQ":stream_.transfer==16?"PQ":stream_.transfer==18?"HLG":"SDR";
@@ -595,6 +673,7 @@ private:
     }
 
     void setSeekEnabled(bool enabled) {
+        jxl_->setEnabled(enabled);
         seek_->setEnabled(enabled);
         time_->setEnabled(enabled);
         preview_->setCursor(enabled?Qt::PointingHandCursor:Qt::ArrowCursor);
@@ -615,13 +694,16 @@ private:
         }
     }
 
+    QString frameSuffix() const {return jxl_->isChecked()?"jxl":"png";}
+
     QString availableFilename(const QDir& directory) const {
         const QFileInfo source(source_);
         auto stamp=timecode(framePosition_);
         stamp.replace(':','-');
         const auto stem=directory.filePath(source.completeBaseName()+"_"+stamp);
-        auto proposed=stem+".png";
-        for(int suffix=2;QFileInfo::exists(proposed);++suffix)proposed=stem+QString("_%1.png").arg(suffix);
+        const auto extension="."+frameSuffix();
+        auto proposed=stem+extension;
+        for(int suffix=2;QFileInfo::exists(proposed);++suffix)proposed=stem+QString("_%1").arg(suffix)+extension;
         return proposed;
     }
 
@@ -643,13 +725,13 @@ private:
 
     void saveFrameAs() {
         if(operation_!=Operation::idle||!previewReady_)return;
-        auto* dialog=new QFileDialog(this,"Save video frame",availableFilename(QFileInfo(source_).absoluteDir()),"PNG image (*.png)");
+        auto* dialog=new QFileDialog(this,"Save video frame",availableFilename(QFileInfo(source_).absoluteDir()),jxl_->isChecked()?"JPEG XL image (*.jxl)":"PNG image (*.png)");
         dialog->setAttribute(Qt::WA_DeleteOnClose);
         dialog->setAcceptMode(QFileDialog::AcceptSave);
-        dialog->setDefaultSuffix("png");
+        dialog->setDefaultSuffix(frameSuffix());
         connect(dialog,&QFileDialog::fileSelected,this,[this](const QString& path) {
-            if(QFileInfo(path).suffix().compare("png",Qt::CaseInsensitive)==0)startGrab(path,FrameAction::saveAs);
-            else status_->setText("Choose a filename ending in .png.");
+            if(QFileInfo(path).suffix().compare(frameSuffix(),Qt::CaseInsensitive)==0)startGrab(path,FrameAction::saveAs);
+            else status_->setText("Choose a filename ending in ."+frameSuffix()+".");
         });
         connect(dialog,&QDialog::finished,this,[this] {
             if(operation_==Operation::idle) {
@@ -674,7 +756,8 @@ private:
     void convertCurrentFrame() {
         if(operation_!=Operation::idle||!previewReady_)return;
         // Only reuse a file written by this dialog since the last seek.
-        if(!lastSavedPath_.isEmpty()&&QFileInfo(lastSavedPath_).isFile()) {
+        const QFileInfo last(lastSavedPath_);
+        if(last.suffix().compare(frameSuffix(),Qt::CaseInsensitive)==0&&last.isFile()) {
             publishFrame(lastSavedPath_,true);
             return;
         }
@@ -703,7 +786,9 @@ private:
     QByteArray playbackBytes_, playbackLog_;
     QQueue<int> playbackTimes_;
     FramePreview* preview_;
+    bool initialSizeSet_=false;
     QLabel *clock_, *status_;
+    QCheckBox* jxl_;
     QSlider* seek_;
     QLineEdit* time_;
     QList<QPushButton*> playbackButtons_;

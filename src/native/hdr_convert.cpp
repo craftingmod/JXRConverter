@@ -1,3 +1,4 @@
+#include "still_gamma.h"
 #include "area_filter.h"
 #include "image_orientation.h"
 #include "output_file.h"
@@ -1316,7 +1317,7 @@ int encode_srgb_jpeg(unsigned w, unsigned h, const Sample* rgba, const char* out
     if (!rgba || (!out_path && !memory && !mem_out) || w == 0 || h == 0) return -40;
     // Construct non-trivial state before libjpeg's longjmp error boundary.
     const auto exif = jpeg_exif_payload(quality);
-    auto icc = ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB, cg);
+    auto icc = still_gamma::profile(cg,quality.image_gamma);
     if (!icc || !icc->getData() || !icc->getLength()) return -43;
     if (icc->getLength() > 65533u) return -44;
     const auto len = static_cast<unsigned int>(icc->getLength());
@@ -1363,7 +1364,7 @@ int encode_srgb_jpeg(unsigned w, unsigned h, const Sample* rgba, const char* out
             for (unsigned x = 0; x < w; ++x, src += 4) {
                 const float alpha = std::isfinite(src[3]) ? std::clamp(src[3], 0.f, 1.f) : 0.f;
                 for (unsigned c = 0; c < 3; ++c)
-                    row[x*4+c] = linear_to_srgb_u8((alpha > 0.f ? src[c]*alpha : 0.f) + background*(1.f-alpha));
+                    row[x*4+c] = still_gamma::byte((alpha > 0.f ? src[c]*alpha : 0.f) + background*(1.f-alpha),quality.image_gamma);
                 row[x*4+3] = 255;
             }
         } else {
