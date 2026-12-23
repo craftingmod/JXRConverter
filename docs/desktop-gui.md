@@ -89,6 +89,14 @@ BT.2020. The CLI
 option is `--srgb-clamp`. GUI-generated filenames add `_srgb` before the extension
 when enabled, for example `photo_sdr_srgb.avif`.
 
+**Preview tone mapping** opens the first selected image, or the first visible
+image if none is selected. When the list has no images, choose a file directly.
+Drag the divider to compare SKIV (piecewise) at a fixed 50% linear shoulder
+(101.5 nits) on the left with your current settings on the right. Both sides
+share the same viewport and source processing. You can keep editing the main
+window. The preview uses an in-memory SDR render capped at 1600 pixels on the
+long edge, so peak measurements can differ from a full-resolution export.
+
 **Reset pixel processing** restores exposure, resizing, gamut conversion, and
 sRGB clamp to their defaults. It leaves quality and RAW rendering settings alone.
 

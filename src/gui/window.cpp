@@ -4,6 +4,7 @@
 #include "updater.hpp"
 #include "output_capture.hpp"
 #include "video_frame.hpp"
+#include "tone_preview.hpp"
 #include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QTextCursor>
@@ -1465,6 +1466,32 @@ QWidget* MainWindow::buildControls() {
     connect(autoBitDepth_,&QCheckBox::toggled,this,[this](bool automatic){pngDepth_->setEnabled(!automatic);});pngDepth_->setEnabled(!autoBitDepth_->isChecked());
     autoBitDepth_->setToolTip("PNG uses 8 bits for 8-bit sources and 16 bits for deeper sources. Disable to choose PNG depth directly. Independent of quality presets.");
     layout->addWidget(stillTone_.build(false));
+    auto* previewTone=new QPushButton("Preview tone mapping…");
+    previewTone->setObjectName("previewToneMapping");
+    stillTone_.group->layout()->addWidget(previewTone);
+    connect(previewTone,&QPushButton::clicked,this,[this] {
+        const auto selected=imagePaths(selectedPaths());
+        QString path=selected.value(0);
+        for(int i=0;path.isEmpty()&&i<proxy_->rowCount();++i) {
+            const auto candidate=proxy_->index(i,0).data(Catalog::PathRole).toString();
+            if(!supportedVideoFile(candidate))path=candidate;
+        }
+        if(path.isEmpty())path=QFileDialog::getOpenFileName(this,"Choose preview image");
+        if(path.isEmpty())return;
+        auto* dialog=new TonePreview(this,path,[this]{return optionsForTarget(Target::png);});
+        for(auto* section:{stillTone_.group,processing_,outputColor_,raw_}) {
+            const auto refresh=[dialog,reset=section!=stillTone_.group]{dialog->refresh(reset);};
+            for(auto* widget:section->findChildren<QCheckBox*>())connect(widget,&QCheckBox::toggled,dialog,refresh);
+            for(auto* widget:section->findChildren<QComboBox*>())connect(widget,&QComboBox::currentIndexChanged,dialog,refresh);
+            for(auto* widget:section->findChildren<QSlider*>())connect(widget,&QSlider::valueChanged,dialog,refresh);
+            for(auto* widget:section->findChildren<QDoubleSpinBox*>())connect(widget,&QDoubleSpinBox::valueChanged,dialog,refresh);
+            for(auto* widget:section->findChildren<QSpinBox*>())connect(widget,&QSpinBox::valueChanged,dialog,refresh);
+        }
+        for(auto* combo:{reconstruction_,transparencyBackground_,mode_})
+            connect(combo,&QComboBox::currentIndexChanged,dialog,[dialog]{dialog->refresh(true);});
+        connect(findChild<QPushButton*>("resetPixelProcessing"),&QPushButton::clicked,dialog,[dialog]{dialog->refresh(true);});
+        dialog->show();
+    });
     processing_=new QGroupBox("Pixel processing");auto* processingForm=new QFormLayout(processing_);exposure_=real(-3,3,0,0.1,"exposure");exposure_->setSuffix(" EV");
     exposure_->setToolTip("0 EV leaves exposure unchanged. −3 EV multiplies linear RGB by 1/8; +3 EV multiplies it by 8. For RAW gain-map output, use Custom RAW exposure instead.");
     maxEdge_=spin(0,65535,0,"maxEdge");maxEdge_->setSpecialValueText("Original size");bt2020_=check("Extended BT.2020 · JXL decoding","extendedBt2020",true);

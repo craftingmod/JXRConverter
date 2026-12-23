@@ -1,0 +1,176 @@
+#pragma once
+#include "jxrc/converter.hpp"
+#include <QColorSpace>
+#include <QDialog>
+#include <QFileInfo>
+#include <QLabel>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QSlider>
+#include <QThread>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <atomic>
+#include <algorithm>
+#include <stdexcept>
+
+namespace jxrc::gui {
+
+class ToneComparison final : public QWidget {
+public:
+    explicit ToneComparison(QSlider* slider):divider(slider) {
+        setObjectName("toneComparison");
+        setCursor(Qt::SplitHCursor);
+        setMinimumSize(320,180);
+        connect(divider,&QSlider::valueChanged,this,[this]{update();});
+    }
+    void display(QImage fixed,QImage live) {
+        reference=std::move(fixed);
+        current=std::move(live);
+        update();
+    }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.fillRect(rect(),Qt::black);
+        if(current.isNull())return;
+        QRect target(QPoint(),current.size().scaled(size(),Qt::KeepAspectRatio));
+        target.moveCenter(rect().center());
+        const int x=target.left()+qRound(target.width()*divider->value()/1000.);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        // Clip both draws independently so transparent pixels never reveal the other render.
+        painter.setClipRect(0,0,x,height());
+        painter.drawImage(target,reference);
+        painter.setClipRect(x,0,width()-x,height());
+        painter.drawImage(target,current);
+        painter.setClipping(false);
+        if(divider->value()>0&&divider->value()<1000) {
+            painter.setPen(QPen(Qt::black,3));
+            painter.drawLine(x,target.top(),x,target.bottom());
+            painter.setPen(Qt::white);
+            painter.drawLine(x,target.top(),x,target.bottom());
+        }
+    }
+    void mousePressEvent(QMouseEvent* e) override { mouseMoveEvent(e); }
+    void mouseMoveEvent(QMouseEvent* e) override {
+        if(current.isNull()||!(e->buttons()&Qt::LeftButton))return;
+        const int w=current.size().scaled(size(),Qt::KeepAspectRatio).width();
+        divider->setValue(qRound(1000.*(e->position().x()-(width()-w)/2)/std::max(1,w)));
+    }
+private:
+    QSlider* divider;
+    QImage reference,current;
+};
+
+class TonePreview final : public QDialog {
+public:
+    TonePreview(QWidget* parent,QString source,std::function<Options()> settings)
+        : QDialog(parent),path(std::move(source)),readOptions(std::move(settings)) {
+#ifdef Q_OS_MACOS
+        setWindowFlags((windowFlags() & ~Qt::WindowType_Mask) | Qt::Tool);
+#endif
+        setAttribute(Qt::WA_DeleteOnClose);
+        setObjectName("tonePreview");
+        setWindowTitle("Tone mapping preview — "+QFileInfo(path).fileName());
+        resize(840,570);
+        auto* layout=new QVBoxLayout(this);
+        auto* titles=new QHBoxLayout;
+        titles->addWidget(new QLabel("SKIV (piecewise) · 50% (101.5 nits)"));
+        titles->addStretch();
+        titles->addWidget(new QLabel("Current settings"));
+        layout->addLayout(titles);
+        auto* slider=new QSlider(Qt::Horizontal);
+        slider->setRange(0,1000);
+        slider->setValue(500);
+        slider->setAccessibleName("Comparison divider");
+        viewport=new ToneComparison(slider);
+        layout->addWidget(viewport,1);
+        layout->addWidget(slider);
+        status=new QLabel;
+        status->setObjectName("tonePreviewStatus");
+        status->setWordWrap(true);
+        layout->addWidget(status);
+        debounce.setSingleShot(true);
+        connect(&debounce,&QTimer::timeout,this,[this]{render();});
+        worker->moveToThread(&thread);
+        connect(&thread,&QThread::finished,worker,&QObject::deleteLater);
+        thread.start();
+        refresh(true);
+    }
+    ~TonePreview() override {
+        stopping=true;
+        thread.quit();
+        thread.wait();
+    }
+    void refresh(bool resetReference=false) {
+        if(resetReference)++referenceVersion;
+        ++version;
+        status->setText("Rendering…");
+        debounce.start(100);
+    }
+private:
+    void render() {
+        Options options;
+        try { options=readOptions(); }
+        catch(const std::exception& e) {status->setText(QString::fromUtf8(e.what()));return;}
+        if(options.mode!=Mode::process) {
+            status->setText("Choose Process pixels to resume the tone mapping preview.");
+            return;
+        }
+        options.max_edge=options.max_edge?std::min(options.max_edge,1600u):1600u;
+        options.quality.auto_bit_depth=false;
+        options.quality.png_depth=16;
+        options.keep_exif=false;
+        const auto request=version.load();
+        QMetaObject::invokeMethod(worker,[this,options,request,ref=referenceVersion] {
+            if(stopping||request!=version)return;
+            QString error;
+            QImage live;
+            try {
+                if(!session)session=std::make_unique<ConversionSession>(std::filesystem::u8path(path.toUtf8().constData()));
+                if(reference.isNull()||cachedVersion!=ref) {
+                    auto fixed=options;
+                    fixed.sdr_tone_map=true;
+                    fixed.sdr_tone_mapper=SdrToneMapper::skiv_custom;
+                    fixed.sdr_auto_hdr_range=true;
+                    fixed.sdr_shoulder=.5f;
+                    fixed.sdr_shoulder_gamma.reset();
+                    fixed.sdr_auto_shoulder=fixed.sdr_auto_hdr_threshold=fixed.sdr_auto_tone_curve=false;
+                    fixed.sdr_threshold_abl_stops=0;
+                    fixed.sdr_shadows=fixed.sdr_midtones=fixed.sdr_highlights=0;
+                    reference=image(fixed);
+                    cachedVersion=ref;
+                }
+                if(stopping||request!=version)return;
+                live=image(options);
+            } catch(const std::exception& e) {error=QString::fromUtf8(e.what());}
+            QMetaObject::invokeMethod(this,[this,request,fixed=reference,live,error] {
+                if(request!=version)return;
+                viewport->display(fixed,live);
+                status->setText(error.isEmpty()?"Drag the divider to compare":error);
+            },Qt::QueuedConnection);
+        },Qt::QueuedConnection);
+    }
+    QImage image(const Options& options) {
+        const auto result=session->convert_bytes(options,[this]{return stopping.load();});
+        auto decoded=QImage::fromData(result.data.data(),int(result.data.size()),"PNG");
+        if(decoded.isNull())throw std::runtime_error("Cannot read preview");
+        if(decoded.colorSpace().isValid())decoded.convertToColorSpace(QColorSpace::SRgb);
+        return decoded;
+    }
+    QString path;
+    std::function<Options()> readOptions;
+    ToneComparison* viewport;
+    QLabel* status;
+    QTimer debounce;
+    unsigned referenceVersion=0;
+    std::atomic<unsigned> version{0};
+    std::atomic<bool> stopping{false};
+    QThread thread;
+    QObject* worker=new QObject;
+    // Only the worker accesses the source session and reference cache.
+    std::unique_ptr<ConversionSession> session;
+    QImage reference;
+    unsigned cachedVersion=0;
+};
+}

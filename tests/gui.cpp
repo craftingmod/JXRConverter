@@ -319,6 +319,34 @@ private slots:
             QCOMPARE(QFileInfo::exists(output+"/ordinary_high_sdr_tm.avif"),allow);
         }
     }
+    void tonePreviewComparison() {
+        appSettings().clear();
+        MainWindow window;window.show();
+        const auto file=makeImage(root("preview"),"source.jpg",160,90,100);
+        window.addPaths({file});QTRY_COMPARE(window.filterModel()->rowCount(),1);
+        window.findChild<QDoubleSpinBox*>("exposure")->setValue(3.);
+        window.findChild<QPushButton*>("previewToneMapping")->click();
+        auto* dialog=window.findChild<QWidget*>("tonePreview");
+        QVERIFY(dialog&&dialog->isWindow()&&!dialog->isModal());
+        auto* status=dialog->findChild<QLabel*>("tonePreviewStatus");
+        auto* view=dialog->findChild<QWidget*>("toneComparison");
+        QVERIFY(view&&status);
+        QTRY_VERIFY(status->text()!="Rendering…");
+        QCOMPARE(status->text(),QString("Drag the divider to compare"));
+        const auto before=view->grab().toImage();
+        window.findChild<QCheckBox*>("sdrToneMap")->setChecked(false);
+        QCOMPARE(status->text(),QString("Rendering…"));
+        QTRY_VERIFY(status->text()!="Rendering…");
+        auto* slider=dialog->findChild<QSlider*>();
+        slider->setValue(1000);
+        const auto reference=view->grab().toImage();
+        slider->setValue(0);
+        const auto current=view->grab().toImage();
+        QCOMPARE(reference.pixelColor(reference.width()/4,reference.height()/2),before.pixelColor(before.width()/4,before.height()/2));
+        QVERIFY(reference!=current);
+        dialog->close();
+        QTRY_VERIFY(!window.findChild<QWidget*>("tonePreview"));
+    }
     void tonalSliderInputs() {
         appSettings().clear();
         MainWindow window;
