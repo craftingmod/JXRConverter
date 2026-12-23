@@ -15,6 +15,7 @@
 #include <atomic>
 #include <algorithm>
 #include <stdexcept>
+#include <optional>
 
 namespace jxrc::gui {
 
@@ -25,10 +26,6 @@ public:
         setCursor(Qt::SplitHCursor);
         setMinimumSize(320,180);
         connect(divider,&QSlider::valueChanged,this,[this]{update();});
-    }
-    void setFrozen(bool frozen) {
-        snapshot=frozen?current:QImage{};
-        update();
     }
     void display(QImage fixed,QImage live) {
         reference=std::move(fixed);
@@ -46,7 +43,7 @@ protected:
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
         // Clip both draws independently so transparent pixels never reveal the other render.
         painter.setClipRect(0,0,x,height());
-        painter.drawImage(target,snapshot.isNull()?reference:snapshot);
+        painter.drawImage(target,reference);
         painter.setClipRect(x,0,width()-x,height());
         painter.drawImage(target,current);
         painter.setClipping(false);
@@ -65,7 +62,7 @@ protected:
     }
 private:
     QSlider* divider;
-    QImage reference,current,snapshot;
+    QImage reference,current;
 };
 
 class TonePreview final : public QDialog {
@@ -108,10 +105,12 @@ public:
         auto* leftTitle=new QLabel("SKIV (piecewise) · 50% (101.5 nits)");
         titles->addWidget(leftTitle);
         connect(freeze,&QToolButton::toggled,this,[this,leftTitle,title=leftTitle->text()](bool frozen){
-            viewport->setFrozen(frozen);
-            leftTitle->setText(frozen?"Frozen snapshot":title);
+            if(frozen)frozenOptions=renderedOptions;
+            else frozenOptions.reset();
+            leftTitle->setText(frozen?QString("Frozen snapshot (%1)").arg(mapperName(*frozenOptions)):title);
             freeze->setToolTip(frozen?"Restore SKIV (piecewise)":"Freeze current settings on the left");
-            freeze->setEnabled(frozen||ready);
+            ++referenceVersion;
+            refresh();
         });
         titles->addStretch();
         titles->addWidget(new QLabel("Current settings"));
@@ -168,12 +167,11 @@ public:
         if(selected.isEmpty()||selected==path)return;
         path=selected;
         setWindowTitle("Tone mapping preview — "+QFileInfo(path).fileName());
-        freeze->setChecked(false);
         viewport->display({},{});
         refresh(true);
     }
     void refresh(bool resetReference=false) {
-        if(resetReference)++referenceVersion;
+        if(resetReference&&!frozenOptions)++referenceVersion;
         ++version;
         ready=false;
         freeze->setEnabled(freeze->isChecked());
@@ -181,6 +179,19 @@ public:
         debounce.start(100);
     }
 private:
+    static QString mapperName(const Options& options) {
+        if(!options.sdr_tone_map)return "Off";
+        switch(options.sdr_tone_mapper) {
+        case SdrToneMapper::skiv:return "SKIV";
+        case SdrToneMapper::skiv_custom:return "SKIV (piecewise)";
+        case SdrToneMapper::skiv_manual:return "SKIV (manual)";
+        case SdrToneMapper::mpcvr:return "MPCVR";
+        case SdrToneMapper::logarithmic:return "Logarithmic";
+        case SdrToneMapper::extended_reinhard:return "Extended Reinhard";
+        case SdrToneMapper::reinhard:return "Reinhard";
+        }
+        return {};
+    }
     void render() {
         Options options;
         try { options=readOptions(); }
@@ -194,7 +205,7 @@ private:
         options.quality.png_depth=16;
         options.keep_exif=false;
         const auto request=version.load();
-        QMetaObject::invokeMethod(worker,[this,options,request,source=path,ref=referenceVersion] {
+        QMetaObject::invokeMethod(worker,[this,options,request,source=path,ref=referenceVersion,frozen=frozenOptions] {
             if(stopping||request!=version)return;
             QString error;
             QImage live;
@@ -205,26 +216,31 @@ private:
                     reference={};
                 }
                 if(reference.isNull()||cachedVersion!=ref) {
-                    auto fixed=options;
-                    fixed.sdr_tone_map=true;
-                    fixed.sdr_tone_mapper=SdrToneMapper::skiv_custom;
-                    fixed.sdr_auto_hdr_range=true;
-                    fixed.sdr_shoulder=.5f;
-                    fixed.sdr_shoulder_gamma.reset();
-                    fixed.sdr_auto_shoulder=fixed.sdr_auto_hdr_threshold=fixed.sdr_auto_tone_curve=false;
-                    fixed.sdr_threshold_abl_stops=0;
-                    fixed.sdr_shadows=fixed.sdr_midtones=fixed.sdr_highlights=0;
+                    auto fixed=frozen.value_or(options);
+                    if(!frozen) {
+                        fixed.sdr_tone_map=true;
+                        fixed.sdr_tone_mapper=SdrToneMapper::skiv_custom;
+                        fixed.sdr_auto_hdr_range=true;
+                        fixed.sdr_shoulder=.5f;
+                        fixed.sdr_shoulder_gamma.reset();
+                        fixed.sdr_auto_shoulder=fixed.sdr_auto_hdr_threshold=fixed.sdr_auto_tone_curve=false;
+                        fixed.sdr_threshold_abl_stops=0;
+                        fixed.sdr_shadows=fixed.sdr_midtones=fixed.sdr_highlights=0;
+                    }
                     reference=image(fixed);
                     cachedVersion=ref;
                 }
                 if(stopping||request!=version)return;
                 live=image(options);
             } catch(const std::exception& e) {error=QString::fromUtf8(e.what());}
-            QMetaObject::invokeMethod(this,[this,request,fixed=reference,live,error] {
+            QMetaObject::invokeMethod(this,[this,request,fixed=reference,live,error,options] {
                 if(request!=version)return;
                 ready=!live.isNull();
                 freeze->setEnabled(ready||freeze->isChecked());
-                if(ready)viewport->display(fixed,live);
+                if(ready) {
+                    renderedOptions=options;
+                    viewport->display(fixed,live);
+                }
                 status->setText(error.isEmpty()?"Press Space to toggle images":error);
             },Qt::QueuedConnection);
         },Qt::QueuedConnection);
@@ -240,6 +256,8 @@ private:
     std::function<Options()> readOptions;
     ToneComparison* viewport;
     QToolButton* freeze;
+    Options renderedOptions;
+    std::optional<Options> frozenOptions;
     bool ready=false;
     QLabel* status;
     QTimer debounce;
