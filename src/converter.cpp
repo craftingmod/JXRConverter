@@ -211,6 +211,7 @@ struct ConversionSession::Impl {
     float mapped_shoulder=-1.f,mapped_range=-1.f;
     SdrToneMapper mapped_mapper=SdrToneMapper::extended_reinhard;
     SdrColorMapping mapped_color_mapping=SdrColorMapping::max_rgb;
+    SdrCurveMode mapped_curve_mode=SdrCurveMode::full_range;
     std::array<float,3> mapped_zones{};
     SdrAutoToneMode mapped_auto_mode=SdrAutoToneMode::bright_highlight;
     bool mapped_auto_range=false,mapped_auto_curve=false;
@@ -924,7 +925,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 // actual peak; only values above the ceiling are clipped.
                 const float range=o.sdr_auto_hdr_range?peak*kSdrWhiteNits:
                     std::min(peak*kSdrWhiteNits,float(o.sdr_hdr_range_nits));
-                if(cache.mapped_sdr.empty()||cache.mapped_shoulder!=o.sdr_shoulder||cache.mapped_range!=range||cache.mapped_mapper!=o.sdr_tone_mapper||cache.mapped_color_mapping!=o.sdr_color_mapping||cache.mapped_zones!=zones||cache.mapped_auto_range!=o.sdr_auto_hdr_range||cache.mapped_cap!=o.sdr_hdr_range_nits||cache.mapped_auto_curve!=o.sdr_auto_tone_curve||
+                if(cache.mapped_sdr.empty()||cache.mapped_shoulder!=o.sdr_shoulder||cache.mapped_range!=range||cache.mapped_mapper!=o.sdr_tone_mapper||cache.mapped_color_mapping!=o.sdr_color_mapping||cache.mapped_curve_mode!=o.sdr_curve_mode||cache.mapped_zones!=zones||cache.mapped_auto_range!=o.sdr_auto_hdr_range||cache.mapped_cap!=o.sdr_hdr_range_nits||cache.mapped_auto_curve!=o.sdr_auto_tone_curve||
                    cache.mapped_shoulder_gamma!=o.sdr_shoulder_gamma||cache.mapped_threshold!=o.sdr_auto_hdr_threshold||
                    cache.mapped_auto_shoulder!=o.sdr_auto_shoulder||
                    cache.mapped_abl!=o.sdr_threshold_abl_stops||
@@ -938,7 +939,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                     auto mapped=cache.copy_for_tone_mapping();
                     map_sdr_pixels_inplace(mapped,cg,range,o);
                     cache.mapped_sdr=std::move(mapped);
-                    cache.mapped_shoulder=o.sdr_shoulder;cache.mapped_range=range;cache.mapped_mapper=o.sdr_tone_mapper;cache.mapped_color_mapping=o.sdr_color_mapping;cache.mapped_zones=zones;cache.mapped_auto_range=o.sdr_auto_hdr_range;cache.mapped_cap=o.sdr_hdr_range_nits;cache.mapped_auto_curve=o.sdr_auto_tone_curve;
+                    cache.mapped_shoulder=o.sdr_shoulder;cache.mapped_range=range;cache.mapped_mapper=o.sdr_tone_mapper;cache.mapped_color_mapping=o.sdr_color_mapping;cache.mapped_curve_mode=o.sdr_curve_mode;cache.mapped_zones=zones;cache.mapped_auto_range=o.sdr_auto_hdr_range;cache.mapped_cap=o.sdr_hdr_range_nits;cache.mapped_auto_curve=o.sdr_auto_tone_curve;
                 }
             } else std::vector<float>().swap(cache.mapped_sdr);
         }

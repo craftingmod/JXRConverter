@@ -56,7 +56,7 @@ private:
         QGroupBox* group;
         QCheckBox *shader=nullptr;
         QCheckBox *enabled, *autoRange, *autoShoulder, *autoThreshold, *codeValues;
-        QComboBox *mapper, *color, *thresholdAbl, *autoCurve, *outputGamma=nullptr;
+        QComboBox *mapper, *color, *thresholdAbl, *autoCurve, *curveMode, *outputGamma=nullptr;
         QSlider *shoulder, *range;
         QSpinBox* rangeInput;
         QLabel *shoulderValue, *shoulderLabel;

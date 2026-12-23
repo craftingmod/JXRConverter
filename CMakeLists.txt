@@ -121,7 +121,7 @@ if(JXRC_BUILD_TESTS)
         --mode process --target avif-gainmap --max-edge 128 --overwrite
         --avif-speed 9 --avif-chroma 444 --gain-map scale=2,quality=75,depth=8
         --export-color-space srgb --sdr-tone-map --sdr-tone-mapper skiv-piecewise
-        --sdr-auto-tone-curve --sdr-auto-hdr-threshold --sdr-code-values)
+        --sdr-piecewise-auto-tone --sdr-shoulder-auto-threshold --sdr-shoulder-code-values)
     add_test(NAME cli_animation_fixture COMMAND jxrc_tests --animation-fixture cli-animation.gif)
     set_tests_properties(cli_animation_fixture PROPERTIES FIXTURES_SETUP animation_input)
     add_test(NAME cli_animated COMMAND jxrconvert cli-animation.gif cli-animation.avif --target avif --animated --overwrite)

@@ -379,7 +379,13 @@ private slots:
         QVERIFY(!window.findChild<QComboBox*>("sdrAutoToneCurve")->isEnabled());
         QVERIFY(!window.findChild<QComboBox*>("sdrColorMapping")->isEnabled());
         for(const auto* name:{"sdrShadows","sdrMidtones","sdrHighlights"})QVERIFY(!window.findChild<QDoubleSpinBox*>(name)->isEnabled());
+        auto* curveMode=window.findChild<QComboBox*>("sdrToneCurveMode");
+        QVERIFY(curveMode&&!curveMode->isEnabled());
         mapper->setCurrentIndex(mapper->findData(5));QCOMPARE(window.options().sdr_tone_mapper,jxrc::SdrToneMapper::skiv_manual);
+        QVERIFY(curveMode->isEnabled());
+        QCOMPARE(window.options().sdr_curve_mode,jxrc::SdrCurveMode::full_range);
+        curveMode->setCurrentIndex(0);QCOMPARE(window.options().sdr_curve_mode,jxrc::SdrCurveMode::piecewise_sdr);
+        curveMode->setCurrentIndex(1);QCOMPARE(window.options().sdr_curve_mode,jxrc::SdrCurveMode::piecewise_hdr);
         QVERIFY(shoulder->isEnabled());QVERIFY(range->isEnabled());
         QVERIFY(window.findChild<QComboBox*>("sdrColorMapping")->isEnabled());
         auto* automatic=window.findChild<QComboBox*>("sdrAutoToneCurve");

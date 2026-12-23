@@ -530,7 +530,7 @@ inline std::vector<float> tone_map_skiv_base(const std::vector<float>& hdr,int g
 inline void tone_map_skiv_manual_inplace(std::vector<float>& adjusted,int gamut,
         float shoulder,float cap_nits,jxrc::SdrColorMapping mapping,
         std::array<float,3> luma,std::array<float,3> zones,bool auto_threshold=false,
-        std::optional<jxrc::SdrVideoGamma> shoulder_gamma={},double abl=0.,bool adaptive=false) {
+        std::optional<jxrc::SdrVideoGamma> shoulder_gamma={},double abl=0.,bool adaptive=false,jxrc::SdrCurveMode mode=jxrc::SdrCurveMode::full_range) {
     using namespace skiv;
     auto_threshold=auto_threshold||adaptive;
     const Matrix& space=gamut==2?rgb2020_xyz:gamut==1?rgbp3_xyz:rgb709_xyz;
@@ -549,7 +549,7 @@ inline void tone_map_skiv_manual_inplace(std::vector<float>& adjusted,int gamut,
                 if(!std::isfinite(adjusted[i+c]))adjusted[i+c]=0.f;
                 if(mapping!=jxrc::SdrColorMapping::ictcp)adjusted[i+c]=std::max(adjusted[i+c],0.f);
             }
-            if(has_zones)apply_tonal_zones(adjusted[i],adjusted[i+1],adjusted[i+2],zones[0],zones[1],zones[2],luma);
+            if(has_zones&&mode==jxrc::SdrCurveMode::full_range)apply_tonal_zones(adjusted[i],adjusted[i+1],adjusted[i+2],zones[0],zones[1],zones[2],luma);
         }
     });
     const double peak=std::min(content_peak(adjusted,space,peak_rgb),cap/80.);
@@ -562,15 +562,25 @@ inline void tone_map_skiv_manual_inplace(std::vector<float>& adjusted,int gamut,
     const double input_knee=pq(knee*203./80.);
     const double curve_knee=intensity(input_knee,peak_pq,white),curve_peak=intensity(peak_pq,peak_pq,white);
     const double curve_scale=(output_white-input_knee)/std::max(curve_peak-curve_knee,1e-12);
+    const bool lower=has_zones&&mode==jxrc::SdrCurveMode::piecewise_sdr&&knee>0.;
+    const bool upper=has_zones&&mode==jxrc::SdrCurveMode::piecewise_hdr;
+    // Shift log odds in the selected interval. Interpolating the stops
+    // keeps both endpoints fixed and the curve monotone at slider extremes.
+    const auto adjust=[&](double fraction) {
+        const double t=std::clamp(fraction,0.,1.);
+        const double stops=t<.5?zones[0]+2*t*(zones[1]-zones[0]):zones[1]+(2*t-1)*(zones[2]-zones[1]);
+        const double scaled=t*std::exp2(stops);
+        return scaled/(1.-t+scaled);
+    };
     const auto curve=[&](double value) {
-        if(value<=knee)return value;
-        const double encoded=pq(value*(203./80.));
-        const double input=std::min(encoded,peak_pq);
+        if(value<=knee)return lower?knee*adjust(value/knee):value;
+        const double input=std::min(pq(value*(203./80.)),peak_pq);
         const double mapped=input_knee+(intensity(input,peak_pq,white)-curve_knee)*curve_scale;
-        return std::clamp(inverse_pq(std::clamp(mapped,input_knee,output_white))*(80./203.),0.,1.);
+        const double light=std::clamp(inverse_pq(std::clamp(mapped,input_knee,output_white))*(80./203.),0.,1.);
+        return upper?knee+(1.-knee)*adjust((light-knee)/(1.-knee)):light;
     };
     if(mapping==jxrc::SdrColorMapping::ictcp) {
-        const IctcpSdrMapping color(gamut,knee);
+        const IctcpSdrMapping color(gamut,lower?0.:knee);
         hdr_parallel_pixels(pixels,hdr_pixel_jobs(pixels),[&](size_t begin,size_t end,unsigned) {
             for(size_t i=begin*4;i<end*4;i+=4)color.map(&adjusted[i],curve);
         });
@@ -585,7 +595,7 @@ inline void tone_map_skiv_manual_inplace(std::vector<float>& adjusted,int gamut,
                 const double metric=mapping==jxrc::SdrColorMapping::luminance?
                     double(adjusted[i])*luma[0]+double(adjusted[i+1])*luma[1]+double(adjusted[i+2])*luma[2]:
                     std::max({adjusted[i],adjusted[i+1],adjusted[i+2]});
-                if(metric>knee) {
+                if(metric>(lower?0.:knee)) {
                     const double scale=curve(metric)/metric;
                     for(unsigned c=0;c<3;++c)adjusted[i+c]=float(std::clamp(adjusted[i+c]*scale,0.,1.));
                 }

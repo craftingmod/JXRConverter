@@ -2305,6 +2305,16 @@ static void skiv_tone_mapping(const fs::path& dir) {
     }
     for(auto mapping:{jxrc::SdrColorMapping::max_rgb,jxrc::SdrColorMapping::luminance,jxrc::SdrColorMapping::per_channel}) {
         auto neutral=tone_map_skiv_manual(ramp,0,.67f,2000,mapping,luma,{});float previous=0;
+        for(auto mode:{jxrc::SdrCurveMode::piecewise_sdr,jxrc::SdrCurveMode::piecewise_hdr}) {
+            auto edited=ramp;
+            tone_map_skiv_manual_inplace(edited,0,.67f,2000,mapping,luma,{1,-1,1},false,{},0.,false,mode);
+            check(edited!=neutral,"Piecewise sliders had no effect");
+            for(size_t i=0;i<edited.size();i+=4) {
+                if((ramp[i]<.67f)!=(mode==jxrc::SdrCurveMode::piecewise_sdr))
+                    check(edited[i]==neutral[i],"Piecewise edit crossed the shoulder");
+                check(!i||edited[i]>=edited[i-4]-.0001f,"Piecewise edit reversed gradient");
+            }
+        }
         for(size_t i=0;i<neutral.size();i+=4) {
             check(neutral[i]>=previous-.0001f&&neutral[i]<=1.f,"Manual neutral curve is not monotonic/bounded");previous=neutral[i];
         }

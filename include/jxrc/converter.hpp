@@ -21,6 +21,7 @@ enum class Target { jpeg, jpeg_gainmap, jxl, jxl_linear, avif, avif_pq, avif_gai
 enum class SdrVideoGamma : uint8_t { automatic, rec709, gamma22, gamma24, srgb };
 enum class SdrColorMapping { max_rgb, luminance, per_channel, ictcp };
 enum class SdrAutoToneMode { bright_highlight, preserve_details };
+enum class SdrCurveMode : uint8_t { piecewise_sdr, piecewise_hdr, full_range };
 enum class SdrToneMapper { reinhard, extended_reinhard, logarithmic, skiv, skiv_custom, skiv_manual, mpcvr };
 enum class Preset { lossless, high, medium, low, custom };
 enum class AvifChroma : uint8_t { automatic, yuv444, yuv420, yuv422 };
@@ -100,6 +101,7 @@ struct Options {
     // Ordinary SDR/HDR sources keep their normal conversion behavior.
     GainMapReconstruction gain_map_reconstruction = GainMapReconstruction::automatic;
     GainMapOptions gain_map;
+    SdrCurveMode sdr_curve_mode = SdrCurveMode::full_range;
     SdrVideoGamma image_gamma = SdrVideoGamma::automatic; // Keep direct SDR paths, otherwise render with sRGB.
 };
 struct Result {

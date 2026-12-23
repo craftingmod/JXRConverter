@@ -130,31 +130,32 @@ build/jxrconvert input.jxr output.webp --mode process --target webp \
 |---|---|
 | `skiv-piecewise` (default) | Apply SKIV’s ICtCp intensity and chroma curve using the selected shoulder and HDR range. Pixels below the shoulder stay unchanged. |
 | `skiv` | Use SKIV’s original export settings with a 120-nit PQ target, 10,000-nit cap, 1.18 intensity exponent, and 99.94th-percentile luminance. |
-| `skiv-manual` | Adjust shadows, midtones, and highlights in HDR before applying the custom SKIV curve. |
+| `skiv-manual` | Adjust shadows, midtones and highlights across the full input or on one side of the shoulder. |
 | `mpcvr` | Use the measured image peak, fixed 203-nit SDR white, and MPCVR’s own spline and color mapping. The encoder applies its usual SDR transfer function and profile. |
 | `logarithmic`, `extended-reinhard`, `reinhard` | Apply the selected curve with adjustable tonal and color controls. |
 
 **Shoulder and HDR range** apply to all mappers except `skiv` and `mpcvr`.
 
 - `--sdr-shoulder` sets the fraction of SDR white below which pixels stay unchanged.
-- `--sdr-hdr-range` caps the HDR range at the specified luminance in nits. A lower image peak takes precedence.
-- `--sdr-auto-hdr-range` uses the image peak without the manual cap.
+- `--sdr-shoulder-range` caps the HDR range at the specified luminance in nits. A lower image peak takes precedence.
+- `--sdr-shoulder-auto-range` uses the image peak without the manual cap.
 
-- `--sdr-code-values` interprets the shoulder as a fraction of sRGB code values.
-- `--sdr-auto-shoulder` evaluates nine SKIV shoulders using highlight spread, local contrast and SDR brightness. It overrides `--sdr-auto-hdr-threshold` and `--sdr-code-values` for SKIV piecewise and manual.
-- `--sdr-auto-hdr-threshold` chooses the shoulder from HDR coverage and brightness for SKIV piecewise and manual.
-- `--sdr-threshold-abl [STOPS]` lowers the automatic SKIV shoulder in bright scenes by up to 0.5–4 stops in half-stop increments. The flag alone selects 0.5 stop. Requires `--sdr-auto-hdr-threshold` or `--sdr-auto-shoulder` to take effect. Disabled by default.
-- `--sdr-auto-tone-curve` rolls off rare highlights in SKIV piecewise using the HDR brightness distribution.
+- `--sdr-shoulder-code-values` interprets the shoulder as a fraction of sRGB code values.
+- `--sdr-shoulder-auto` evaluates nine SKIV shoulders using highlight spread, local contrast and SDR brightness. It overrides `--sdr-shoulder-auto-threshold` and `--sdr-shoulder-code-values` for SKIV piecewise and manual.
+- `--sdr-shoulder-auto-threshold` chooses the shoulder from HDR coverage and brightness for SKIV piecewise and manual.
+- `--sdr-shoulder-abl [STOPS]` lowers the automatic SKIV shoulder in bright scenes by up to 0.5–4 stops in half-stop increments. The flag alone selects 0.5 stop. Requires `--sdr-shoulder-auto-threshold` or `--sdr-shoulder-auto` to take effect. Disabled by default.
+- `--sdr-piecewise-auto-tone` rolls off rare highlights in SKIV piecewise using the HDR brightness distribution.
 
-These three flags default to off. With auto tone curve enabled, `--sdr-auto-tone-mode preserve-details` tones down broad HDR regions using their coverage and average brightness, excluding the brightest 10% of HDR pixels from that average. The default is `preserve-details`. To use all three together, run
+These three flags default to off. With auto tone curve enabled, `--sdr-piecewise-auto-tone-mode preserve-details` tones down broad HDR regions using their coverage and average brightness, excluding the brightest 10% of HDR pixels from that average. The default is `preserve-details`. To use all three together, run
 
 ```sh
 build/jxrconvert input.jxr output.jpg --mode process --target jpeg --sdr-tone-map \
-  --sdr-tone-mapper skiv-piecewise --sdr-auto-hdr-threshold --sdr-code-values --sdr-auto-tone-curve
+  --sdr-tone-mapper skiv-piecewise --sdr-shoulder-auto-threshold --sdr-shoulder-code-values --sdr-piecewise-auto-tone
 ```
 
 **Tonal and color controls** apply to `skiv-manual`, `logarithmic`, `extended-reinhard`, and `reinhard`.
 
+- For SKIV Manual, `--sdr-tone-curve-mode full-range` adjusts the input before compression (default). `piecewise-sdr` adjusts black to shoulder and `piecewise-hdr` adjusts shoulder to SDR white. Both keep the shoulder fixed.
 - Use `--sdr-shadows`, `--sdr-midtones` and `--sdr-highlights` to adjust the curve manually.
 - `--sdr-color-mapping ictcp` compresses ICtCp intensity and reduces highlight chroma to fit the working gamut.
 

@@ -51,6 +51,9 @@ inline QByteArray videoShader(const Options& o,SdrVideoGamma gamma,bool hlg) {
     flag("STOCK",o.sdr_tone_mapper==Mapper::skiv);
     flag("MPCVR",o.sdr_tone_mapper==Mapper::mpcvr);
     flag("MANUAL",manual);
+    const bool local=manual&&o.sdr_curve_mode!=SdrCurveMode::full_range&&(o.sdr_shadows||o.sdr_midtones||o.sdr_highlights);
+    flag("LOCAL_ZONES",local);
+    flag("LOWER_ZONES",local&&o.sdr_curve_mode==SdrCurveMode::piecewise_sdr);
     flag("MAXIMUM",manual&&(o.sdr_color_mapping==SdrColorMapping::max_rgb||o.sdr_color_mapping==SdrColorMapping::per_channel));
     flag("ICTCP",manual&&o.sdr_color_mapping==SdrColorMapping::ictcp);
     flag("PER_CHANNEL",manual&&o.sdr_color_mapping==SdrColorMapping::per_channel);
@@ -283,23 +286,46 @@ vec3 mpc(vec3 rgb,float peak) {
     return result/max(203.,maximum(result));
 }
 #endif
+float manualLight(float n,vec4 s) {
+    float light=mappedLight(n,s);
+#if LOCAL_ZONES
+#if LOWER_ZONES
+    if(n>=s.x||s.x<=0.)return light;
+    float low=0.,high=s.x;
+#else
+    if(n<=s.x)return n;
+    float low=s.x,high=203.;
+#endif
+    float t=clamp((light-low)/(high-low),0.,1.);
+    float stops=t<.5?mix(shadows,midtones,2.*t):mix(midtones,highlights,2.*t-1.);
+    float scaled=t*exp2(stops);
+    light=mix(low,high,scaled/(1.-t+scaled));
+#endif
+    return light;
+}
 vec3 mapLight(vec3 rgb,vec4 s) {
 #if MPCVR
     return to709*mpc(rgb,s.y);
 #elif MANUAL
+#if !LOCAL_ZONES
     float y=dot(weights,rgb);
     float z=y/(203.+y);
     float shadow=shadows*(1.-smoothstep(.02,.42,z));
     float m=(z-.33)/.14;
     float ev=1.5*shadow+midtones*exp(-.5*m*m)+1.5*highlights*smoothstep(.38,.9,z);
     rgb=max(rgb*exp2(ev)+shadow*.04*203.,0.);
+#endif
 #if ICTCP
     // Compress both ICtCp chroma axes together until RGB fits the SDR gamut.
     const mat3 cone=mat3(1688.,683.,99.,2146.,2951.,309.,262.,462.,3688.)/4096.;
     const mat3 opponent=mat3(2048.,6610.,17933.,2048.,-13613.,-17390.,0.,7003.,-543.)/4096.;
     vec3 v=opponent*pqEncode(cone*rgb);
-    if(v.x<=pq(s.x)&&maximum(rgb)<=203.)return to709*(rgb/203.);
+    if(v.x<=pq(LOWER_ZONES!=0?0.:s.x)&&maximum(rgb)<=203.)return to709*(rgb/203.);
+#if LOCAL_ZONES
+    float mapped=pq(manualLight(pqDecode(vec3(v.x)).x,s));
+#else
     float mapped=min(pq(203.),curve(v.x,s));
+#endif
     float lo=0.,hi=min(1.,mapped/max(v.x,1e-8));
     rgb=pqDecode(vec3(mapped));
     for(int step=0;step<=8;++step) {
@@ -312,10 +338,10 @@ vec3 mapLight(vec3 rgb,vec4 s) {
         } else hi=scale;
     }
 #elif PER_CHANNEL
-    rgb=vec3(mappedLight(rgb.r,s),mappedLight(rgb.g,s),mappedLight(rgb.b,s));
+    rgb=vec3(manualLight(rgb.r,s),manualLight(rgb.g,s),manualLight(rgb.b,s));
 #else
     float v=metric(rgb);
-    if(v>s.x)rgb=min(rgb*(mappedLight(v,s)/v),203.);
+    if(v>(LOWER_ZONES!=0?0.:s.x))rgb=min(rgb*(manualLight(v,s)/v),203.);
 #endif
     return to709*(rgb/203.);
 #else
