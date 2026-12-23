@@ -26,6 +26,10 @@ public:
         setMinimumSize(320,180);
         connect(divider,&QSlider::valueChanged,this,[this]{update();});
     }
+    void setFrozen(bool frozen) {
+        snapshot=frozen?current:QImage{};
+        update();
+    }
     void display(QImage fixed,QImage live) {
         reference=std::move(fixed);
         current=std::move(live);
@@ -42,7 +46,7 @@ protected:
         painter.setRenderHint(QPainter::SmoothPixmapTransform);
         // Clip both draws independently so transparent pixels never reveal the other render.
         painter.setClipRect(0,0,x,height());
-        painter.drawImage(target,reference);
+        painter.drawImage(target,snapshot.isNull()?reference:snapshot);
         painter.setClipRect(x,0,width()-x,height());
         painter.drawImage(target,current);
         painter.setClipping(false);
@@ -61,7 +65,7 @@ protected:
     }
 private:
     QSlider* divider;
-    QImage reference,current;
+    QImage reference,current,snapshot;
 };
 
 class TonePreview final : public QDialog {
@@ -77,7 +81,38 @@ public:
         resize(840,570);
         auto* layout=new QVBoxLayout(this);
         auto* titles=new QHBoxLayout;
-        titles->addWidget(new QLabel("SKIV (piecewise) · 50% (101.5 nits)"));
+        freeze=new QToolButton;
+        freeze->setObjectName("freezeTonePreview");
+        freeze->setCheckable(true);
+        freeze->setEnabled(false);
+        freeze->setAutoRaise(true);
+        freeze->setFocusPolicy(Qt::NoFocus);
+        freeze->setToolTip("Freeze current settings on the left");
+        freeze->setAccessibleName("Freeze current settings");
+        QPixmap snowflake(40,40);
+        snowflake.fill(Qt::transparent);
+        QPainter brush(&snowflake);
+        brush.setRenderHint(QPainter::Antialiasing);
+        brush.setPen(QPen(palette().buttonText(),3,Qt::SolidLine,Qt::RoundCap));
+        brush.translate(20,20);
+        for(int arm=0;arm<6;++arm) {
+            brush.drawLine(0,0,0,17);
+            brush.drawLine(-5,14,0,9);
+            brush.drawLine(5,14,0,9);
+            brush.rotate(60);
+        }
+        brush.end();
+        freeze->setIcon(snowflake);
+        freeze->setIconSize(QSize(20,20));
+        titles->addWidget(freeze);
+        auto* leftTitle=new QLabel("SKIV (piecewise) · 50% (101.5 nits)");
+        titles->addWidget(leftTitle);
+        connect(freeze,&QToolButton::toggled,this,[this,leftTitle,title=leftTitle->text()](bool frozen){
+            viewport->setFrozen(frozen);
+            leftTitle->setText(frozen?"Frozen snapshot":title);
+            freeze->setToolTip(frozen?"Restore SKIV (piecewise)":"Freeze current settings on the left");
+            freeze->setEnabled(frozen||ready);
+        });
         titles->addStretch();
         titles->addWidget(new QLabel("Current settings"));
         layout->addLayout(titles);
@@ -133,12 +168,15 @@ public:
         if(selected.isEmpty()||selected==path)return;
         path=selected;
         setWindowTitle("Tone mapping preview — "+QFileInfo(path).fileName());
+        freeze->setChecked(false);
         viewport->display({},{});
         refresh(true);
     }
     void refresh(bool resetReference=false) {
         if(resetReference)++referenceVersion;
         ++version;
+        ready=false;
+        freeze->setEnabled(freeze->isChecked());
         status->setText("Rendering…");
         debounce.start(100);
     }
@@ -184,7 +222,9 @@ private:
             } catch(const std::exception& e) {error=QString::fromUtf8(e.what());}
             QMetaObject::invokeMethod(this,[this,request,fixed=reference,live,error] {
                 if(request!=version)return;
-                viewport->display(fixed,live);
+                ready=!live.isNull();
+                freeze->setEnabled(ready||freeze->isChecked());
+                if(ready)viewport->display(fixed,live);
                 status->setText(error.isEmpty()?"Press Space to toggle images":error);
             },Qt::QueuedConnection);
         },Qt::QueuedConnection);
@@ -199,6 +239,8 @@ private:
     QString path;
     std::function<Options()> readOptions;
     ToneComparison* viewport;
+    QToolButton* freeze;
+    bool ready=false;
     QLabel* status;
     QTimer debounce;
     unsigned referenceVersion=0;

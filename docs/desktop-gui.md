@@ -93,7 +93,8 @@ when enabled, for example `photo_sdr_srgb.avif`.
 image if none is selected. When the list has no images, choose a file directly.
 Click another image in the grid or table to change the preview. Press Space or
 click the image icon to switch between full views. Drag the divider to compare SKIV (piecewise) at a fixed 50% linear shoulder
-(101.5 nits) on the left with your current settings on the right. Both sides
+(101.5 nits) on the left with your current settings on the right. Click the snowflake to freeze the current right-hand render on the left. Click
+it again to restore SKIV. Selecting another image clears the snapshot. Both sides
 share the same viewport and source processing. You can keep editing the main
 window. The preview uses an in-memory SDR render capped at 1600 pixels on the
 long edge, so peak measurements can differ from a full-resolution export.
