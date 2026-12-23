@@ -512,7 +512,10 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
             auto* open=menu.addAction(video?"Open video":"Open image");
             open->setObjectName("openMediaFile");
             auto* grab=video?menu.addAction("Grab video frame…"):nullptr;
-            auto* folder=menu.addAction("Open folder");folder->setObjectName("revealImageFile");auto* camera=menu.addAction("Add camera to search");auto* format=menu.addAction("Add format to search");auto* bits=menu.addAction("Add bit depth to search");auto* date=menu.addAction("Set date");date->setObjectName("setImageDate");date->setToolTip("Filter to this file’s day");auto* start=menu.addAction("Set start date");auto* end=menu.addAction("Set end date");
+            auto* folder=menu.addAction("Open folder");folder->setObjectName("revealImageFile");
+            auto* previewTone=video?nullptr:menu.addAction("Preview tone mapping…");
+            if(previewTone)previewTone->setObjectName("previewImageToneMapping");
+            auto* camera=menu.addAction("Add camera to search");auto* format=menu.addAction("Add format to search");auto* bits=menu.addAction("Add bit depth to search");auto* date=menu.addAction("Set date");date->setObjectName("setImageDate");date->setToolTip("Filter to this file’s day");auto* start=menu.addAction("Set start date");auto* end=menu.addAction("Set end date");
             const QString currentImage=index.data(Catalog::PathRole).toString();rememberedImages_.insert(currentImage);
             auto* convertImage=menu.addAction("Convert image");convertImage->setObjectName("convertImage");convertImage->setEnabled(!video&&!updater_->installing()&&!selectedTargets().isEmpty());
             auto* convertTo=menu.addMenu("Convert to…");convertTo->setObjectName("convertTo");convertTo->setEnabled(!video&&!updater_->installing());
@@ -562,6 +565,7 @@ MainWindow::MainWindow(QWidget* parent):QMainWindow(parent),catalog_(new Catalog
             }else if(action==open)QDesktopServices::openUrl(QUrl::fromLocalFile(currentImage));
             else if(grab&&action==grab)importVideoFrame(currentImage);
             else if(action==folder)revealFile(currentImage);
+            else if(previewTone&&action==previewTone)openTonePreview(currentImage);
             else if(action==remove)removeImageSelection();
         });
     }
@@ -1478,24 +1482,7 @@ QWidget* MainWindow::buildControls() {
         }
         if(path.isEmpty())path=QFileDialog::getOpenFileName(this,"Choose preview image");
         if(path.isEmpty())return;
-        auto* dialog=new TonePreview(this,path,[this]{return optionsForTarget(Target::png);});
-        for(auto* view:QList<QAbstractItemView*>{list_,table_})
-            connect(view,&QAbstractItemView::clicked,dialog,[dialog](const QModelIndex& index){
-                const auto clicked=index.data(Catalog::PathRole).toString();
-                if(!supportedVideoFile(clicked))dialog->selectImage(clicked);
-            });
-        for(auto* section:{stillTone_.group,processing_,outputColor_,raw_}) {
-            const auto refresh=[dialog,reset=section!=stillTone_.group]{dialog->refresh(reset);};
-            for(auto* widget:section->findChildren<QCheckBox*>())connect(widget,&QCheckBox::toggled,dialog,refresh);
-            for(auto* widget:section->findChildren<QComboBox*>())connect(widget,&QComboBox::currentIndexChanged,dialog,refresh);
-            for(auto* widget:section->findChildren<QSlider*>())connect(widget,&QSlider::valueChanged,dialog,refresh);
-            for(auto* widget:section->findChildren<QDoubleSpinBox*>())connect(widget,&QDoubleSpinBox::valueChanged,dialog,refresh);
-            for(auto* widget:section->findChildren<QSpinBox*>())connect(widget,&QSpinBox::valueChanged,dialog,refresh);
-        }
-        for(auto* combo:{reconstruction_,transparencyBackground_,mode_})
-            connect(combo,&QComboBox::currentIndexChanged,dialog,[dialog]{dialog->refresh(true);});
-        connect(findChild<QPushButton*>("resetPixelProcessing"),&QPushButton::clicked,dialog,[dialog]{dialog->refresh(true);});
-        dialog->show();
+        openTonePreview(path);
     });
     processing_=new QGroupBox("Pixel processing");auto* processingForm=new QFormLayout(processing_);exposure_=real(-3,3,0,0.1,"exposure");exposure_->setSuffix(" EV");
     exposure_->setToolTip("0 EV leaves exposure unchanged. −3 EV multiplies linear RGB by 1/8; +3 EV multiplies it by 8. For RAW gain-map output, use Custom RAW exposure instead.");
@@ -1665,6 +1652,27 @@ Options MainWindow::options() const {
     if(targets.isEmpty())throw std::invalid_argument("Select at least one output format");
     return optionsForTarget(targets.first());
 }
+void MainWindow::openTonePreview(const QString& path) {
+    auto* dialog=new TonePreview(this,path,[this]{return optionsForTarget(Target::png);});
+    for(auto* view:QList<QAbstractItemView*>{list_,table_})
+        connect(view,&QAbstractItemView::clicked,dialog,[dialog](const QModelIndex& index){
+            const auto clicked=index.data(Catalog::PathRole).toString();
+            if(!supportedVideoFile(clicked))dialog->selectImage(clicked);
+        });
+    for(auto* section:{stillTone_.group,processing_,outputColor_,raw_}) {
+        const auto refresh=[dialog,reset=section!=stillTone_.group]{dialog->refresh(reset);};
+        for(auto* widget:section->findChildren<QCheckBox*>())connect(widget,&QCheckBox::toggled,dialog,refresh);
+        for(auto* widget:section->findChildren<QComboBox*>())connect(widget,&QComboBox::currentIndexChanged,dialog,refresh);
+        for(auto* widget:section->findChildren<QSlider*>())connect(widget,&QSlider::valueChanged,dialog,refresh);
+        for(auto* widget:section->findChildren<QDoubleSpinBox*>())connect(widget,&QDoubleSpinBox::valueChanged,dialog,refresh);
+        for(auto* widget:section->findChildren<QSpinBox*>())connect(widget,&QSpinBox::valueChanged,dialog,refresh);
+    }
+    for(auto* combo:{reconstruction_,transparencyBackground_,mode_})
+        connect(combo,&QComboBox::currentIndexChanged,dialog,[dialog]{dialog->refresh(true);});
+    connect(findChild<QPushButton*>("resetPixelProcessing"),&QPushButton::clicked,dialog,[dialog]{dialog->refresh(true);});
+    dialog->show();
+}
+
 Options MainWindow::optionsForTarget(Target target) const {
     Options o;o.transparency_background=TransparencyBackground(transparencyBackground_->currentIndex());o.gain_map_reconstruction=GainMapReconstruction(reconstruction_->currentIndex());o.mode=mode_->currentIndex()?Mode::process:Mode::preserve;o.target=target;o.quality.preset=Preset(preset_->currentIndex());
     o.quality.codec_quality=quality_->value();o.quality.jxl_distance=static_cast<float>(distance_->value());o.quality.avif_depth=avifDepth_->currentIndex()==0?10:avifDepth_->currentIndex()==1?12:8;o.quality.downsize_gainmap=o.mode==Mode::process&&o.quality.preset==Preset::custom&&downsize_->isChecked();o.quality.auto_bit_depth=autoBitDepth_->isChecked();o.quality.png_depth=pngDepth_->currentIndex()?16:8;

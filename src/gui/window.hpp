@@ -162,6 +162,7 @@ private:
     void checkForUpdates();
     void logMessage(const QString&);
     QVector<Target> selectedTargets() const;
+    void openTonePreview(const QString& path);
     Options optionsForTarget(Target target) const;
     QStringList selectedPaths() const;
     Catalog* catalog_;
