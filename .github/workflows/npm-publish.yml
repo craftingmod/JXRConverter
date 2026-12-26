@@ -112,7 +112,7 @@ jobs:
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential ca-certificates cmake curl git nasm ninja-build pkg-config python3 unzip zstd
+            build-essential ca-certificates cmake curl git nasm ninja-build pkg-config python3 python3-venv unzip zstd
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0
         with:
@@ -151,6 +151,21 @@ jobs:
         run: cmake --build build --target jxrc jxrc_napi
       - name: Pack and verify platform npm package
         run: bash tools/pack_yuuka_platform.sh --version "${{ needs.prepare.outputs.version }}" --verify
+      - name: Pack and verify Python wheel
+        run: |
+          if command -v python3 >/dev/null 2>&1 && python3 -c "import sys; assert sys.version_info >= (3, 11)" 2>/dev/null; then
+            PYTHON=python3
+          else
+            PYTHON=python
+          fi
+          "$PYTHON" tools/pack_python_wheel.py --version "${{ needs.prepare.outputs.version }}" --verify
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: python-wheel-${{ matrix.pkg_suffix }}
+          path: build/python/dist/*.whl
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: npm-platform-${{ matrix.pkg_suffix }}
