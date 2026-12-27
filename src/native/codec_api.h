@@ -11,7 +11,11 @@ int decode_jxr_memory(const uint8_t*,size_t,std::vector<uint16_t>&,unsigned&,uns
 int encode_still_export(const uint8_t*,size_t,unsigned,unsigned,bool,int,int,bool,const char*,size_t,StillEncodeQuality,bool);
 bool raw_jpeg_thumbnail(const uint8_t*,size_t,std::vector<uint8_t>&);
 int decode_raw(const uint8_t*,size_t,const jxrc::RawControls&,bool,unsigned,std::vector<uint8_t>&,unsigned&,unsigned&,int&);
-int transcode_jpeg(const uint8_t*,size_t,const char*,bool,int effort,bool progressive = false);
+struct avifGainMap;
+int transcode_jpeg(const uint8_t*,size_t,const char*,bool,int effort,bool progressive = false,const std::vector<uint8_t>* gain_map_box = nullptr);
+int build_jxl_gain_map_box_lossless(const avifGainMap*,const uint8_t*,unsigned,unsigned,unsigned,bool,int,int,std::vector<uint8_t>&);
+int transcode_jpeg_gain_map(const uint8_t*,size_t,const char*,bool,int effort,bool progressive,int* out_info);
+int reconstruct_jxl_to_jpeg(const uint8_t*,size_t,const char*,StillEncodeQuality,bool,int* out_info);
 std::vector<uint8_t> source_jpeg_icc(const uint8_t*,size_t);
 unsigned jxl_exif_orientation(const uint8_t*,size_t,std::vector<uint8_t>* = nullptr);
 int source_orientation(const uint8_t*,size_t,int,std::vector<uint8_t>*);

@@ -2677,6 +2677,84 @@ int main(int argc,char** argv) try {
     jxrc::convert(dir/"transcode-mixed.png",dir/"transcode-mixed.jxl",o);
     o.jpeg_transcoding=false;jxrc::convert(dir/"transcode-mixed.png",dir/"transcode-mixed-reference.jxl",o);
     check(bytes(dir/"transcode-mixed.jxl")==bytes(dir/"transcode-mixed-reference.jxl"),"JPEG transcoding toggle affected a regular raster");
+    // 1. Plain JXL (with jbrd) -> JPEG byte-exact reconstruction via --jpeg-transcoding.
+    {
+        jxrc::Options rec;rec.mode=jxrc::Mode::preserve;rec.target=jxrc::Target::jpeg;rec.jpeg_transcoding=true;rec.overwrite=true;
+        const auto rr=jxrc::convert(dir/"transcoded.jxl",dir/"reconstructed.jpg",rec);
+        check(!rr.gainmap,"Plain JXL reconstruction unexpectedly set gainmap");
+        check(bytes(dir/"reconstructed.jpg")==bytes(jpeg),"JXL --jpeg-transcoding reconstruction bytes changed");
+        // Without --jpeg-transcoding, jbrd is still used automatically when present.
+        jxrc::Options auto_rec=rec;auto_rec.jpeg_transcoding=false;
+        const auto ar=jxrc::convert(dir/"transcoded.jxl",dir/"reconstructed-auto.jpg",auto_rec);
+        check(!ar.gainmap,"Auto plain JXL reconstruction unexpectedly set gainmap");
+        check(bytes(dir/"reconstructed-auto.jpg")==bytes(jpeg),"Auto JXL jbrd reconstruction bytes changed");
+        // Native JXL without jbrd succeeds via normal conversion when --jpeg-transcoding is off.
+        jxrc::convert(dir/"source-base.jxl",dir/"reconstructed-auto-native.jpg",auto_rec);
+        // Native JXL without jbrd must fail when --jpeg-transcoding is on.
+        fails([&]{jxrc::convert(dir/"source-base.jxl",dir/"reconstructed-fail.jpg",rec);});
+        // Plain transcoded JXL -> jpeg-gainmap must fail (no jhgm).
+        rec.target=jxrc::Target::jpeg_gainmap;
+        fails([&]{jxrc::convert(dir/"transcoded.jxl",dir/"reconstructed-gm-fail.jpg",rec);});
+        // Plain JPEG -> jxl-gainmap with --jpeg-transcoding must fail (no gainmap).
+        rec.target=jxrc::Target::jxl_gainmap;
+        fails([&]{jxrc::convert(jpeg,dir/"plain-jxl-gm-fail.jxl",rec);});
+    }
+    // 2. JPEG gainmap -> JXL with --jpeg-transcoding (jbrd base + lossless -d 0 jhgm), and back to JPEG.
+    {
+        jxrc::Options gm_opt;gm_opt.mode=jxrc::Mode::preserve;gm_opt.target=jxrc::Target::jxl;gm_opt.jpeg_transcoding=true;gm_opt.keep_exif=true;gm_opt.overwrite=true;
+        const auto gm_jxl_path=dir/"transcoded-gainmap.jxl";
+        const auto r1=jxrc::convert(gain,gm_jxl_path,gm_opt);
+        check(r1.gainmap,"JPEG gainmap transcoding lost gainmap flag");
+        const auto gm_jxl=bytes(gm_jxl_path);
+        check(has_jxl_gain_map(gm_jxl.data(),gm_jxl.size()),"Transcoded gainmap JXL missing jhgm box");
+        // Verify base JPEG reconstructed from jbrd matches original base image bytes exactly.
+        auto src_gm=bytes(gain);
+        std::unique_ptr<uhdr_codec_private_t,decltype(&uhdr_release_decoder)> src_dec(uhdr_create_decoder(),uhdr_release_decoder);
+        uhdr_compressed_image_t src_img{src_gm.data(),src_gm.size(),src_gm.size(),UHDR_CG_UNSPECIFIED,UHDR_CT_UNSPECIFIED,UHDR_CR_FULL_RANGE};
+        check(src_dec&&uhdr_dec_set_image(src_dec.get(),&src_img).error_code==UHDR_CODEC_OK&&uhdr_dec_probe(src_dec.get()).error_code==UHDR_CODEC_OK,"Source gainmap JPEG probe failed");
+        const auto* orig_base=uhdr_dec_get_base_image(src_dec.get());
+        const auto* orig_map=uhdr_dec_get_gainmap_image(src_dec.get());
+        check(orig_base&&orig_map,"Source gainmap JPEG missing base or map");
+        {
+            auto dec_b=JxlDecoderMake(nullptr);
+            check(JxlDecoderSubscribeEvents(dec_b.get(),JXL_DEC_JPEG_RECONSTRUCTION|JXL_DEC_FULL_IMAGE)==JXL_DEC_SUCCESS,"Subscribe gainmap jbrd");
+            JxlDecoderSetInput(dec_b.get(),gm_jxl.data(),gm_jxl.size());JxlDecoderCloseInput(dec_b.get());
+            std::vector<uint8_t> rec_base(orig_base->data_sz+65536);bool got_jbrd=false;
+            for(;;){auto st=JxlDecoderProcessInput(dec_b.get());if(st==JXL_DEC_JPEG_RECONSTRUCTION){check(JxlDecoderSetJPEGBuffer(dec_b.get(),rec_base.data(),rec_base.size())==JXL_DEC_SUCCESS,"Set gainmap jbrd buffer");got_jbrd=true;}else if(st==JXL_DEC_FULL_IMAGE||st==JXL_DEC_SUCCESS)break;else check(st!=JXL_DEC_ERROR&&st!=JXL_DEC_NEED_MORE_INPUT,"Gainmap jbrd decode failed");}
+            check(got_jbrd,"Transcoded gainmap JXL missing jbrd");
+            rec_base.resize(rec_base.size()-JxlDecoderReleaseJPEGBuffer(dec_b.get()));
+            check(rec_base.size()==orig_base->data_sz&&!std::memcmp(rec_base.data(),orig_base->data,orig_base->data_sz),"Gainmap base JPEG bytes changed");
+        }
+        // Verify gainmap pixels in jhgm are pixel-perfect (-d 0).
+        {
+            const auto orig_map_px=decode_jpeg(static_cast<const uint8_t*>(orig_map->data),orig_map->data_sz);
+            avifGainMap parsed_gm{};std::vector<float> codes;unsigned gw=0,gh=0,gbits=0;bool ggray=false;
+            check(decode_jxl_gain_map_for_export(gm_jxl.data(),gm_jxl.size(),&parsed_gm,codes,gw,gh,gbits,ggray,1),"Decode jhgm gainmap failed");
+            check(gw==orig_map_px.width&&gh==orig_map_px.height&&gbits==8,"Gainmap dimensions or depth changed");
+            for(size_t i=0;i<size_t(gw)*gh;++i) {
+                for(unsigned c=0;c<3;++c) {
+                    const unsigned actual=unsigned(std::lround(codes[i*3+c]*255.f));
+                    const unsigned expected_px=orig_map_px.pixels[i*4+c];
+                    check(actual==expected_px,"Gainmap -d 0 pixel mismatch");
+                }
+            }
+        }
+        // Verify --target jxl-gainmap --mode preserve --jpeg-transcoding also works.
+        gm_opt.target=jxrc::Target::jxl_gainmap;
+        const auto r2=jxrc::convert(gain,dir/"transcoded-gainmap-explicit.jxl",gm_opt);
+        check(r2.gainmap,"Explicit jxl-gainmap transcoding lost gainmap");
+        check(bytes(dir/"transcoded-gainmap-explicit.jxl")==gm_jxl,"jxl vs jxl-gainmap transcoding output differed");
+        // Verify round-trip back to JPEG gainmap using --jpeg-transcoding.
+        gm_opt.target=jxrc::Target::jpeg_gainmap;
+        const auto back_path=dir/"reconstructed-gainmap.jpg";
+        const auto r3=jxrc::convert(gm_jxl_path,back_path,gm_opt);
+        check(r3.gainmap,"JXL gainmap -> JPEG reconstruction lost gainmap");
+        auto back_bytes=bytes(back_path);
+        std::unique_ptr<uhdr_codec_private_t,decltype(&uhdr_release_decoder)> back_dec(uhdr_create_decoder(),uhdr_release_decoder);
+        uhdr_compressed_image_t back_img{back_bytes.data(),back_bytes.size(),back_bytes.size(),UHDR_CG_UNSPECIFIED,UHDR_CT_UNSPECIFIED,UHDR_CR_FULL_RANGE};
+        check(back_dec&&uhdr_dec_set_image(back_dec.get(),&back_img).error_code==UHDR_CODEC_OK&&uhdr_dec_probe(back_dec.get()).error_code==UHDR_CODEC_OK,"Reconstructed gainmap JPEG probe failed");
+        check(uhdr_dec_get_image_width(back_dec.get())==uhdr_dec_get_image_width(src_dec.get())&&uhdr_dec_get_image_height(back_dec.get())==uhdr_dec_get_image_height(src_dec.get()),"Reconstructed gainmap JPEG dimensions changed");
+    }
     std::cout<<"Gain-map, PQ, linear HDR and JPEG reconstruction passed\n";
     o={};o.target=jxrc::Target::jxl;o.quality.preset=jxrc::Preset::lossless;
     jxrc::convert(jpeg,dir/"jpeg-preserved.jxl",o);

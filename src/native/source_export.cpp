@@ -998,3 +998,245 @@ int convert_regular_source(const RegularImage& raster, int target, const char* p
     if(!raster.icc.empty() && avifImageSetProfileICC(image.get(),raster.icc.data(),raster.icc.size())!=AVIF_RESULT_OK)return -80;
     return write_source(image.get(),target,path,quality,info);
 }
+
+namespace {
+bool reconstruct_jxl_jpeg_bytes(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
+    out.clear();
+    auto dec = JxlDecoderMake(nullptr);
+    if (!dec || JxlDecoderSubscribeEvents(dec.get(), JXL_DEC_JPEG_RECONSTRUCTION | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS)
+        return false;
+    JxlDecoderSetInput(dec.get(), data, size);
+    JxlDecoderCloseInput(dec.get());
+    bool reconstructing = false;
+    for (;;) {
+        const auto status = JxlDecoderProcessInput(dec.get());
+        if (status == JXL_DEC_JPEG_RECONSTRUCTION) {
+            out.resize(std::max<size_t>(size, 65536u));
+            if (JxlDecoderSetJPEGBuffer(dec.get(), out.data(), out.size()) != JXL_DEC_SUCCESS) {
+                out.clear();
+                return false;
+            }
+            reconstructing = true;
+        } else if (status == JXL_DEC_JPEG_NEED_MORE_OUTPUT && reconstructing) {
+            const size_t used = out.size() - JxlDecoderReleaseJPEGBuffer(dec.get());
+            if (out.size() >= 512u * 1024u * 1024u) {
+                out.clear();
+                return false;
+            }
+            const size_t next_size = std::min<size_t>(out.size() * 2u, 512u * 1024u * 1024u);
+            out.resize(next_size);
+            if (JxlDecoderSetJPEGBuffer(dec.get(), out.data() + used, out.size() - used) != JXL_DEC_SUCCESS) {
+                out.clear();
+                return false;
+            }
+        } else if (status == JXL_DEC_FULL_IMAGE || status == JXL_DEC_SUCCESS) {
+            if (!reconstructing) {
+                out.clear();
+                return false;
+            }
+            const size_t remaining = JxlDecoderReleaseJPEGBuffer(dec.get());
+            out.resize(out.size() - remaining);
+            return !out.empty();
+        } else {
+            // Includes JXL_DEC_NEED_IMAGE_OUT_BUFFER (no jbrd present), errors, EOF.
+            out.clear();
+            return false;
+        }
+    }
+}
+
+int jpeg_bytes_primary(const uint8_t* data, size_t size) {
+    const auto icc = jpeg_icc(data, size);
+    if (icc.empty()) return 1;
+    const uint8_t prefix[] = {'I','C','C','_','P','R','O','F','I','L','E',0,1,1};
+    std::vector<uint8_t> tagged(prefix, prefix + sizeof(prefix));
+    tagged.insert(tagged.end(), icc.begin(), icc.end());
+    const auto cg = ultrahdr::IccHelper::readIccColorGamut(tagged.data(), tagged.size());
+    return primary(cg);
+}
+} // namespace
+
+int transcode_jpeg_gain_map(const uint8_t* data, size_t size, const char* path, bool keep_exif,
+                            int effort, bool progressive, int* out_info) try {
+    if (!data || !size || !path || !out_info) return -80;
+    Uhdr decoder(uhdr_create_decoder(), uhdr_release_decoder);
+    if (!decoder) return -80;
+    uhdr_compressed_image_t compressed{const_cast<uint8_t*>(data), size, size,
+                                       UHDR_CG_UNSPECIFIED, UHDR_CT_UNSPECIFIED, UHDR_CR_FULL_RANGE};
+    if (!ok(uhdr_dec_set_image(decoder.get(), &compressed)) || !ok(uhdr_dec_probe(decoder.get())))
+        return -95;
+    const auto* base = uhdr_dec_get_base_image(decoder.get());
+    const auto* map = uhdr_dec_get_gainmap_image(decoder.get());
+    const auto* metadata = uhdr_dec_get_gainmap_metadata(decoder.get());
+    if (!base || !map || !metadata || !base->data || !base->data_sz || !map->data || !map->data_sz)
+        return -95;
+
+    const auto base_info = decode_jpeg(static_cast<const uint8_t*>(base->data), base->data_sz, true);
+    if (base_info.cmyk) return -94;
+    const int base_p = jpeg_bytes_primary(static_cast<const uint8_t*>(base->data), base->data_sz);
+
+    auto map_raster = decode_jpeg(static_cast<const uint8_t*>(map->data), map->data_sz, false, false, 0);
+    if (map_raster.pixels.empty() || !map_raster.width || !map_raster.height) return -95;
+
+    uhdr_gainmap_metadata_t effective_meta = *metadata;
+    if (is_apple_gainmap_jpeg(map->data, map->data_sz)) {
+        float boost = 0.f;
+        try {
+            boost = apple_gainmap_headroom(base_info.exif);
+        } catch (...) {
+            boost = 0.f;
+        }
+        if (!std::isfinite(boost) || boost <= 1.f) {
+            boost = std::isfinite(metadata->hdr_capacity_max) ? std::max(1.f, metadata->hdr_capacity_max) : 1.f;
+        }
+        if (boost > 1.f) {
+            const double log_boost = std::log(double(boost));
+            uint8_t lut[256];
+            for (unsigned i = 0; i < 256; ++i) {
+                const double linear = std::pow(i / 255.0, 2.2);
+                const double code = std::log1p((double(boost) - 1.0) * linear) / log_boost;
+                lut[i] = uint8_t(std::lround(std::clamp(code, 0.0, 1.0) * 255.0));
+            }
+            const size_t count = size_t(map_raster.width) * map_raster.height;
+            for (size_t i = 0; i < count; ++i) {
+                for (unsigned c = 0; c < 3; ++c) {
+                    map_raster.pixels[i * 4 + c] = lut[map_raster.pixels[i * 4 + c]];
+                }
+            }
+        }
+        effective_meta = {};
+        for (unsigned c = 0; c < 3; ++c) {
+            effective_meta.min_content_boost[c] = 1.f;
+            effective_meta.max_content_boost[c] = boost;
+            effective_meta.gamma[c] = 1.f;
+        }
+        effective_meta.hdr_capacity_min = 1.f;
+        effective_meta.hdr_capacity_max = boost;
+        effective_meta.use_base_cg = 1;
+    }
+
+    const bool gray = map_raster.gray ||
+        (map_raster.icc.size() >= 20 && !std::memcmp(map_raster.icc.data() + 16, "GRAY", 4));
+    const unsigned channels = gray ? 1u : 3u;
+    const size_t map_pixels = size_t(map_raster.width) * map_raster.height;
+    std::vector<uint8_t> compact(map_pixels * channels);
+    if (gray) {
+        for (size_t i = 0; i < map_pixels; ++i) compact[i] = map_raster.pixels[i * 4];
+    } else {
+        for (size_t i = 0; i < map_pixels; ++i) {
+            compact[i * 3 + 0] = map_raster.pixels[i * 4 + 0];
+            compact[i * 3 + 1] = map_raster.pixels[i * 4 + 1];
+            compact[i * 3 + 2] = map_raster.pixels[i * 4 + 2];
+        }
+    }
+
+    std::unique_ptr<avifGainMap, decltype(&avifGainMapDestroy)> gm(avifGainMapCreate(), avifGainMapDestroy);
+    if (!gm || !from_uhdr_metadata(effective_meta, gm.get(), base_p)) return -95;
+    if (!map_raster.icc.empty()) {
+        const uint8_t prefix[] = {'I','C','C','_','P','R','O','F','I','L','E',0,1,1};
+        std::vector<uint8_t> tagged(prefix, prefix + sizeof(prefix));
+        tagged.insert(tagged.end(), map_raster.icc.begin(), map_raster.icc.end());
+        const auto alternate = ultrahdr::IccHelper::readIccColorGamut(tagged.data(), tagged.size());
+        if (alternate != UHDR_CG_UNSPECIFIED) gm->altColorPrimaries = static_cast<avifColorPrimaries>(primary(alternate));
+        else if (avifRWDataSet(&gm->altICC, map_raster.icc.data(), map_raster.icc.size()) != AVIF_RESULT_OK) return -95;
+    }
+
+    std::vector<uint8_t> jhgm_box;
+    int rc = build_jxl_gain_map_box_lossless(gm.get(), compact.data(),
+        map_raster.width, map_raster.height, channels, gray, base_p, effort, jhgm_box);
+    if (rc != 0) return rc;
+
+    rc = transcode_jpeg(static_cast<const uint8_t*>(base->data), base->data_sz,
+                        path, keep_exif, effort, progressive, &jhgm_box);
+    if (rc != 0) return rc;
+
+    out_info[0] = base_info.width;
+    out_info[1] = base_info.height;
+    if (base_info.orientation >= 5) std::swap(out_info[0], out_info[1]);
+    out_info[2] = 1;
+    out_info[3] = 13;
+    return 1;
+} catch (const std::exception& error) {
+    std::fprintf(stderr, "JPEG gain-map transcoding failed: %s\n", error.what());
+    return -99;
+} catch (...) {
+    return -99;
+}
+
+int reconstruct_jxl_to_jpeg(const uint8_t* data, size_t size, const char* path,
+                            StillEncodeQuality quality, bool /*keep_exif*/, int* out_info) try {
+    if (!data || !size || !path || !out_info) return -80;
+    std::vector<uint8_t> base_jpeg;
+    if (!reconstruct_jxl_jpeg_bytes(data, size, base_jpeg)) return -100;
+
+    const auto base_info = decode_jpeg(base_jpeg.data(), base_jpeg.size(), true);
+    out_info[0] = base_info.width;
+    out_info[1] = base_info.height;
+    if (base_info.orientation >= 5) std::swap(out_info[0], out_info[1]);
+    out_info[2] = 0;
+    out_info[3] = 13;
+
+    if (!has_jxl_gain_map(data, size)) {
+        return write_output_bytes(path, base_jpeg.data(), base_jpeg.size()) ? 1 : -83;
+    }
+
+    const int base_p = jpeg_bytes_primary(base_jpeg.data(), base_jpeg.size());
+    Image owner(avifImageCreateEmpty(), avifImageDestroy);
+    if (!owner) return -80;
+    owner->colorPrimaries = static_cast<avifColorPrimaries>(base_p);
+    owner->transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_SRGB;
+    const auto base_icc = jpeg_icc(base_jpeg.data(), base_jpeg.size());
+    if (!base_icc.empty() && avifImageSetProfileICC(owner.get(), base_icc.data(), base_icc.size()) != AVIF_RESULT_OK)
+        return -80;
+    auto* gm = avifGainMapCreate();
+    if (!gm) return -80;
+    owner->gainMap = gm;
+
+    std::vector<float> gain_codes;
+    unsigned gw = 0, gh = 0, gain_bits = 0;
+    bool gain_gray = false;
+    if (!decode_jxl_gain_map_for_export(data, size, gm, gain_codes, gw, gh, gain_bits, gain_gray, base_p))
+        return -95;
+
+    const size_t map_pixels = size_t(gw) * gh;
+    std::vector<uint8_t> gain_rgba(map_pixels * 4);
+    for (size_t i = 0; i < map_pixels; ++i) {
+        gain_rgba[i * 4 + 0] = static_cast<uint8_t>(std::lround(std::clamp(gain_codes[i * 3 + 0], 0.f, 1.f) * 255.f));
+        gain_rgba[i * 4 + 1] = static_cast<uint8_t>(std::lround(std::clamp(gain_codes[i * 3 + 1], 0.f, 1.f) * 255.f));
+        gain_rgba[i * 4 + 2] = static_cast<uint8_t>(std::lround(std::clamp(gain_codes[i * 3 + 2], 0.f, 1.f) * 255.f));
+        gain_rgba[i * 4 + 3] = 255u;
+    }
+    auto map = from_rgb(gw, gh, gain_rgba.data(), false, 8, 2, 2, quality, true, gain_gray);
+    if (!map) return -95;
+    gm->image = map.release();
+
+    uhdr_gainmap_metadata_t metadata{};
+    if (!to_uhdr_metadata(owner.get(), metadata)) return -85;
+    std::vector<uint8_t> map_jpeg;
+    if (!jpeg_compress(gm->image, quality.jpeg_gain_map_quality(), false, map_jpeg, owner.get())) return -86;
+
+    Uhdr enc(uhdr_create_encoder(), uhdr_release_encoder);
+    if (!enc) return -87;
+    uhdr_compressed_image_t b{base_jpeg.data(), base_jpeg.size(), base_jpeg.size(),
+                              gamut(base_p), UHDR_CT_SRGB, UHDR_CR_FULL_RANGE};
+    uhdr_compressed_image_t g{map_jpeg.data(), map_jpeg.size(), map_jpeg.size(),
+                              gamut(gm->altColorPrimaries), UHDR_CT_LINEAR, UHDR_CR_FULL_RANGE};
+    if (!ok(uhdr_enc_set_compressed_image(enc.get(), &b, UHDR_BASE_IMG)) ||
+        !ok(uhdr_enc_set_gainmap_image(enc.get(), &g, &metadata)))
+        return -87;
+    const auto status = uhdr_encode(enc.get());
+    if (!ok(status)) {
+        std::fprintf(stderr, "Gain-map JPEG reconstruction failed: %s\n",
+                     status.has_detail ? status.detail : "no codec detail");
+        return -88;
+    }
+    const auto* bytes = uhdr_get_encoded_stream(enc.get());
+    if (!bytes) return -88;
+    out_info[2] = 1;
+    return write_output_bytes(path, bytes->data, bytes->data_sz) ? 1 : -83;
+} catch (const std::exception& error) {
+    std::fprintf(stderr, "JXL to JPEG reconstruction failed: %s\n", error.what());
+    return -99;
+} catch (...) {
+    return -99;
+}

@@ -31,7 +31,7 @@ Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, av
   --gain-map "k=v,..."          Gain-map options (scale=1..128, distance=0..15,
                                 quality=1..100, depth=8|10|12, channels=auto|rgb|mono,
                                 jxl-mode=auto|modular|xyb|non-xyb)
-  --jpeg-transcoding           Lossless JPEG coefficients to SDR JXL (no pixel edits)
+  --jpeg-transcoding           Lossless JPEG <-> JXL transcoding (gain maps stored at -d 0 in jhgm; requires jbrd for JXL -> JPEG)
   --threads 0..65535            Per-conversion CPU budget; 0 = automatic
   --keep-exif                   Keep source EXIF where supported
   --transparency-background white|black|white-remove-alpha|black-remove-alpha

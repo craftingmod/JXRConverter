@@ -80,7 +80,9 @@ build/jxrconvert input.jpg output.jxl --target jxl --jpeg-transcoding --keep-exi
 
 Codec quantization and changes in color space or bit depth can still alter sample values.
 JPEG output remains lossy even with `--preset lossless`.
-For `--jpeg-transcoding`, use an SDR JPEG without a gain map and omit exposure and resize options.
+For `--jpeg-transcoding`, omit exposure, resize, and sRGB-clamping options.
+On JPEG inputs targeting `jxl` or `jxl-gainmap`, compressed base JPEG coefficients are transcoded losslessly (`jbrd`) and any gain map is stored losslessly (`-d 0`) in `jhgm`.
+On JXL inputs targeting `jpeg` or `jpeg-gainmap`, `jbrd` is automatically used whenever available (and any `jhgm` gain map is re-encoded into the output Ultra HDR JPEG); passing `--jpeg-transcoding` requires `jbrd` and fails if absent.
 
 ### Process mode
 

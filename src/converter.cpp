@@ -204,12 +204,12 @@ void validate(const Options& o) {
     const auto& r=o.raw;range(static_cast<int>(r.hdr_mode),0,2,"RAW HDR mode");range(r.exposure,-3,3,"RAW exposure");range(r.white_balance,0,8,"white balance");range(r.kelvin,2000,12000,"kelvin");
     range(r.highlight_stops,0,3,"highlight stops");range(r.shoulder,0,1,"shoulder");range(r.target_nits,1000,10000,"target nits");
     range(r.shadows,-1,1,"shadows");range(r.midtones,-1,1,"midtones");range(r.highlights,-1,1,"highlights");
-    if(o.jpeg_transcoding&&(o.target!=Target::jxl||o.exposure||has_resize||o.srgb_clamp))throw std::invalid_argument("JPEG transcoding requires SDR JXL without exposure, resizing or sRGB clamping");
+    if(o.jpeg_transcoding&&((o.target!=Target::jxl&&o.target!=Target::jxl_gainmap&&o.target!=Target::jpeg&&o.target!=Target::jpeg_gainmap)||o.exposure||has_resize||o.srgb_clamp))throw std::invalid_argument("JPEG transcoding requires JXL or JPEG output without exposure, resizing or sRGB clamping");
     if(o.mode==Mode::preserve) {
         const RawControls d;
         if(o.srgb_clamp||o.exposure||has_resize||o.sdr_tone_map||r.hdr_mode!=RawHdrMode::source||r.exposure||r.auto_exposure||r.white_balance||r.kelvin!=d.kelvin||r.highlight_stops||r.shoulder!=d.shoulder||r.target_nits!=d.target_nits||r.shadows||r.midtones||r.highlights||!r.camera_look||r.linear_hdr||!o.extended_bt2020)
             throw std::invalid_argument("Pixel and RAW controls require --mode process");
-        if(o.target==Target::jxl_gainmap)throw std::invalid_argument("JXL gain-map output requires Process pixels mode");
+        if(o.target==Target::jxl_gainmap&&!o.jpeg_transcoding)throw std::invalid_argument("JXL gain-map output requires Process pixels mode");
         if(output_color::display_hdr(o.target))
             throw std::invalid_argument("An explicit transfer conversion requires --mode process; preserve uses the source transfer");
     }
@@ -718,7 +718,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         o.sdr_shadows,o.sdr_midtones,o.sdr_highlights}:std::array<float,3>{};
     const bool tonal_edits=o.sdr_tone_map&&zones!=std::array<float,3>{};
     if(gainmap&&!full_gainmap) {
-        const bool source_target=sdr_target||o.target==Target::jpeg_gainmap||o.target==Target::avif_gainmap;
+        const bool source_target=sdr_target||o.target==Target::jpeg_gainmap||o.target==Target::avif_gainmap||
+            (o.jpeg_transcoding&&format==0&&o.target==Target::jxl_gainmap);
         // Off/Auto can edit the stored SDR base, but rebuilding a gain map
         // or producing an HDR target requires the complete reconstruction.
         require(source_target&&(base_only||(!o.exposure&&!limits.active()&&!policy.force_render&&!o.sdr_tone_map)),
@@ -762,22 +763,41 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         throw std::runtime_error("WebP is SDR; use Process pixels mode for HDR input");
     if(o.mode==Mode::preserve && format==4)require(o.target==Target::jxl||linear_jxl(o.target),"JXR preservation requires linear JXL output");
     bool source_done=false;
-    if(!frame&&(direct_gainmap || direct_sdr || direct_jxl || (o.mode==Mode::preserve && format!=4&&!full_gainmap))) {
+    const bool jpeg_transcode_jxl=o.jpeg_transcoding && format==0 && (o.target==Target::jxl||o.target==Target::jxl_gainmap);
+    const bool jxl_reconstruct_jpeg=format==3 && (o.target==Target::jpeg||o.target==Target::jpeg_gainmap);
+    if(!frame&&(jpeg_transcode_jxl || (o.jpeg_transcoding && jxl_reconstruct_jpeg) || direct_gainmap || direct_sdr || direct_jxl || (o.mode==Mode::preserve && format!=4&&!full_gainmap))) {
         require(format==0||format==1||format==3||format==6||format==7,"Source preservation supports JPEG, AVIF, HEIC, JXL and regular raster images; use --mode process for RAW/JXR");
-        int info[5]{};const int target=o.target==Target::jpeg||o.target==Target::jpeg_gainmap?0:(o.target==Target::jxl||direct_jxl)?1:o.target==Target::png?3:o.target==Target::webp?kWebpSourceTarget:2;
+        int info[5]{};const int target=o.target==Target::jpeg||o.target==Target::jpeg_gainmap?0:(o.target==Target::jxl||o.target==Target::jxl_gainmap||direct_jxl)?1:o.target==Target::png?3:o.target==Target::webp?kWebpSourceTarget:2;
         int rc=0;
-        if(o.jpeg_transcoding && format==0&&!gainmap) {
-            require(is_uhdr_image(const_cast<uint8_t*>(bytes.data()),static_cast<int>(bytes.size()))!=1,"JPEG coefficient transcoding cannot retain a gain map");
-            const auto parser=decode_jpeg(bytes.data(),bytes.size(),true);
-            require(!parser.cmyk,"CMYK JPEG coefficient transcoding is unsupported; disable Lossless JPEG transcoding to preserve CMYK samples in JXL");
-            info[0]=parser.width;info[1]=parser.height;info[3]=13;
-            if(parser.orientation>=5)std::swap(info[0],info[1]);
-            rc=transcode_jpeg(bytes.data(),bytes.size(),path.c_str(),o.keep_exif,
-                              o.quality.preset==Preset::custom?o.quality.jxl_effort:0,
-                              o.quality.progressive);
-            require(rc==0,"JPEG coefficient transcoding failed (codec "+std::to_string(rc)+")");
-            rc=1;
-        } else {
+        if(jpeg_transcode_jxl) {
+            if(gainmap||is_uhdr_image(const_cast<uint8_t*>(bytes.data()),static_cast<int>(bytes.size()))==1) {
+                rc=transcode_jpeg_gain_map(bytes.data(),bytes.size(),path.c_str(),o.keep_exif,
+                                           o.quality.preset==Preset::custom?o.quality.jxl_effort:0,
+                                           o.quality.progressive,info);
+                require(rc==1,"JPEG gain-map coefficient transcoding failed (codec "+std::to_string(rc)+")");
+            } else {
+                const auto parser=decode_jpeg(bytes.data(),bytes.size(),true);
+                require(!parser.cmyk,"CMYK JPEG coefficient transcoding is unsupported; disable Lossless JPEG transcoding to preserve CMYK samples in JXL");
+                info[0]=parser.width;info[1]=parser.height;info[3]=13;
+                if(parser.orientation>=5)std::swap(info[0],info[1]);
+                rc=transcode_jpeg(bytes.data(),bytes.size(),path.c_str(),o.keep_exif,
+                                  o.quality.preset==Preset::custom?o.quality.jxl_effort:0,
+                                  o.quality.progressive);
+                require(rc==0,"JPEG coefficient transcoding failed (codec "+std::to_string(rc)+")");
+                rc=1;
+            }
+        } else if(jxl_reconstruct_jpeg) {
+            rc=reconstruct_jxl_to_jpeg(bytes.data(),bytes.size(),path.c_str(),q,o.keep_exif,info);
+            if(o.jpeg_transcoding) {
+                require(rc!=-100,"JXL has no JPEG bitstream reconstruction data (jbrd); cannot losslessly reconstruct JPEG");
+                require(rc==1,"JXL to JPEG reconstruction failed (codec "+std::to_string(rc)+")");
+            } else if(rc==-100) {
+                rc=0;
+            } else {
+                require(rc==1,"JXL to JPEG reconstruction failed (codec "+std::to_string(rc)+")");
+            }
+        }
+        if(rc==0) {
             if(format==6) {
                 load_regular();
                 if(o.target==Target::webp)require(!regular->hdr(),"WebP is SDR; use Process pixels mode for HDR input");
@@ -813,7 +833,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                     if(regular->orientation>=5)std::swap(result.width,result.height);
                 } else {result.width=cache.source.width;result.height=cache.source.height;}
             }
-            if(o.target==Target::jpeg_gainmap||o.target==Target::avif_gainmap)require(result.gainmap,"Source has no transferable gain map; use --mode process to generate one");
+            if(o.target==Target::jpeg_gainmap||o.target==Target::avif_gainmap||o.target==Target::jxl_gainmap)require(result.gainmap,"Source has no transferable gain map; use --mode process to generate one");
             result.encoding=direct_sdr?"sdr":direct_jxl?"linear":result.gainmap?"gainmap":result.transfer==16?"pq":result.transfer==18?"hlg":"source";
             if(source==ColorPrimaries::custom) {
                 // Some integer paths (e.g. CMYK JPEG to RGB) convert even

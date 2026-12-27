@@ -413,19 +413,110 @@ int encode_jxl_source(unsigned w, unsigned h, const void* rgba, bool sixteen,
         color.intensity_target > 0.f ? color.intensity_target : color.transfer == 16 ? 10000.f : color.transfer == 18 ? 1000.f : kSdrWhiteNits, &color);
 }
 
-int transcode_jpeg(const uint8_t* data, size_t size, const char* path, bool keep_exif, int effort, bool progressive) {
+int transcode_jpeg(const uint8_t* data, size_t size, const char* path, bool keep_exif, int effort, bool progressive,
+                   const std::vector<uint8_t>* gain_map_box) {
     auto encoder = JxlEncoderMake(nullptr);
     auto runner = JxlThreadParallelRunnerMake(nullptr, jxrc_limit_threads(std::min(4u,std::max(1u,std::thread::hardware_concurrency()))));
     if (!encoder || !runner || JxlEncoderSetParallelRunner(encoder.get(),JxlThreadParallelRunner,runner.get())!=JXL_ENC_SUCCESS ||
         JxlEncoderStoreJPEGMetadata(encoder.get(),keep_exif?JXL_TRUE:JXL_FALSE)!=JXL_ENC_SUCCESS) return -61;
+    if (gain_map_box && !gain_map_box->empty()) {
+        if (JxlEncoderUseContainer(encoder.get(), JXL_TRUE) != JXL_ENC_SUCCESS ||
+            JxlEncoderUseBoxes(encoder.get()) != JXL_ENC_SUCCESS ||
+            JxlEncoderAddBox(encoder.get(), "jhgm", gain_map_box->data(), gain_map_box->size(), JXL_FALSE) != JXL_ENC_SUCCESS) return -62;
+    }
     auto* frame=JxlEncoderFrameSettingsCreate(encoder.get(),nullptr);
     if (!frame || JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_JPEG_KEEP_EXIF,keep_exif?1:0)!=JXL_ENC_SUCCESS ||
         (effort && JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_EFFORT,effort)!=JXL_ENC_SUCCESS) ||
         (progressive && (JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_QPROGRESSIVE_AC,1)!=JXL_ENC_SUCCESS ||
                          JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC,1)!=JXL_ENC_SUCCESS)) ||
         JxlEncoderAddJPEGFrame(frame,data,size)!=JXL_ENC_SUCCESS) return -68;
+    // CloseBoxes must follow AddJPEGFrame because libjxl queues Exif/xml/jbrd boxes inside it.
     JxlEncoderCloseInput(encoder.get());
     return write_jxl_output(encoder.get(),path);
+}
+
+int build_jxl_gain_map_box_lossless(const avifGainMap* gm, const uint8_t* pixels,
+                                    unsigned map_w, unsigned map_h, unsigned channels,
+                                    bool gray, int base_primaries, int effort,
+                                    std::vector<uint8_t>& out_box) {
+    out_box.clear();
+    if (!gm || !pixels || !map_w || !map_h || (channels != 1 && channels != 3)) return -60;
+    ultrahdr::uhdr_gainmap_metadata_frac metadata{};
+    metadata.useBaseColorSpace = gm->useBaseColorSpace ? true : false;
+    metadata.baseHdrHeadroomN = gm->baseHdrHeadroom.n;
+    metadata.baseHdrHeadroomD = gm->baseHdrHeadroom.d;
+    metadata.alternateHdrHeadroomN = gm->alternateHdrHeadroom.n;
+    metadata.alternateHdrHeadroomD = gm->alternateHdrHeadroom.d;
+    for (unsigned c = 0; c < 3; ++c) {
+        metadata.gainMapMinN[c] = gm->gainMapMin[c].n;
+        metadata.gainMapMinD[c] = gm->gainMapMin[c].d;
+        metadata.gainMapMaxN[c] = gm->gainMapMax[c].n;
+        metadata.gainMapMaxD[c] = gm->gainMapMax[c].d;
+        metadata.gainMapGammaN[c] = gm->gainMapGamma[c].n;
+        metadata.gainMapGammaD[c] = gm->gainMapGamma[c].d;
+        metadata.baseOffsetN[c] = gm->baseOffset[c].n;
+        metadata.baseOffsetD[c] = gm->baseOffset[c].d;
+        metadata.alternateOffsetN[c] = gm->alternateOffset[c].n;
+        metadata.alternateOffsetD[c] = gm->alternateOffset[c].d;
+    }
+    std::vector<uint8_t> metadata_bytes;
+    if (metadata.encodeGainmapMetadata(&metadata, metadata_bytes).error_code != UHDR_CODEC_OK) return -68;
+
+    JxlGainMapBundle bundle{};
+    bundle.gain_map_metadata_size = static_cast<uint16_t>(metadata_bytes.size());
+    bundle.gain_map_metadata = metadata_bytes.data();
+    // libjxl 0.12.0 calls memcpy even for zero-length fields.
+    bundle.alt_icc = gm->altICC.size ? gm->altICC.data : metadata_bytes.data();
+    bundle.alt_icc_size = gm->altICC.size;
+    bundle.gain_map = metadata_bytes.data();
+    if (gm->altICC.size == 0) {
+        bundle.has_color_encoding = JXL_TRUE;
+        bundle.color_encoding.color_space = JXL_COLOR_SPACE_RGB;
+        bundle.color_encoding.white_point = JXL_WHITE_POINT_D65;
+        const int alt_p = (gm->altColorPrimaries == 0 || gm->altColorPrimaries == 2)
+            ? base_primaries : int(gm->altColorPrimaries);
+        if (alt_p == 11) bundle.color_encoding.white_point = JXL_WHITE_POINT_DCI;
+        bundle.color_encoding.primaries = alt_p == 9 ? JXL_PRIMARIES_2100 :
+            (alt_p == 11 || alt_p == 12) ? JXL_PRIMARIES_P3 : JXL_PRIMARIES_SRGB;
+        bundle.color_encoding.transfer_function = JXL_TRANSFER_FUNCTION_PQ;
+        bundle.color_encoding.rendering_intent = JXL_RENDERING_INTENT_RELATIVE;
+    } else {
+        bundle.has_color_encoding = JXL_FALSE;
+    }
+    size_t header_size = 0;
+    if (!JxlGainMapGetBundleSize(&bundle, &header_size)) return -68;
+    out_box.resize(header_size);
+    if (!JxlGainMapWriteBundle(&bundle, out_box.data(), out_box.size(), nullptr)) {
+        out_box.clear();
+        return -68;
+    }
+
+    StillEncodeQuality gain_quality(0);
+    gain_quality.custom_distance = 0.f;
+    if (effort > 0) {
+        gain_quality.preset = 4;
+        gain_quality.custom_distance = 0.f;
+        gain_quality.custom_jxl_effort = effort;
+    }
+    StillSourceColor gain_color;
+    gain_color.channels = channels;
+    gain_color.gray = gray;
+    gain_color.bits = 8;
+    gain_color.transfer = JXL_TRANSFER_FUNCTION_LINEAR;
+    const int rc = encode_jxl_pixels(map_w, map_h, pixels, UHDR_CG_BT_709, nullptr, gain_quality,
+        JXL_TYPE_UINT8, JXL_TRANSFER_FUNCTION_LINEAR, kSdrWhiteNits, &gain_color, nullptr, &out_box,
+        jxrc::GainMapJxlMode::modular);
+    if (rc != 0) {
+        out_box.clear();
+        return rc;
+    }
+    const size_t stream_size = out_box.size() - header_size;
+    if (stream_size < 2 || stream_size > UINT32_MAX ||
+        out_box[header_size] != 0xff || out_box[header_size + 1] != 0x0a) {
+        out_box.clear();
+        return -68;
+    }
+    return 0;
 }
 
 namespace {
