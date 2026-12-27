@@ -61,6 +61,7 @@ struct StillEncodeQuality {
     jxrc::AvifChroma avif_chroma;
     jxrc::GainMapOptions gain_map;
     bool jxl_xyb = true;
+    bool progressive = false;
 
     StillEncodeQuality(int p = 1, float distance = .5f, int quality = 90, int avif_depth = 10,
                        bool downsize_gain_map = false, int effort = 0, int speed = 6,

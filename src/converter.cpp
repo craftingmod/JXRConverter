@@ -695,6 +695,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     q.gain_map=o.gain_map;
     q.transparency_background_white=white_background(o);q.remove_alpha=remove_alpha(o);
     q.jxl_xyb=o.quality.jxl_xyb;
+    q.progressive=o.quality.progressive;
     q.png_bits=o.quality.png_depth;q.png_auto_bits=o.quality.auto_bit_depth;
     // A changed base cannot reuse the original gain map. Reconstruct both
     // renditions for an explicit gain-map target unless the user opted out.
@@ -772,7 +773,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             info[0]=parser.width;info[1]=parser.height;info[3]=13;
             if(parser.orientation>=5)std::swap(info[0],info[1]);
             rc=transcode_jpeg(bytes.data(),bytes.size(),path.c_str(),o.keep_exif,
-                              o.quality.preset==Preset::custom?o.quality.jxl_effort:0);
+                              o.quality.preset==Preset::custom?o.quality.jxl_effort:0,
+                              o.quality.progressive);
             require(rc==0,"JPEG coefficient transcoding failed (codec "+std::to_string(rc)+")");
             rc=1;
         } else {

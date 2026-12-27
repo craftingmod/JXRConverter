@@ -695,7 +695,7 @@ const char* settingProperty(QWidget* widget) {
 }
 }
 QList<QWidget*> MainWindow::persistentControls() const {
-    return QList<QWidget*>{checkUpdates_,smoothScrolling_,autoAspect_,portraitAspect_,thumbnailFit_,mode_,preset_,avifDepth_,pngDepth_,autoBitDepth_,rawMode_,wb_,quality_,distance_,jxlEffort_,jxlXyb_,downsize_,exif_,transcode_,reconstruction_,transparencyBackground_,
+    return QList<QWidget*>{checkUpdates_,smoothScrolling_,autoAspect_,portraitAspect_,thumbnailFit_,mode_,preset_,avifDepth_,pngDepth_,autoBitDepth_,rawMode_,wb_,quality_,distance_,jxlEffort_,jxlXyb_,progressive_,downsize_,exif_,transcode_,reconstruction_,transparencyBackground_,
         exposure_,maxEdge_,bt2020_,convertGamut_,srgbClamp_,autoColor_,sdrSpace_,imageGamma_,hdrSpace_,rawExposure_,kelvin_,highlight_,shoulder_,nits_,shadows_,midtones_,highlights_,cameraLook_,linearHdr_,disableRawBoost_,rawAutoExposure_,rawProtectHighlights_,
         convertedFolder_,parentFolders_,dateFolders_,jobFolders_,formatFolders_,flattenFolders_,jumpToJob_,sourceFolder_,renameConflicts_,preserveOriginalDate_,parallelRead_,insertSuffix_,outputSuffix_,overwrite_,loadFolder_,loadFiles_,loadJobs_,loadFilters_,acceptSdr_,acceptGif_,metadataFilters_,today_,dateEnabled_,dateFrom_,dateTo_,search_,instant_,format_,range_,minImageEdge_,megapixels_,sort_,
         findChild<QPushButton*>("toggleOutput"),videoMode_,videoAcceptGif_,videoCodec_,videoContainer_,videoTransfer_,videoSdrGamma_,videoDepth_,videoChroma_,videoEncoder_,
@@ -1465,6 +1465,9 @@ QWidget* MainWindow::buildControls() {
     jxlXyb_=check("JXL XYB","jxlXyb",true);
     jxlXyb_->setToolTip("Allow lossy JPEG XL to use XYB when the embedded ICC profile matches sRGB or Display P3. Turn off to preserve the original ICC bytes.");
     qualityLayout->addRow(jxlXyb_);
+    progressive_=check("Progressive (JPEG / JXL / AVIF)","progressive",false);
+    progressive_->setToolTip("Enable progressive encoding for JPEG (simple progression), JPEG XL (progressive AC/DC or responsive modular), and AVIF (2-layer progressive).");
+    qualityLayout->addRow(progressive_);
     layout->addWidget(qualityGroup);
     auto* pngGroup=new QGroupBox("PNG options");auto* pngForm=new QFormLayout(pngGroup);autoBitDepth_=check("Auto bit depth","autoBitDepth",true);pngDepth_=combo({"8 bit","16 bit"},"pngDepth");pngDepth_->setCurrentIndex(1);pngForm->addRow(autoBitDepth_);pngForm->addRow("PNG bit depth",pngDepth_);layout->addWidget(pngGroup);
     connect(autoBitDepth_,&QCheckBox::toggled,this,[this](bool automatic){pngDepth_->setEnabled(!automatic);});pngDepth_->setEnabled(!autoBitDepth_->isChecked());
@@ -1677,6 +1680,7 @@ Options MainWindow::optionsForTarget(Target target) const {
     Options o;o.transparency_background=TransparencyBackground(transparencyBackground_->currentIndex());o.gain_map_reconstruction=GainMapReconstruction(reconstruction_->currentIndex());o.mode=mode_->currentIndex()?Mode::process:Mode::preserve;o.target=target;o.quality.preset=Preset(preset_->currentIndex());
     o.quality.codec_quality=quality_->value();o.quality.jxl_distance=static_cast<float>(distance_->value());o.quality.avif_depth=avifDepth_->currentIndex()==0?10:avifDepth_->currentIndex()==1?12:8;o.quality.downsize_gainmap=o.mode==Mode::process&&o.quality.preset==Preset::custom&&downsize_->isChecked();o.quality.auto_bit_depth=autoBitDepth_->isChecked();o.quality.png_depth=pngDepth_->currentIndex()?16:8;
     o.quality.jxl_xyb=jxlXyb_->isChecked();
+    o.quality.progressive=progressive_->isChecked();
     o.quality.jxl_effort=static_cast<uint8_t>(jxlEffort_->value());
     o.keep_exif=exif_->isChecked();o.overwrite=overwrite_->isEnabled()&&overwrite_->isChecked();o.jpeg_transcoding=transcode_->isChecked()&&target==Target::jxl&&(o.mode==Mode::preserve||(!exposure_->value()&&!maxEdge_->value()&&autoColor_->isChecked()&&!srgbClamp_->isChecked()));
     if(o.mode==Mode::process) {

@@ -987,6 +987,7 @@ int encode_baseline_sdr_jpeg(unsigned w, unsigned h, const uint16_t* rgba, const
     jpeg_set_defaults(&cinfo);
     jpeg_set_quality(&cinfo, export_jpeg_quality(quality), TRUE);
     cinfo.optimize_coding = TRUE;
+    if (quality.progressive) jpeg_simple_progression(&cinfo);
     // All export quality presets preserve 4:4:4 color edges.
     cinfo.comp_info[0].h_samp_factor = 1;
     cinfo.comp_info[0].v_samp_factor = 1;
@@ -1351,6 +1352,7 @@ int encode_srgb_jpeg(unsigned w, unsigned h, const Sample* rgba, const char* out
     jpeg_set_defaults(&cinfo);
     jpeg_set_quality(&cinfo, export_jpeg_quality(quality), TRUE);
     cinfo.optimize_coding = TRUE;
+    if (quality.progressive) jpeg_simple_progression(&cinfo);
     cinfo.comp_info[0].h_samp_factor = 1;
     cinfo.comp_info[0].v_samp_factor = 1;
     cinfo.comp_info[1].h_samp_factor = 1;

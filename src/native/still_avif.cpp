@@ -85,7 +85,23 @@ int write_avif(avifImage* image, const char* path, StillEncodeQuality quality) {
     encoder->maxThreads = static_cast<int>(std::min(4u, hdr_pixel_jobs(static_cast<size_t>(image->width) * image->height)));
     encoder->autoTiling = AVIF_TRUE;
     EncodedBytes output;
-    const avifResult result = avifEncoderWrite(encoder.get(), image, &output.data);
+    avifResult result = AVIF_RESULT_OK;
+    if (quality.progressive && !image->gainMap) {
+        const int target_quality = quality.avif();
+        const int base_quality = std::max(1, std::min(60, target_quality - 25));
+        encoder->extraLayerCount = 1;
+        encoder->quality = base_quality;
+        result = avifEncoderAddImage(encoder.get(), image, 1, AVIF_ADD_IMAGE_FLAG_NONE);
+        if (result == AVIF_RESULT_OK) {
+            encoder->quality = target_quality;
+            result = avifEncoderAddImage(encoder.get(), image, 1, AVIF_ADD_IMAGE_FLAG_NONE);
+        }
+        if (result == AVIF_RESULT_OK) {
+            result = avifEncoderFinish(encoder.get(), &output.data);
+        }
+    } else {
+        result = avifEncoderWrite(encoder.get(), image, &output.data);
+    }
     if (result != AVIF_RESULT_OK) {
         
         return -72;

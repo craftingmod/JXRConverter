@@ -465,6 +465,8 @@ void apply_quality_key(jxrc::Quality& q, const std::string& k, const JsonValue& 
         q.avif_speed = v.as_int("avifSpeed");
     } else if (k == "avifChroma" || k == "avif_chroma") {
         q.avif_chroma = parse_avif_chroma(v.as_string("avifChroma"));
+    } else if (k == "progressive") {
+        q.progressive = v.as_bool("progressive");
     } else {
         throw std::invalid_argument("Unknown quality option: " + k);
     }
@@ -503,7 +505,8 @@ jxrc::Options parse_options_json(const char* options_json) {
                    k == "downsizeGainmap" || k == "downsize_gainmap" ||
                    k == "jxlEffort" || k == "jxl_effort" ||
                    k == "avifSpeed" || k == "avif_speed" ||
-                   k == "avifChroma" || k == "avif_chroma") {
+                   k == "avifChroma" || k == "avif_chroma" ||
+                   k == "progressive") {
             apply_quality_key(o.quality, k, v, preset_explicit, custom_triggered);
         } else if (k == "raw") {
             for (const auto& [rk, rv] : v.as_object("raw")) {
