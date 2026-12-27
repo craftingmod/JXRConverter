@@ -42,7 +42,10 @@
     "README.md",
     "LICENSE",
     "COPYING",
+    "COPYING.LESSER",
+    "LICENSE.LGPL21",
     "NOTICE",
+    "THIRD_PARTY_LICENSE.md",
     "SOURCE-ACCESS.txt"
   ],
   "keywords": [

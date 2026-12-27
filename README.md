@@ -121,7 +121,7 @@ cmake -S . -B build-nongpl -G Ninja -DCMAKE_BUILD_TYPE=Release -DJXRC_ENABLE_GPL
 cmake --build build-nongpl --target jxrconvert -j 6
 ```
 
-Set `-DJXRC_ENABLE_GPL=OFF` to build without GPL-licensed components (Exiv2 and the MPCVR tone mapper). In non-GPL builds, photographic EXIF preservation is handled by a built-in MIT-compatible implementation (`src/native/exif_metadata_nongpl.cpp`), and the MPCVR tone mapper is disabled. CI and release builds for this fork use `-DJXRC_ENABLE_GPL=OFF`. Note that LGPL dependencies (`libheif`, `libde265`, and `LibRaw`) still apply.
+Set `-DJXRC_ENABLE_GPL=OFF` to build without GPL-licensed components (Exiv2 and the MPCVR tone mapper). In non-GPL builds, photographic EXIF preservation is handled by a built-in MIT-compatible implementation (`src/native/exif_metadata_nongpl.cpp`), and the MPCVR tone mapper is disabled. CI and release builds for this fork use `-DJXRC_ENABLE_GPL=OFF`. Note that LGPL dependencies (`libheif` and `libde265` under LGPLv3+, and `LibRaw` under LGPLv2.1-only) still apply; in non-Emscripten `-DJXRC_ENABLE_GPL=OFF` builds, `LibRaw` is built as a separate shared library (`jxrc_raw`) so it is not statically combined with LGPLv3+ dependencies.
 
 Prebuilt packages are available on the [Releases](https://github.com/craftingmod/JXRConverter/releases) page.
 

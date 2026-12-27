@@ -31,7 +31,7 @@ The codec dependencies can remain linked into the shared JXRConverter engine:
 | Exiv2 | GPL v2 or later, compatible with this GPLv3 application |
 | MPC Video Renderer HDR-to-SDR spline | GPLv3, attributed in `NOTICE` |
 | libheif, libde265 | LGPL v3 or later; corresponding sources and build scripts available for rebuilding/relinking |
-| LibRaw | LGPL v2.1 option, with the complete application/library sources and build scripts supplied for rebuilding/relinking; the CDDL alternative is not selected |
+| LibRaw | LGPL v2.1 option, with the CDDL alternative not selected. In `JXRC_ENABLE_GPL=ON` and Emscripten builds it links statically (`LIBRAW_NODLL`); in non-Emscripten `JXRC_ENABLE_GPL=OFF` builds it is built and bundled as a separate shared library (`jxrc_raw`) |
 | Ultra HDR | Apache-2.0/MIT and retained third-party notices |
 | libjpeg-turbo | IJG, BSD and zlib notices |
 | libjxl, skcms, Brotli, Highway | BSD/Apache and their included notices/patent terms |
@@ -42,10 +42,7 @@ The codec dependencies can remain linked into the shared JXRConverter engine:
 | Qt runtime | Dynamically linked; GPL/LGPL licenses and bundled third-party notices retained |
 | ICU runtime | Unicode/ICU notices retained |
 
-The license review found no codec that must become a separate DLL solely for
-this project's GPLv3 distribution. The shared engine removes duplicated binary
-code. This is a source/license compatibility review; patent grants and conditions
-remain in the shipped notices, rather than a claim of universal patent clearance.
+In `JXRC_ENABLE_GPL=ON` builds, the license review found no codec that must become a separate DLL solely for this project's GPLv3 distribution (LGPL-2.1 section 3 permits applying ordinary GPL terms to the combined work). In non-Emscripten `JXRC_ENABLE_GPL=OFF` builds, `LibRaw` (LGPL-2.1-only option) is separated into the `jxrc_raw` shared library so it is not statically merged with `libheif`/`libde265` (LGPL-3.0-or-later); Emscripten Wasm builds remain statically linked. The shared engine removes duplicated binary code. This is a source/license compatibility review; patent grants and conditions remain in the shipped notices, rather than a claim of universal patent clearance.
 
 Release jobs publish desktop runtime packages and `SHA256SUMS.txt`. They do not
 create or upload separate source or Qt build-info archives.

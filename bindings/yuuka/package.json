@@ -25,13 +25,16 @@
     "test:bun": "bun run build && bun test.ts",
     "version:set": "bun run scripts/set-version.ts"
   },
-  "license": "GPL-3.0-or-later",
+  "license": "MIT AND LGPL-3.0-or-later AND LGPL-2.1-only",
   "files": [
     "dist",
     "README.md",
     "LICENSE",
     "COPYING",
+    "COPYING.LESSER",
+    "LICENSE.LGPL21",
     "NOTICE",
+    "THIRD_PARTY_LICENSE.md",
     "SOURCE-ACCESS.txt"
   ],
   "keywords": [

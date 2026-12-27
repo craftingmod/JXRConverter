@@ -48,7 +48,7 @@ trap 'rm -rf "$stage"' EXIT
 
 mkdir -p "$stage/package"
 cp -R "$root/bindings/yuuka/wasm/dist" "$root/bindings/yuuka/wasm/package.json" "$root/bindings/yuuka/wasm/README.md" \
-  "$root/LICENSE" "$root/COPYING" "$root/NOTICE" "$stage/package/"
+  "$root/LICENSE" "$root/COPYING" "$root/COPYING.LESSER" "$root/LICENSE.LGPL21" "$root/NOTICE" "$root/THIRD_PARTY_LICENSE.md" "$stage/package/"
 
 commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo "unknown")
 cat > "$stage/package/SOURCE-ACCESS.txt" <<EOF

@@ -50,15 +50,15 @@ def normalize_pep440_version(ver: str) -> str:
     return ver
 
 
-def detect_platform() -> tuple[str, str]:
-    """Return (engine_filename, wheel_platform_tag) for the current host."""
+def detect_platform() -> tuple[str, str, str]:
+    """Return (engine_filename, raw_lib_filename, wheel_platform_tag) for the current host."""
     machine = platform.machine().lower()
     if sys.platform == "win32" and machine in ("amd64", "x86_64"):
-        return "jxrc.dll", "win_amd64"
+        return "jxrc.dll", "jxrc_raw.dll", "win_amd64"
     if sys.platform == "linux" and machine in ("x86_64", "amd64"):
-        return "libjxrc.so.0", "manylinux_2_36_x86_64"
+        return "libjxrc.so.0", "libjxrc_raw.so.0", "manylinux_2_36_x86_64"
     if sys.platform == "darwin" and machine in ("arm64", "aarch64"):
-        return "libjxrc.0.dylib", "macosx_14_0_arm64"
+        return "libjxrc.0.dylib", "libjxrc_raw.0.dylib", "macosx_14_0_arm64"
     raise RuntimeError(f"Unsupported platform/architecture: {sys.platform}/{machine}")
 
 
@@ -122,7 +122,7 @@ def build_wheel(
         else str(license_field)
     )
 
-    engine_name, detected_tag = detect_platform()
+    engine_name, raw_lib_name, detected_tag = detect_platform()
     wheel_tag = platform_tag or detected_tag
 
     engine_path = (build_dir / engine_name).resolve()
@@ -130,6 +130,7 @@ def build_wheel(
         raise FileNotFoundError(
             f"Missing native engine library: {engine_path}"
         )
+    raw_lib_path = (build_dir / raw_lib_name).resolve()
 
     out_dir.mkdir(parents=True, exist_ok=True)
     wheel_filename = f"{pkg_name}-{pkg_version}-py3-none-{wheel_tag}.whl"
@@ -196,22 +197,25 @@ def build_wheel(
             rel = path.relative_to(pkg_src).as_posix()
             write_bytes(zf, f"{module_name}/{rel}", path.read_bytes())
 
-        # 2. Bundled native engine library beside yuuka/jxrc/__init__.py
-        engine_bytes = engine_path.read_bytes()
-        info = zipfile.ZipInfo(f"{native_arc_dir}/{engine_name}")
-        info.compress_type = zipfile.ZIP_DEFLATED
-        info.external_attr = (0o644 if sys.platform == "win32" else 0o755) << 16
-        zf.writestr(info, engine_bytes)
-        records.append(
-            (f"{native_arc_dir}/{engine_name}", sha256_record(engine_bytes), len(engine_bytes))
-        )
+        # 2. Bundled native engine library (and optional shared LibRaw) beside yuuka/jxrc/__init__.py
+        for lib_name, lib_path in ((engine_name, engine_path), (raw_lib_name, raw_lib_path)):
+            if not lib_path.is_file():
+                continue
+            lib_bytes = lib_path.read_bytes()
+            info = zipfile.ZipInfo(f"{native_arc_dir}/{lib_name}")
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = (0o644 if sys.platform == "win32" else 0o755) << 16
+            zf.writestr(info, lib_bytes)
+            records.append(
+                (f"{native_arc_dir}/{lib_name}", sha256_record(lib_bytes), len(lib_bytes))
+            )
 
         # 3. dist-info metadata
         write_bytes(zf, f"{dist_info}/METADATA", metadata_text.encode("utf-8"))
         write_bytes(zf, f"{dist_info}/WHEEL", wheel_text.encode("utf-8"))
 
         # 4. Licenses & source access notice
-        for license_name in ("LICENSE", "COPYING", "NOTICE"):
+        for license_name in ("LICENSE", "COPYING", "COPYING.LESSER", "LICENSE.LGPL21", "NOTICE", "THIRD_PARTY_LICENSE.md"):
             src = repo_root / license_name
             if src.is_file():
                 write_bytes(
