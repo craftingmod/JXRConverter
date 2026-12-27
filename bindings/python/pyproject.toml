@@ -3,13 +3,30 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "jxrc"
+name = "yuuka"
 version = "0.1.4"
 description = "Thin ctypes Python bindings for JXRConverter"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "GPL-3.0-or-later" }
+keywords = ["jxrconverter", "hdr", "image", "jxr", "jxl", "avif", "webp", "png", "jpeg", "gainmap", "ultrahdr"]
+classifiers = [
+    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Graphics :: Graphics Conversion",
+]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/craftingmod/JXRConverter/tree/main/bindings/python"
+Repository = "https://github.com/craftingmod/JXRConverter"
+Issues = "https://github.com/craftingmod/JXRConverter/issues"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

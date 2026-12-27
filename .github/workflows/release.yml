@@ -167,7 +167,7 @@ jobs:
           cli_zip=(JXRConverter-*-cli.zip)
           cli_tarball=(JXRConverter-*-cli.tar.gz)
           yuuka=(yuuka-image-*.tgz)
-          python_whl=(jxrc-*.whl)
+          python_whl=(yuuka-*.whl)
           wasm=(JXRConverter-*-wasm.tar.gz)
           if (( ${#cli_zip[@]} != 1 || ${#cli_tarball[@]} != 1 || ${#yuuka[@]} != 2 || ${#python_whl[@]} != 2 || ${#wasm[@]} != 1 )); then
             echo "::error::Expected Linux and Windows packages for Headless CLI, Yuuka, and Python wheels, plus the Wasm package."
@@ -191,6 +191,6 @@ jobs:
             assets/JXRConverter-*-cli.zip
             assets/JXRConverter-*-cli.tar.gz
             assets/yuuka-image-*.tgz
-            assets/jxrc-*.whl
+            assets/yuuka-*.whl
             assets/JXRConverter-*-wasm.tar.gz
             assets/SHA256SUMS.txt

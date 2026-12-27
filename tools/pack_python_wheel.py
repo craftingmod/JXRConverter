@@ -104,6 +104,7 @@ def build_wheel(
 ) -> Path:
     py_root = repo_root / "bindings" / "python"
     pkg_src = py_root / "src" / "jxrc"
+    module_name = pkg_src.name
     pyproject = read_pyproject(py_root / "pyproject.toml")
     project = pyproject["project"]
 
@@ -136,17 +137,29 @@ def build_wheel(
     readme_path = py_root / "README.md"
     readme_body = readme_path.read_text(encoding="utf-8") if readme_path.is_file() else ""
 
-    metadata_text = (
-        "Metadata-Version: 2.1\n"
-        f"Name: {pkg_name}\n"
-        f"Version: {pkg_version}\n"
-        f"Summary: {summary}\n"
-        f"Requires-Python: {requires_python}\n"
-        f"License: {license_text}\n"
-        "Description-Content-Type: text/markdown\n"
-        "\n"
-        f"{readme_body}"
-    )
+    metadata_lines = [
+        "Metadata-Version: 2.1",
+        f"Name: {pkg_name}",
+        f"Version: {pkg_version}",
+        f"Summary: {summary}",
+        f"Requires-Python: {requires_python}",
+        f"License: {license_text}",
+    ]
+
+    keywords = project.get("keywords")
+    if isinstance(keywords, list) and keywords:
+        metadata_lines.append(f"Keywords: {','.join(str(k) for k in keywords)}")
+
+    for classifier in project.get("classifiers", []):
+        metadata_lines.append(f"Classifier: {classifier}")
+
+    urls = project.get("urls", {})
+    if isinstance(urls, dict):
+        for label, url in urls.items():
+            metadata_lines.append(f"Project-URL: {label}, {url}")
+
+    metadata_lines.append("Description-Content-Type: text/markdown")
+    metadata_text = "\n".join(metadata_lines) + "\n\n" + readme_body
 
     wheel_text = (
         "Wheel-Version: 1.0\n"
@@ -179,16 +192,16 @@ def build_wheel(
             if "__pycache__" in path.parts:
                 continue
             rel = path.relative_to(pkg_src).as_posix()
-            write_bytes(zf, f"{pkg_name}/{rel}", path.read_bytes())
+            write_bytes(zf, f"{module_name}/{rel}", path.read_bytes())
 
         # 2. Bundled native engine library beside jxrc/__init__.py
         engine_bytes = engine_path.read_bytes()
-        info = zipfile.ZipInfo(f"{pkg_name}/{engine_name}")
+        info = zipfile.ZipInfo(f"{module_name}/{engine_name}")
         info.compress_type = zipfile.ZIP_DEFLATED
         info.external_attr = (0o644 if sys.platform == "win32" else 0o755) << 16
         zf.writestr(info, engine_bytes)
         records.append(
-            (f"{pkg_name}/{engine_name}", sha256_record(engine_bytes), len(engine_bytes))
+            (f"{module_name}/{engine_name}", sha256_record(engine_bytes), len(engine_bytes))
         )
 
         # 3. dist-info metadata
