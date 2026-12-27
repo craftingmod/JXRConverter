@@ -29,7 +29,7 @@ runs:
         path: |
           build/_deps/*-src
           !build/_deps/*-src/**/.git
-        key: sources-nongpl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake') }}
+        key: sources-${{ inputs.target == 'cli' && 'gpl' || 'nongpl' }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target == 'cli' && hashFiles('cmake/Dependencies.cmake', 'cmake/Exif.cmake') || hashFiles('cmake/Dependencies.cmake') }}
     - name: Set compiler cache location and build parallelism
       shell: bash
       run: |
@@ -41,19 +41,19 @@ runs:
     - uses: actions/cache@v6.1.0
       with:
         path: ${{ runner.temp }}/sccache
-        key: codecs-nongpl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', '.github/actions/native-setup/action.yml') }}
-        restore-keys: codecs-nongpl-${{ runner.os }}-${{ runner.arch }}-
+        key: codecs-${{ inputs.target == 'cli' && 'gpl' || 'nongpl' }}-${{ runner.os }}-${{ runner.arch }}-${{ inputs.target == 'cli' && hashFiles('cmake/Dependencies.cmake', 'cmake/Exif.cmake', '.github/actions/native-setup/action.yml') || hashFiles('cmake/Dependencies.cmake', '.github/actions/native-setup/action.yml') }}
+        restore-keys: codecs-${{ inputs.target == 'cli' && 'gpl' || 'nongpl' }}-${{ runner.os }}-${{ runner.arch }}-
     - name: Configure native targets
       shell: bash
       env:
         TARGET: ${{ inputs.target }}
       run: |
         case "$TARGET" in
-          cli) args=(-DJXRC_SHARED_ENGINE=OFF) ;;
-          yuuka) args=(-DJXRC_BUILD_NAPI=ON -DJXRC_NODE_INCLUDE_DIR="$NODE_HEADERS") ;;
+          cli) args=(-DJXRC_SHARED_ENGINE=OFF -DJXRC_ENABLE_GPL=ON) ;;
+          yuuka) args=(-DJXRC_BUILD_NAPI=ON -DJXRC_NODE_INCLUDE_DIR="$NODE_HEADERS" -DJXRC_ENABLE_GPL=OFF) ;;
           *) exit 1 ;;
         esac
         cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-          -DJXRC_BUILD_GUI=OFF -DJXRC_BUILD_TESTS=OFF -DJXRC_ENABLE_GPL=OFF \
+          -DJXRC_BUILD_GUI=OFF -DJXRC_BUILD_TESTS=OFF \
           -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.sources.outputs.cache-hit == 'true' && 'ON' || 'OFF' }} \
           "${args[@]}"
