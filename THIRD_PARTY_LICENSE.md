@@ -18,7 +18,7 @@ This distribution (`yuuka`) bundles native libraries compiled into the prebuilt 
 | libaom | https://aomedia.googlesource.com/aom/ | BSD-2-Clause + Patent License |
 | libheif | https://github.com/strukturag/libheif | LGPL-3.0-or-later |
 | libde265 | https://github.com/strukturag/libde265 | LGPL-3.0-or-later |
-| LibRaw | https://github.com/LibRaw/LibRaw | LGPL-2.1-only (CDDL-1.0 alternative not selected; separate shared library `jxrc_raw` in non-Emscripten `-DJXRC_ENABLE_GPL=OFF` builds) |
+| LibRaw | https://github.com/LibRaw/LibRaw | LGPL-2.1-only (CDDL-1.0 alternative not selected; separate shared library `jxrc_raw` in native builds, separate `jxrc_raw.wasm` module in WebAssembly builds) |
 | JPEG XR | https://github.com/bvibber/jpegxr | BSD-2-Clause |
 | libpng | https://github.com/pnggroup/libpng | libpng |
 | libwebp | https://github.com/webmproject/libwebp | BSD-3-Clause + Patent License |

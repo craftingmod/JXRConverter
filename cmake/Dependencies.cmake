@@ -275,7 +275,7 @@ add_subdirectory("${libavif_SOURCE_DIR}" "${libavif_BINARY_DIR}" EXCLUDE_FROM_AL
 jxrc_source(libraw https://github.com/LibRaw/LibRaw.git 0.22.3)
 file(GLOB_RECURSE raw_sources CONFIGURE_DEPENDS "${libraw_SOURCE_DIR}/src/*.cpp")
 list(FILTER raw_sources EXCLUDE REGEX "/[^/]*_ph\\.cpp$")
-if(NOT JXRC_ENABLE_GPL AND NOT EMSCRIPTEN)
+if(NOT EMSCRIPTEN)
     set(jxrc_raw_library_type SHARED)
 else()
     set(jxrc_raw_library_type STATIC)
