@@ -4,6 +4,7 @@
 #include "image_size.h"
 // Derived from LocalViewer; see NOTICE and COPYING. Android entry points removed.
 #include "codec_api.h"
+#include "exif_metadata.h"
 #include "hdr_parallel.h"
 #include "regular_decode.h"
 #include "heif_decode.h"
@@ -318,7 +319,9 @@ Image jxl_image(const uint8_t* data,size_t size,int target,StillEncodeQuality qu
     const unsigned orient=jxl_exif_orientation(data,size,keep_exif?&exif:nullptr);
     const unsigned bytes_per_pixel=format.data_type==JXL_TYPE_UINT8?4:format.data_type==JXL_TYPE_FLOAT?16:8;
     orient_image(pixels,info.xsize,info.ysize,orient,bytes_per_pixel);
-    normalize_exif(exif);
+    if(orient!=1||info.orientation!=JXL_ORIENT_IDENTITY||regular_orientation(exif)!=1)
+        prepare_export_exif(exif,info.xsize,info.ysize);
+    else normalize_exif(exif);
     if(target==1) {
         StillSourceColor source;source.bits=info.bits_per_sample;source.exponent_bits=info.exponent_bits_per_sample;
         source.cmyk=cmyk;source.gray=info.num_color_channels==1;
