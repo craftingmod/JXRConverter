@@ -203,15 +203,21 @@ def build_wheel(
                     continue
                 dep_name = entry.name[:-4]
                 for file_path in sorted(entry.rglob("*")):
-                    if ".git" in file_path.parts or not file_path.is_file():
+                    if ".git" in file_path.parts or not LICENSE_FILE_RE.match(
+                        file_path.name
+                    ):
                         continue
-                    if LICENSE_FILE_RE.match(file_path.name):
-                        rel = file_path.relative_to(entry).as_posix()
-                        write_bytes(
-                            zf,
-                            f"{dist_info}/licenses/third_party/{dep_name}/{rel}",
-                            file_path.read_bytes(),
-                        )
+                    try:
+                        if not file_path.is_file():
+                            continue
+                    except OSError:
+                        continue
+                    rel = file_path.relative_to(entry).as_posix()
+                    write_bytes(
+                        zf,
+                        f"{dist_info}/licenses/third_party/{dep_name}/{rel}",
+                        file_path.read_bytes(),
+                    )
 
         # 5. RECORD (must be last)
         record_lines = [
