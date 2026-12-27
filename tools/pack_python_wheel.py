@@ -24,24 +24,28 @@ LICENSE_FILE_RE = re.compile(
 
 
 def normalize_pep440_version(ver: str) -> str:
-    """Convert common semver prerelease tags (e.g. 0.6.7-rc.1) to PEP 440."""
+    """Convert common semver prerelease tags (e.g. 0.6.7-rc.1) to PEP 440,
+    and strip unsupported trailing hyphen suffixes (e.g. 0.1.1-jxr067 -> 0.1.1).
+    """
     ver = ver.strip()
     m = re.fullmatch(
         r"(\d+(?:\.\d+)*)-(alpha|a|beta|b|rc|pre|preview|dev)(?:\.?(\d+))?",
         ver,
         re.IGNORECASE,
     )
-    if not m:
-        return ver
-    base, tag, num = m.group(1), m.group(2).lower(), m.group(3) or "0"
-    if tag in ("alpha", "a"):
-        return f"{base}a{num}"
-    if tag in ("beta", "b"):
-        return f"{base}b{num}"
-    if tag in ("rc", "pre", "preview"):
-        return f"{base}rc{num}"
-    if tag == "dev":
-        return f"{base}.dev{num}"
+    if m:
+        base, tag, num = m.group(1), m.group(2).lower(), m.group(3) or "0"
+        if tag in ("alpha", "a"):
+            return f"{base}a{num}"
+        if tag in ("beta", "b"):
+            return f"{base}b{num}"
+        if tag in ("rc", "pre", "preview"):
+            return f"{base}rc{num}"
+        if tag == "dev":
+            return f"{base}.dev{num}"
+    m_suffix = re.fullmatch(r"(\d+(?:\.\d+)*)-.+", ver)
+    if m_suffix:
+        return m_suffix.group(1)
     return ver
 
 
