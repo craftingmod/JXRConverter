@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import base64
 import hashlib
+import json
 import os
 import platform
 import re
@@ -85,6 +86,15 @@ def read_pyproject(pyproject_path: Path) -> dict:
         return tomllib.load(f)
 
 
+def read_yuuka_version(repo_root: Path) -> str | None:
+    package_json = repo_root / "bindings" / "yuuka" / "package.json"
+    if not package_json.is_file():
+        return None
+    data = json.loads(package_json.read_text(encoding="utf-8"))
+    ver = data.get("version")
+    return str(ver) if ver else None
+
+
 def build_wheel(
     repo_root: Path,
     build_dir: Path,
@@ -98,7 +108,8 @@ def build_wheel(
     project = pyproject["project"]
 
     pkg_name = str(project["name"])
-    pkg_version = normalize_pep440_version(version or str(project["version"]))
+    raw_version = version or read_yuuka_version(repo_root) or str(project["version"])
+    pkg_version = normalize_pep440_version(raw_version)
     summary = str(project.get("description", ""))
     requires_python = str(project.get("requires-python", ">=3.11"))
     license_field = project.get("license", {})

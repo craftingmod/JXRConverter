@@ -22,7 +22,8 @@
     "build": "bun run --cwd core build && bun build --outdir dist --target node --dts --splitting src/index.ts src/core.ts src/wasm-worker.ts",
     "typecheck": "bun check",
     "test": "bun run build && node test.ts",
-    "test:bun": "bun run build && bun test.ts"
+    "test:bun": "bun run build && bun test.ts",
+    "version:set": "bun run scripts/set-version.ts"
   },
   "license": "GPL-3.0-or-later",
   "files": [
