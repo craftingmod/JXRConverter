@@ -98,7 +98,7 @@ jobs:
           "$PYTHON" tools/pack_python_wheel.py --verify
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: jxrc-python-${{ runner.os }}-${{ runner.arch }}
+          name: yuuka-python-${{ runner.os }}-${{ runner.arch }}
           path: build/python/dist/*.whl
           compression-level: 0
           if-no-files-found: error

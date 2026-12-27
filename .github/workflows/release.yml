@@ -83,7 +83,7 @@ jobs:
           }
 
           resolve_artifacts headless jxrconvert
-          resolve_artifacts yuuka yuuka-image jxrc-python
+          resolve_artifacts yuuka yuuka-image yuuka-python
 
   build_headless:
     needs: resolve
@@ -144,7 +144,7 @@ jobs:
       - uses: actions/download-artifact@v8.0.2
         if: needs.resolve.outputs.yuuka_found != 'true'
         with:
-          pattern: jxrc-python-*
+          pattern: yuuka-python-*
           merge-multiple: true
           path: assets
       - uses: actions/download-artifact@v8.0.2

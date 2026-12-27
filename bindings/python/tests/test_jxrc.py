@@ -6,7 +6,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-import jxrc
+from yuuka import jxrc
 
 
 def make_test_bmp(width: int, height: int) -> bytes:

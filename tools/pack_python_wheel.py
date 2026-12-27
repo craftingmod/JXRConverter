@@ -103,8 +103,10 @@ def build_wheel(
     platform_tag: str | None,
 ) -> Path:
     py_root = repo_root / "bindings" / "python"
-    pkg_src = py_root / "src" / "jxrc"
+    src_root = py_root / "src"
+    pkg_src = src_root / "yuuka"
     module_name = pkg_src.name
+    native_arc_dir = f"{module_name}/jxrc"
     pyproject = read_pyproject(py_root / "pyproject.toml")
     project = pyproject["project"]
 
@@ -194,14 +196,14 @@ def build_wheel(
             rel = path.relative_to(pkg_src).as_posix()
             write_bytes(zf, f"{module_name}/{rel}", path.read_bytes())
 
-        # 2. Bundled native engine library beside jxrc/__init__.py
+        # 2. Bundled native engine library beside yuuka/jxrc/__init__.py
         engine_bytes = engine_path.read_bytes()
-        info = zipfile.ZipInfo(f"{module_name}/{engine_name}")
+        info = zipfile.ZipInfo(f"{native_arc_dir}/{engine_name}")
         info.compress_type = zipfile.ZIP_DEFLATED
         info.external_attr = (0o644 if sys.platform == "win32" else 0o755) << 16
         zf.writestr(info, engine_bytes)
         records.append(
-            (f"{module_name}/{engine_name}", sha256_record(engine_bytes), len(engine_bytes))
+            (f"{native_arc_dir}/{engine_name}", sha256_record(engine_bytes), len(engine_bytes))
         )
 
         # 3. dist-info metadata
@@ -357,14 +359,18 @@ def verify_wheel(repo_root: Path, wheel_path: Path) -> None:
 
         check_script = (
             "from pathlib import Path; "
-            "import jxrc; "
+            "import yuuka; "
+            "from yuuka import jxrc; "
             f"root = Path({str(tmp_path)!r}).resolve(); "
+            "yuuka_path = Path(yuuka.__file__).resolve(); "
             "mod_path = Path(jxrc.__file__).resolve(); "
-            "assert mod_path.is_relative_to(root), f'Imported outside venv: {mod_path}'; "
+            "assert yuuka_path.is_relative_to(root), f'Imported yuuka outside venv: {yuuka_path}'; "
+            "assert mod_path.is_relative_to(root), f'Imported yuuka.jxrc outside venv: {mod_path}'; "
             "lib = jxrc.load_library(); "
             "lib_path = Path(lib._name).resolve(); "
             "assert lib_path.is_relative_to(root), f'Loaded native lib outside venv: {lib_path}'; "
-            "print(f'Verified wheel import: {mod_path}'); "
+            "print(f'Verified yuuka import: {yuuka_path}'); "
+            "print(f'Verified jxrc import:  {mod_path}'); "
             "print(f'Verified bundled lib:  {lib_path}')"
         )
         subprocess.run(
