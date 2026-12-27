@@ -4,7 +4,9 @@
 #include <QLocale>
 #include <QFileInfo>
 #include <QFile>
+#ifdef JXRC_ENABLE_GPL
 #include <exiv2/exiv2.hpp>
+#endif
 #include <QSet>
 #include <QThread>
 #include <algorithm>
@@ -29,6 +31,7 @@ struct StatusBatch {
 QString jobKey(const Job& job) {return QString::number(job.batch)+QChar(0)+job.input+QChar(0)+job.output;}
 QDateTime originalDate(const QString& path) {
     const auto fallback=QFileInfo(path).lastModified();
+#ifdef JXRC_ENABLE_GPL
     try {
         auto image=Exiv2::ImageFactory::open(path.toStdString());
         if(image) {
@@ -40,6 +43,7 @@ QDateTime originalDate(const QString& path) {
             }
         }
     }catch(const std::exception&) {} // Missing/unreadable EXIF uses the source mtime.
+#endif
     if(!fallback.isValid())throw std::runtime_error("Cannot read original file date");
     return fallback;
 }

@@ -112,9 +112,16 @@ This project uses CMake and builds its pinned native dependencies from source.
 Requires CMake 3.22+, a C/C++17 compiler, Git, and NASM on x86 (Ninja is recommended). Dependencies are pinned and built from source (see [Dependencies](docs/dependencies.md)), and the initial build requires network access.
 
 ```bash
+# Default build (includes GPL-licensed components: Exiv2 and MPCVR)
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build --target jxrconvert -j 6
+
+# Non-GPL / LGPL-compatible build (excludes Exiv2 and MPCVR; uses built-in EXIF preservation)
+cmake -S . -B build-nongpl -G Ninja -DCMAKE_BUILD_TYPE=Release -DJXRC_ENABLE_GPL=OFF
+cmake --build build-nongpl --target jxrconvert -j 6
 ```
+
+Set `-DJXRC_ENABLE_GPL=OFF` to build without GPL-licensed components (Exiv2 and the MPCVR tone mapper). In non-GPL builds, photographic EXIF preservation is handled by a built-in MIT-compatible implementation (`src/native/exif_metadata_nongpl.cpp`), and the MPCVR tone mapper is disabled. CI and release builds for this fork use `-DJXRC_ENABLE_GPL=OFF`. Note that LGPL dependencies (`libheif`, `libde265`, and `LibRaw`) still apply.
 
 Prebuilt packages are available on the [Releases](https://github.com/craftingmod/JXRConverter/releases) page.
 

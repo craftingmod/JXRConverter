@@ -6,7 +6,11 @@ set(jxrc_runtime_data "${CMAKE_INSTALL_DATADIR}/JXRConverter")
 if(APPLE AND JXRC_BUILD_GUI)
     set(jxrc_runtime_data "JXRConverter.app/Contents/Resources/share/JXRConverter")
 endif()
-install(FILES README.md LICENSE COPYING NOTICE
+set(jxrc_license_files README.md LICENSE NOTICE)
+if(JXRC_ENABLE_GPL)
+    list(APPEND jxrc_license_files COPYING)
+endif()
+install(FILES ${jxrc_license_files}
     DESTINATION ${jxrc_runtime_data} COMPONENT Runtime)
 install(FILES docs/cli.md docs/dependencies.md docs/build-warnings.md docs/release-audit.md docs/redistribution.md
     DESTINATION ${jxrc_runtime_data}/docs COMPONENT Runtime)

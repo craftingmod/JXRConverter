@@ -49,7 +49,11 @@ inline QByteArray videoShader(const Options& o,SdrVideoGamma gamma,bool hlg) {
     };
     flag("HLG_INPUT",hlg);
     flag("STOCK",o.sdr_tone_mapper==Mapper::skiv);
+#ifdef JXRC_ENABLE_GPL
     flag("MPCVR",o.sdr_tone_mapper==Mapper::mpcvr);
+#else
+    flag("MPCVR",false);
+#endif
     flag("MANUAL",manual);
     const bool local=manual&&o.sdr_curve_mode!=SdrCurveMode::full_range&&(o.sdr_shadows||o.sdr_midtones||o.sdr_highlights);
     flag("LOCAL_ZONES",local);
@@ -254,7 +258,9 @@ void hook() {
     return analyze+R"glsl(//!HOOK MAIN
 //!BIND HOOKED
 //!BIND JXRC_STATS
-)glsl"+common+R"glsl(
+)glsl"+common
+#ifdef JXRC_ENABLE_GPL
++R"glsl(
 #if MPCVR
 // MPC Video Renderer metadata spline, ported from mpcvr_tone_map.cpp.
 // SPDX-License-Identifier: GPL-3.0-only
@@ -286,7 +292,9 @@ vec3 mpc(vec3 rgb,float peak) {
     return result/max(203.,maximum(result));
 }
 #endif
-float manualLight(float n,vec4 s) {
+)glsl"
+#endif
++R"glsl(float manualLight(float n,vec4 s) {
     float light=mappedLight(n,s);
 #if LOCAL_ZONES
 #if LOWER_ZONES

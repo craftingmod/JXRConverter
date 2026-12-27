@@ -29,7 +29,7 @@ runs:
         path: |
           build/_deps/*-src
           !build/_deps/*-src/**/.git
-        key: sources-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/Exif.cmake') }}
+        key: sources-nongpl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake') }}
     - name: Set compiler cache location and build parallelism
       shell: bash
       run: |
@@ -41,8 +41,8 @@ runs:
     - uses: actions/cache@v6.1.0
       with:
         path: ${{ runner.temp }}/sccache
-        key: codecs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', 'cmake/Exif.cmake', '.github/actions/native-setup/action.yml') }}
-        restore-keys: codecs-${{ runner.os }}-${{ runner.arch }}-
+        key: codecs-nongpl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Dependencies.cmake', '.github/actions/native-setup/action.yml') }}
+        restore-keys: codecs-nongpl-${{ runner.os }}-${{ runner.arch }}-
     - name: Configure native targets
       shell: bash
       env:
@@ -54,6 +54,6 @@ runs:
           *) exit 1 ;;
         esac
         cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-          -DJXRC_BUILD_GUI=OFF -DJXRC_BUILD_TESTS=OFF \
+          -DJXRC_BUILD_GUI=OFF -DJXRC_BUILD_TESTS=OFF -DJXRC_ENABLE_GPL=OFF \
           -DFETCHCONTENT_FULLY_DISCONNECTED=${{ steps.sources.outputs.cache-hit == 'true' && 'ON' || 'OFF' }} \
           "${args[@]}"

@@ -2,7 +2,9 @@
 #include "queue.hpp"
 #include "video_frame.hpp"
 #include "jxrc/converter.hpp"
+#ifdef JXRC_ENABLE_GPL
 #include <exiv2/exiv2.hpp>
+#endif
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QFile>
@@ -35,6 +37,7 @@ QString key(const QString& path) {
 #endif
     return canonical;
 }
+#ifdef JXRC_ENABLE_GPL
 QString exifText(const Exiv2::ExifData& data, const char* name) {
     auto it = data.findKey(Exiv2::ExifKey(name));
     return it == data.end() ? QString{} : QString::fromStdString(it->toString());
@@ -44,6 +47,7 @@ double exifNumber(const Exiv2::ExifData& data, const char* name) {
     if (it == data.end() || !it->count()) return 0;
     try { return it->toFloat(); } catch (...) { return 0; }
 }
+#endif
 QString dimensions(const Record& r) {
     return r.width > 0 ? QString("%1 × %2").arg(r.width).arg(r.height) : QString{};
 }
@@ -178,6 +182,7 @@ Record metadataFromBytes(const QString& path,const SourceBuffer& source,const st
     Record r;if(cancelled&&cancelled())return r; r.path = path; QFileInfo file(path);
     r.name = file.fileName(); r.bytes = source.fileSize; r.modified = source.modified; r.created = source.created;
     r.format = file.suffix().toUpper();
+#ifdef JXRC_ENABLE_GPL
     try {
         if(cancelled&&cancelled())return r;
         auto image = Exiv2::ImageFactory::open(bytes.data(),bytes.size());
@@ -198,6 +203,7 @@ Record metadataFromBytes(const QString& path,const SourceBuffer& source,const st
             }
         }
     } catch (const std::exception& e) { r.metadataWarning = QString::fromUtf8(e.what()); }
+#endif
     try {
         if(cancelled&&cancelled())return r;
         const auto info = sourceInfo?*sourceInfo:inspect_bytes(bytes);
