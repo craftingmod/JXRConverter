@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jxrc"
-version = "0.1.1"
+version = "0.1.2"
 description = "Thin ctypes Python bindings for JXRConverter"
 readme = "README.md"
 requires-python = ">=3.11"
