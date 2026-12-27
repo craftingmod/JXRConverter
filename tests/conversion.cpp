@@ -4,6 +4,7 @@
 #include "sdr_tone_map.h"
 #include "skiv_tone_map.h"
 #include "input_format.h"
+#include "image_size.h"
 #include "hdr_parallel.h"
 #include "regular_decode.h"
 #include "exif_metadata.h"
@@ -466,9 +467,9 @@ static void resize_color_policy(const fs::path& dir) {
             const auto out_png=dir/"resize-limits.png";
             photo.convert(out_png,ro);
             const auto info=jxrc::inspect(out_png);
-            check(info.width==ew&&info.height==eh,std::string("Unexpected dimensions for ")+label+
+            check(info.width==ew&&info.height==eh,(std::string("Unexpected dimensions for ")+label+
                   ": got "+std::to_string(info.width)+"x"+std::to_string(info.height)+
-                  ", expected "+std::to_string(ew)+"x"+std::to_string(eh));
+                  ", expected "+std::to_string(ew)+"x"+std::to_string(eh)).c_str());
         };
         check_dims(0,0,0,0,32,24,"no limit");
         check_dims(0,16,0,0,16,12,"width only");
