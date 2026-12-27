@@ -232,6 +232,7 @@ struct ConversionSession::Impl {
     bool from_memory = false;
     bool reuse_render = true;
     std::vector<uint8_t> bytes,exif;
+    bool exif_loaded = false;
     std::vector<float> linear,sdr_base;
     std::vector<float> mapped_sdr;
     float mapped_shoulder=-1.f,mapped_range=-1.f;
@@ -270,6 +271,7 @@ struct ConversionSession::Impl {
         std::vector<float>().swap(sdr_base);
         std::vector<float>().swap(mapped_sdr);
         std::vector<uint8_t>().swap(exif);
+        exif_loaded=false;
     }
 };
 namespace {
@@ -309,7 +311,7 @@ auto processing_key(const Options& o,int format) {
     const auto& r=o.raw;
     const auto limits=resize_limits_for(o);
     const int raw_kind=format==5?(gain_target(o.target)?2:hdr_target(o.target)?1:0):0;
-    return std::make_tuple(o.gain_map_reconstruction==GainMapReconstruction::full_image,remove_alpha(o),remove_alpha(o)&&white_background(o),o.mode,format==5?0.f:o.exposure,limits.max_width,limits.max_height,limits.max_resolution,o.keep_exif,o.srgb_clamp,format==3&&o.extended_bt2020&&!o.srgb_clamp,(format==3||format==4)&&convert_gamut(o),raw_kind,
+    return std::make_tuple(o.gain_map_reconstruction==GainMapReconstruction::full_image,remove_alpha(o),remove_alpha(o)&&white_background(o),o.mode,format==5?0.f:o.exposure,limits.max_width,limits.max_height,limits.max_resolution,o.srgb_clamp,format==3&&o.extended_bt2020&&!o.srgb_clamp,(format==3||format==4)&&convert_gamut(o),raw_kind,
         format==4 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !limits.active() && (!convert_gamut(o) || o.mode==Mode::preserve),
         r.hdr_mode,r.exposure,r.white_balance,r.kelvin,r.highlight_stops,r.shoulder,r.target_nits,
         r.shadows,r.midtones,r.highlights,r.camera_look,r.linear_hdr,r.auto_exposure,r.auto_exposure_protect_highlights);
@@ -870,8 +872,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         auto& w=cache.w;auto& h=cache.h;auto& gamut=cache.gamut;
         // Only gain-map encoders consume the paired SDR rendition. A later
         // request for that plane must rebuild a render decoded without it.
+        // Likewise, enabling EXIF after a decode that skipped EXIF must reload it;
+        // disabling EXIF reuses the cached pixels directly.
         const bool need_base=full_gainmap&&gain_target(o.target);
-        if(!cache.ready || (need_base&&sdr_base.empty()) || cache.destination!=policy.destination || processing_key(cache.previous,format)!=processing_key(o,format)) {
+        if(!cache.ready || (o.keep_exif&&!cache.exif_loaded) || (need_base&&sdr_base.empty()) || cache.destination!=policy.destination || processing_key(cache.previous,format)!=processing_key(o,format)) {
             cache.discard_render();
             struct DiscardIncomplete {
                 Impl& cache;
@@ -970,6 +974,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 flatten(linear);flatten(sdr_base);
             }
             cache.analysis.bind(linear.data(),size_t(w)*h,gamut);
+            cache.exif_loaded=o.keep_exif;
             cache.previous=o;cache.destination=policy.destination;cache.ready=true;
         }
         // A reconstructed base + gain map has F32 precision, regardless of
@@ -1020,8 +1025,14 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             if(post_resized){unsigned fw=w,fh=h;scale_rgba_f32_to(frame->rgba,fw,fh,out_w,out_h);}
             return result;
         }
-        auto output_exif=exif;prepare_export_exif(output_exif,out_w,out_h);
-        q.exif=output_exif.data();q.exif_size=output_exif.size();
+        std::vector<uint8_t> output_exif;
+        if(o.keep_exif) {
+            output_exif=exif;
+            prepare_export_exif(output_exif,out_w,out_h);
+            q.exif=output_exif.data();q.exif_size=output_exif.size();
+        } else {
+            q.exif=nullptr;q.exif_size=0;
+        }
         const float* raw_linear=linear.data();
         const float* raw_export=sdr_target&&o.sdr_tone_map&&!cache.mapped_sdr.empty()?cache.mapped_sdr.data():raw_linear;
         const float* raw_base=gain_output&&o.sdr_tone_map&&!cache.mapped_sdr.empty()?cache.mapped_sdr.data():sdr_base.empty()?nullptr:sdr_base.data();
