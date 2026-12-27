@@ -1,4 +1,3 @@
-#include "codec_api.h"
 #include "image_size.h"
 #include "jxrc/converter.hpp"
 #include <libraw/libraw.h>
@@ -16,9 +15,17 @@
 // Single-threaded standalone LibRaw Wasm module (LGPL-2.1-only).
 // Decodes camera RAW files into either an embedded JPEG thumbnail or a linear
 // float32 PFM image that jxrc.wasm consumes via its existing PFM decoder.
+bool raw_jpeg_thumbnail(const uint8_t*, size_t, std::vector<uint8_t>&);
+int decode_raw_f32(const uint8_t*, size_t, const jxrc::RawControls&, bool, unsigned,
+                   std::vector<float>&, std::vector<float>&, unsigned&, unsigned&, int&);
+
 bool export_pixels_keep_sdr() { return false; }
 unsigned jxrc_thread_budget() { return 1; }
 void jxrc_set_thread_budget(unsigned) {}
+void jxrc_parallel_for(size_t pixels, unsigned,
+                       void (*fn)(void*, size_t, size_t, unsigned), void* ctx) {
+    if (fn) fn(ctx, 0, pixels, 0);
+}
 
 namespace {
 char* dup_string(const std::string& s) {
