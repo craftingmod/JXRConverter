@@ -36,12 +36,12 @@
     {
       "name": "wasm64",
       "configurePreset": "wasm64",
-      "targets": ["jxrc_wasm"]
+      "targets": ["jxrc_wasm", "jxrc_raw_wasm"]
     },
     {
       "name": "wasm32",
       "configurePreset": "wasm32",
-      "targets": ["jxrc_wasm"]
+      "targets": ["jxrc_wasm", "jxrc_raw_wasm"]
     }
   ]
 }
