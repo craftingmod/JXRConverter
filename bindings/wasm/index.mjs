@@ -31,6 +31,107 @@ export async function createConverter() {
   const sessionOutBytes = 2 * ptrSize
   const zeroPtr = ptr(0)
 
+  let rawModulePromise = null
+  function getRawModule() {
+    if (!rawModulePromise) {
+      rawModulePromise = import("./jxrc_raw.mjs")
+        .then(mod => mod.default())
+        .then(raw => {
+          if (raw._jxrc_raw_abi_version() !== 1) {
+            throw new Error("Unexpected jxrc_raw C ABI")
+          }
+          return raw
+        })
+        .catch(err => {
+          rawModulePromise = null
+          throw err
+        })
+    }
+    return rawModulePromise
+  }
+
+  async function tryRawInspect(input) {
+    const raw = await getRawModule()
+    const base = raw._malloc(2 * ptrSize + input.length)
+    if (!base) throw Object.assign(new Error("Failed to allocate RAW Wasm input"), { status: 5 })
+    try {
+      raw.HEAPU8.set(input, base + 2 * ptrSize)
+      const out = ptr(base)
+      const status = raw._jxrc_raw_inspect(
+        addPtr(out, 2 * ptrSize),
+        ptr(input.length),
+        out,
+        addPtr(out, ptrSize),
+      )
+      const [meta, error] = readPtrs(raw.HEAPU8.buffer, base, 2)
+      if (status) {
+        const message = error ? raw.UTF8ToString(Number(error)) : "RAW inspection failed"
+        if (error) raw._jxrc_raw_free(error)
+        throw Object.assign(new Error(message), { status })
+      }
+      const info = JSON.parse(raw.UTF8ToString(Number(meta)))
+      if (meta) raw._jxrc_raw_free(meta)
+      return info
+    } finally {
+      raw._free(base)
+    }
+  }
+
+  async function tryRawDecode(input, maxEdge, preferThumbnail) {
+    const raw = await getRawModule()
+    const headerBytes = 5 * ptrSize
+    const base = raw._malloc(headerBytes + input.length)
+    if (!base) throw Object.assign(new Error("Failed to allocate RAW Wasm input"), { status: 5 })
+    try {
+      raw.HEAPU8.set(input, base + headerBytes)
+      const out = ptr(base)
+      const inPtr = addPtr(out, headerBytes)
+      if (preferThumbnail) {
+        raw.HEAPU8.fill(0, base, base + 3 * ptrSize)
+        const st = raw._jxrc_raw_thumbnail(
+          inPtr,
+          ptr(input.length),
+          out,
+          addPtr(out, ptrSize),
+          addPtr(out, 2 * ptrSize),
+        )
+        const [data, size, error] = readPtrs(raw.HEAPU8.buffer, base, 3)
+        if (!st && data && size) {
+          const bytes = raw.HEAPU8.slice(Number(data), Number(data) + Number(size))
+          raw._jxrc_raw_free(data)
+          return bytes
+        }
+        if (error) raw._jxrc_raw_free(error)
+      }
+      raw.HEAPU8.fill(0, base, base + headerBytes)
+      const st = raw._jxrc_raw_decode_pfm(
+        inPtr,
+        ptr(input.length),
+        maxEdge >>> 0,
+        out,
+        addPtr(out, ptrSize),
+        addPtr(out, 2 * ptrSize),
+        addPtr(out, 3 * ptrSize),
+        addPtr(out, 4 * ptrSize),
+      )
+      const [data, size, , , error] = readPtrs(raw.HEAPU8.buffer, base, 5)
+      if (st || !data || !size) {
+        const message = error ? raw.UTF8ToString(Number(error)) : "RAW decode failed"
+        if (error) raw._jxrc_raw_free(error)
+        throw Object.assign(new Error(message), { status: st || 3 })
+      }
+      const bytes = raw.HEAPU8.slice(Number(data), Number(data) + Number(size))
+      raw._jxrc_raw_free(data)
+      return bytes
+    } finally {
+      raw._free(base)
+    }
+  }
+
+  function isMissingRawError(err) {
+    return typeof err?.message === "string" && /RAW/i.test(err.message)
+  }
+
   function run(input, options, call) {
     if (!module) throw new Error("Converter is closed")
     if (input !== null && (!(input instanceof Uint8Array) || !input.length)) {
@@ -107,17 +208,40 @@ export async function createConverter() {
         },
       }
     },
-    inspect: input => run(input, undefined, (p, n, _, out) =>
-      module._jxrc_inspect_bytes(p, n, addPtr(out, 2 * ptrSize), addPtr(out, 3 * ptrSize))),
+    inspect: input => {
+      try {
+        return run(input, undefined, (p, n, _, out) =>
+          module._jxrc_inspect_bytes(p, n, addPtr(out, 2 * ptrSize), addPtr(out, 3 * ptrSize)))
+      } catch (err) {
+        if (!isMissingRawError(err)) throw err
+        return tryRawInspect(input)
+      }
+    },
     preview(input, maxEdge = 384) {
       if (!Number.isInteger(maxEdge) || maxEdge < 1 || maxEdge > 0xffffffff) {
         throw new RangeError("Invalid preview size")
       }
-      return run(input, undefined, (p, n, _, out) =>
-        module._jxrc_preview_bytes(p, n, maxEdge, zeroPtr, out))
+      try {
+        return run(input, undefined, (p, n, _, out) =>
+          module._jxrc_preview_bytes(p, n, maxEdge, zeroPtr, out))
+      } catch (err) {
+        if (!isMissingRawError(err)) throw err
+        return tryRawDecode(input, maxEdge, true).then(bytes =>
+          run(bytes, undefined, (p, n, _, out) =>
+            module._jxrc_preview_bytes(p, n, maxEdge, zeroPtr, out)))
+      }
     },
-    convert: (input, options = {}) => run(input, options, (p, n, opts, out) =>
-      module._jxrc_convert_bytes(p, n, opts, zeroPtr, out)),
+    convert: (input, options = {}) => {
+      try {
+        return run(input, options, (p, n, opts, out) =>
+          module._jxrc_convert_bytes(p, n, opts, zeroPtr, out))
+      } catch (err) {
+        if (!isMissingRawError(err)) throw err
+        return tryRawDecode(input, options.maxEdge ?? 0, false).then(bytes =>
+          run(bytes, options, (p, n, opts, out) =>
+            module._jxrc_convert_bytes(p, n, opts, zeroPtr, out)))
+      }
+    },
     convertAnimation: (input, options = {}) => run(input, options, (p, n, opts, out) =>
       module._jxrc_wasm_animation(p, n, opts, out)),
     close,

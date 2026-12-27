@@ -36,7 +36,7 @@ self.onmessage = async ({ data: req }) => {
       return
     }
     if (op === "inspect") {
-      self.postMessage({ id, result: engine.inspect(input) })
+      self.postMessage({ id, result: await engine.inspect(input) })
       return
     }
     if (op === "createSession") {
@@ -54,7 +54,7 @@ self.onmessage = async ({ data: req }) => {
 
     let result
     if (op === "preview") {
-      result = engine.preview(input, maxEdge)
+      result = await engine.preview(input, maxEdge)
     } else if (sessionId !== undefined) {
       const session = sessions.get(sessionId)
       if (!session) throw new Error("Session is closed")
@@ -64,7 +64,7 @@ self.onmessage = async ({ data: req }) => {
     } else if (op === "convertAnimation") {
       result = engine.convertAnimation(input, options)
     } else {
-      result = engine.convert(input, options)
+      result = await engine.convert(input, options)
     }
 
     self.postMessage({ id, result }, [result.data.buffer])

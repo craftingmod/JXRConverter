@@ -36,7 +36,7 @@
     "build": "bun run --cwd ../core build && bun build --outdir dist --target node --dts --splitting src/web.ts src/vite.ts src/bun.ts src/cli.ts && bun stage-wasm.mjs",
     "typecheck": "bun check"
   },
-  "license": "GPL-3.0-or-later",
+  "license": "MIT AND LGPL-3.0-or-later AND LGPL-2.1-only",
   "files": [
     "dist",
     "README.md",

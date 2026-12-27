@@ -31,7 +31,7 @@ if [[ -z "$version" ]]; then
   version=$(node -p 'JSON.parse(require("fs").readFileSync("bindings/yuuka/wasm/package.json", "utf8")).version')
 fi
 
-for asset in cli.js web.js vite.js bun.js wasm32/{index.mjs,index.d.ts,worker.mjs,jxrc.mjs,jxrc.wasm,share/JXRConverter/licenses}; do
+for asset in cli.js web.js vite.js bun.js wasm32/{index.mjs,index.d.ts,worker.mjs,jxrc.mjs,jxrc.wasm,jxrc_raw.mjs,jxrc_raw.wasm,share/JXRConverter/licenses}; do
   if [[ ! -e "$root/bindings/yuuka/wasm/dist/$asset" ]]; then
     echo "Missing $asset in bindings/yuuka/wasm/dist. Install the wasm32 runtime (docs/wasm.md) and rebuild." >&2
     exit 1

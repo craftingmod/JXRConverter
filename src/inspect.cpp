@@ -8,7 +8,9 @@
 #include <avif/avif.h>
 #include <algorithm>
 #include <jxl/decode_cxx.h>
+#ifdef JXRC_ENABLE_RAW
 #include <libraw/libraw.h>
+#endif
 #include <fstream>
 #include <cstring>
 #include <memory>
@@ -115,12 +117,16 @@ ImageInfo inspect_bytes(const std::vector<uint8_t>& bytes) {
     } else if(is_regular_image(bytes.data(),bytes.size())) {
         out=inspect_regular(bytes.data(),bytes.size());
     } else {
+#ifdef JXRC_ENABLE_RAW
         auto storage=std::make_unique<LibRaw>();
         auto& raw=*storage;
         if(raw.open_buffer(bytes.data(),bytes.size())!=LIBRAW_SUCCESS)throw std::runtime_error("Image header inspection unavailable");
         out.width=raw.imgdata.sizes.width;out.height=raw.imgdata.sizes.height;out.raw=true;out.format="RAW";out.transfer="Sensor";out.primaries="Camera";
         if(raw.imgdata.sizes.flip==5||raw.imgdata.sizes.flip==6)std::swap(out.width,out.height);
         out.bits=raw.get_internal_data_pointer()->unpacker_data.tiff_bps;
+#else
+        throw std::runtime_error("RAW decoding is not included in this build");
+#endif
     }
     if(!out.width||!out.height||!fits_working_image(out.width,out.height))throw std::runtime_error("Invalid or oversized image dimensions");
     return out;

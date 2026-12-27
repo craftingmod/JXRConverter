@@ -11,6 +11,8 @@ for (const variant of ["wasm32", "wasm64"]) {
     "worker.mjs",
     "jxrc.mjs",
     "jxrc.wasm",
+    "jxrc_raw.mjs",
+    "jxrc_raw.wasm",
     "share/JXRConverter/licenses",
   ]) {
     const src = fileURLToPath(new URL(file, source))
