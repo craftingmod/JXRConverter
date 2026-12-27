@@ -242,6 +242,88 @@ class YuukaPipeline:
         """Enable or disable animated image sequence conversion."""
         return self._derive(animated_mode=bool(enabled))
 
+    def _apply_resize(
+        self,
+        max_edge: int | str | None,
+        *,
+        max_width: int | None,
+        max_height: int | None,
+        max_resolution: int | str | None,
+        edge_key: str,
+        width_key: str,
+        height_key: str,
+        resolution_key: str,
+    ) -> YuukaPipeline:
+        updates: dict[str, Any] = {}
+        remove: list[str] = []
+
+        if max_edge is None:
+            remove.append(edge_key)
+        else:
+            updates[edge_key] = max_edge
+            remove.extend((width_key, height_key, resolution_key))
+
+        if max_edge is None:
+            if max_width is None:
+                remove.append(width_key)
+            else:
+                updates[width_key] = max_width
+            if max_height is None:
+                remove.append(height_key)
+            else:
+                updates[height_key] = max_height
+            if max_resolution is None:
+                remove.append(resolution_key)
+            else:
+                updates[resolution_key] = max_resolution
+
+        active = bool(updates)
+        return self._derive(
+            updates,
+            remove=tuple(remove),
+            requires_process=active,
+        )
+
+    def resize_before(
+        self,
+        max_edge: int | str | None = None,
+        *,
+        max_width: int | None = None,
+        max_height: int | None = None,
+        max_resolution: int | str | None = None,
+    ) -> YuukaPipeline:
+        """Constrain dimensions during decode/prepare. Calling with no arguments clears limits."""
+        return self._apply_resize(
+            max_edge,
+            max_width=max_width,
+            max_height=max_height,
+            max_resolution=max_resolution,
+            edge_key="maxEdge",
+            width_key="maxWidth",
+            height_key="maxHeight",
+            resolution_key="maxResolution",
+        )
+
+    def resize_after(
+        self,
+        max_edge: int | str | None = None,
+        *,
+        max_width: int | None = None,
+        max_height: int | None = None,
+        max_resolution: int | str | None = None,
+    ) -> YuukaPipeline:
+        """Constrain output dimensions after tone mapping, preserving cached float32 pixels."""
+        return self._apply_resize(
+            max_edge,
+            max_width=max_width,
+            max_height=max_height,
+            max_resolution=max_resolution,
+            edge_key="postMaxEdge",
+            width_key="postMaxWidth",
+            height_key="postMaxHeight",
+            resolution_key="postMaxResolution",
+        )
+
     def resize(
         self,
         max_edge: int | str | None = None,
@@ -250,35 +332,12 @@ class YuukaPipeline:
         max_height: int | None = None,
         max_resolution: int | str | None = None,
     ) -> YuukaPipeline:
-        """Constrain output dimensions. Calling with no arguments clears resize limits."""
-        updates: dict[str, Any] = {}
-        remove: list[str] = []
-
-        if max_edge is None:
-            remove.append("maxEdge")
-        else:
-            updates["maxEdge"] = max_edge
-            remove.extend(("maxWidth", "maxHeight", "maxResolution"))
-
-        if max_edge is None:
-            if max_width is None:
-                remove.append("maxWidth")
-            else:
-                updates["maxWidth"] = max_width
-            if max_height is None:
-                remove.append("maxHeight")
-            else:
-                updates["maxHeight"] = max_height
-            if max_resolution is None:
-                remove.append("maxResolution")
-            else:
-                updates["maxResolution"] = max_resolution
-
-        active = bool(updates)
-        return self._derive(
-            updates,
-            remove=tuple(remove),
-            requires_process=active,
+        """Alias for ``resize_before``."""
+        return self.resize_before(
+            max_edge,
+            max_width=max_width,
+            max_height=max_height,
+            max_resolution=max_resolution,
         )
 
     def exposure(self, stops: float) -> YuukaPipeline:

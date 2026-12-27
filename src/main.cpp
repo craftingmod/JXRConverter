@@ -10,6 +10,7 @@ namespace {
 void help() {
     std::cout << "jxrconvert " << jxrc::version() << R"( - LocalViewer image conversion library/CLI
 Usage: jxrconvert INPUT OUTPUT --target TARGET [OPTIONS]
+       jxrconvert INPUT [SHARED OPTIONS] -o OUTPUT1 [OPTIONS] [-o OUTPUT2 [OPTIONS] ...]
 Inputs: JPEG, HEIC/HEIF, AVIF, JXL, PNG, WebP, TIFF, BMP, GIF, JPEG XR and LibRaw formats
 Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, avif, avif-pq, avif-gainmap, png, png-hdr, png-hlg, jxl-hlg, avif-hlg, webp
   --mode preserve|process       Default: preserve; no automatic processing fallback
@@ -38,6 +39,8 @@ Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, av
                                Default: black; remove-alpha flattens every output format
   --gain-map-reconstruction off|auto|full    Default: auto; Full enables HDR conversion of gain-map sources
   --overwrite                   Replace existing output after successful encoding
+  -o, --output PATH             Add an output in multi-output mode (reuses cached float32 pixels)
+                                Options before the first -o are shared defaults; options after override that output
 Processing controls (PQ/HLG targets require process mode):
   HLG uses the BT.2100 1000-nit reference display (gamma 1.2).
   --sdr-tone-map                Map HDR highlights into SDR outputs and gain-map bases
@@ -61,6 +64,8 @@ Pixel processing:
   --exposure -3..3              Non-RAW linear-light exposure in stops
   --max-edge PIXELS|WxH         Limit edge(s) without upscaling or changing color (0 = unlimited)
   --max-resolution PIXELS|NMP   Limit total pixels (e.g. 2000000 or 12MP; 0 = unlimited)
+  --post-max-edge PIXELS|WxH    Limit edge(s) after tone mapping, keeping cached float32 pixels (0 = unlimited)
+  --post-max-resolution PX|NMP  Limit total pixels after tone mapping, keeping cached float32 pixels (0 = unlimited)
   --export-color-space auto|preserve|srgb|display-p3|bt2020
                                Auto: BT.2020 for PQ/HLG and HDR/scRGB linear JXL.
                                Display P3 for wide/HDR/scRGB SDR and gain-map outputs;
@@ -148,30 +153,52 @@ void parse_gain_map(const std::string& spec, jxrc::GainMapOptions& gm) {
         start=comma+1;
     }
 }
+struct JobState {
+    std::string output;
+    jxrc::Options o;
+    bool target=false,custom=false,preset=false,raw_custom=false,raw_mode=false,animated=false;
+};
 int run(const std::vector<std::string>& argv) {
     const auto argc=argv.size();
     if(argc==2&&argv[1]=="--help"){help();return 0;}
     if(argc==2&&argv[1]=="--version"){std::cout<<jxrc::version()<<'\n';return 0;}
     if(argc<3){help();return 2;}
-    jxrc::Options o;bool target=false,custom=false,preset=false,raw_custom=false,raw_mode=false,animated=false;
-    for(size_t i=3;i<argc;++i) {
+    const bool multi_mode=argv[2].rfind("-",0)==0;
+    JobState shared;
+    std::vector<JobState> jobs;
+    size_t start=multi_mode?2:3;
+    if(!multi_mode){
+        JobState j;j.output=argv[2];
+        jobs.push_back(std::move(j));
+    }
+    JobState* cur=multi_mode?&shared:&jobs.back();
+    for(size_t i=start;i<argc;++i) {
         const auto& arg=argv[i];
-        if(arg.rfind("--raw-",0)==0&&arg!="--raw-mode")raw_custom=true;
         auto value=[&]()->std::string{if(++i>=argc)throw std::invalid_argument("Missing value for "+arg);return argv[i];};
+        if(arg=="-o"||arg=="--output") {
+            if(!multi_mode)throw std::invalid_argument("Do not mix positional OUTPUT with -o/--output");
+            JobState j=shared;
+            j.output=value();
+            jobs.push_back(std::move(j));
+            cur=&jobs.back();
+            continue;
+        }
+        auto& o=cur->o;
+        if(arg.rfind("--raw-",0)==0&&arg!="--raw-mode")cur->raw_custom=true;
         using T=jxrc::Target;using P=jxrc::Preset;
-        if(arg=="--target") {o.target=choice<T>(value(),{{"jpeg",T::jpeg},{"jpeg-gainmap",T::jpeg_gainmap},{"jxl",T::jxl},{"jxl-linear",T::jxl_linear},{"jxl-scrgb",T::jxl_scrgb},{"jxl-pq",T::jxl_pq},{"jxl-gainmap",T::jxl_gainmap},{"avif",T::avif},{"avif-pq",T::avif_pq},{"avif-gainmap",T::avif_gainmap},{"png",T::png},{"png-hdr",T::png_hdr},{"png-pq",T::png_hdr},{"png-hlg",T::png_hlg},{"jxl-hlg",T::jxl_hlg},{"avif-hlg",T::avif_hlg},{"webp",T::webp}});target=true;}
+        if(arg=="--target") {o.target=choice<T>(value(),{{"jpeg",T::jpeg},{"jpeg-gainmap",T::jpeg_gainmap},{"jxl",T::jxl},{"jxl-linear",T::jxl_linear},{"jxl-scrgb",T::jxl_scrgb},{"jxl-pq",T::jxl_pq},{"jxl-gainmap",T::jxl_gainmap},{"avif",T::avif},{"avif-pq",T::avif_pq},{"avif-gainmap",T::avif_gainmap},{"png",T::png},{"png-hdr",T::png_hdr},{"png-pq",T::png_hdr},{"png-hlg",T::png_hlg},{"jxl-hlg",T::jxl_hlg},{"avif-hlg",T::avif_hlg},{"webp",T::webp}});cur->target=true;}
         else if(arg=="--mode")o.mode=choice<jxrc::Mode>(value(),{{"preserve",jxrc::Mode::preserve},{"process",jxrc::Mode::process}});
-        else if(arg=="--preset"){o.quality.preset=choice<P>(value(),{{"lossless",P::lossless},{"high",P::high},{"medium",P::medium},{"low",P::low},{"custom",P::custom}});preset=true;}
-        else if(arg=="--quality"){o.quality.codec_quality=integer(value());custom=true;}
-        else if(arg=="--jxl-distance"){o.quality.jxl_distance=number(value());custom=true;}
+        else if(arg=="--preset"){o.quality.preset=choice<P>(value(),{{"lossless",P::lossless},{"high",P::high},{"medium",P::medium},{"low",P::low},{"custom",P::custom}});cur->preset=true;}
+        else if(arg=="--quality"){o.quality.codec_quality=integer(value());cur->custom=true;}
+        else if(arg=="--jxl-distance"){o.quality.jxl_distance=number(value());cur->custom=true;}
         else if(arg=="--no-jxl-xyb")o.quality.jxl_xyb=false;
         else if(arg=="--progressive")o.quality.progressive=true;
         else if(arg=="--jxl-effort") {
             const int effort=integer(value());
             if(effort<1||effort>10)throw std::invalid_argument("JXL effort must be between 1 and 10");
-            o.quality.jxl_effort=static_cast<uint8_t>(effort);custom=true;
+            o.quality.jxl_effort=static_cast<uint8_t>(effort);cur->custom=true;
         }
-        else if(arg=="--avif-depth"){o.quality.avif_depth=integer(value());custom=true;}
+        else if(arg=="--avif-depth"){o.quality.avif_depth=integer(value());cur->custom=true;}
         else if(arg=="--avif-speed")o.quality.avif_speed=integer(value());
         else if(arg=="--avif-chroma") {
             using C=jxrc::AvifChroma;
@@ -179,7 +206,7 @@ int run(const std::vector<std::string>& argv) {
         }
         else if(arg=="--png-depth")o.quality.png_depth=integer(value());
         else if(arg=="--no-auto-bit-depth")o.quality.auto_bit_depth=false;
-        else if(arg=="--downsize-gainmap"){o.quality.downsize_gainmap=true;custom=true;}
+        else if(arg=="--downsize-gainmap"){o.quality.downsize_gainmap=true;cur->custom=true;}
         else if(arg=="--gain-map"){parse_gain_map(value(),o.gain_map);}
         else if(arg=="--jpeg-transcoding")o.jpeg_transcoding=true;
         else if(arg=="--threads"){int n=integer(value());if(n<0)throw std::invalid_argument("threads must be nonnegative");o.threads=unsigned(n);}
@@ -187,7 +214,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--keep-exif")o.keep_exif=true;
         else if(arg=="--gain-map-reconstruction")o.gain_map_reconstruction=choice<jxrc::GainMapReconstruction>(value(),{{"off",jxrc::GainMapReconstruction::off},{"auto",jxrc::GainMapReconstruction::automatic},{"full",jxrc::GainMapReconstruction::full_image}});
         else if(arg=="--overwrite")o.overwrite=true;
-        else if(arg=="--animated")animated=true;
+        else if(arg=="--animated")cur->animated=true;
         else if(arg=="--export-color-space")o.export_color_space=choice<jxrc::ExportColorSpace>(value(),{
             {"auto",jxrc::ExportColorSpace::automatic},{"preserve",jxrc::ExportColorSpace::preserve},
             {"srgb",jxrc::ExportColorSpace::srgb},{"display-p3",jxrc::ExportColorSpace::display_p3},
@@ -204,7 +231,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--sdr-shoulder-range")o.sdr_hdr_range_nits=integer(value());
         else if(arg=="--sdr-shoulder-code-values")o.sdr_shoulder_gamma=jxrc::SdrVideoGamma::srgb;
         else if(arg=="--sdr-shoulder-abl")
-            o.sdr_threshold_abl_stops=i+1<argc && argv[i+1].rfind("--",0)!=0?number(value()):.5f;
+            o.sdr_threshold_abl_stops=i+1<argc && argv[i+1].rfind("--",0)!=0 && argv[i+1]!="-o"?number(value()):.5f;
         else if(arg=="--sdr-shoulder-auto")o.sdr_auto_shoulder=true;
         else if(arg=="--sdr-shoulder-auto-threshold")o.sdr_auto_hdr_threshold=true;
         else if(arg=="--sdr-piecewise-auto-tone")o.sdr_auto_tone_curve=true;
@@ -216,7 +243,9 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--exposure")o.exposure=number(value());
         else if(arg=="--max-edge"){parse_max_edge_spec(value(),o.max_edge,o.max_width,o.max_height);}
         else if(arg=="--max-resolution"){o.max_resolution=parse_max_resolution_spec(value());}
-        else if(arg=="--raw-mode"){o.raw.hdr_mode=choice<jxrc::RawHdrMode>(value(),{{"source",jxrc::RawHdrMode::source},{"boost",jxrc::RawHdrMode::boost},{"custom",jxrc::RawHdrMode::custom}});raw_mode=true;}
+        else if(arg=="--post-max-edge"){parse_max_edge_spec(value(),o.post_max_edge,o.post_max_width,o.post_max_height);}
+        else if(arg=="--post-max-resolution"){o.post_max_resolution=parse_max_resolution_spec(value());}
+        else if(arg=="--raw-mode"){o.raw.hdr_mode=choice<jxrc::RawHdrMode>(value(),{{"source",jxrc::RawHdrMode::source},{"boost",jxrc::RawHdrMode::boost},{"custom",jxrc::RawHdrMode::custom}});cur->raw_mode=true;}
         else if(arg=="--raw-auto-exposure")o.raw.auto_exposure=true;
         else if(arg=="--raw-ae-no-highlight-protection")o.raw.auto_exposure_protect_highlights=false;
         else if(arg=="--raw-exposure")o.raw.exposure=number(value());
@@ -232,20 +261,32 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--raw-linear-hdr")o.raw.linear_hdr=true;
         else throw std::invalid_argument("Unknown option: "+arg);
     }
-    if(raw_custom&&!raw_mode)o.raw.hdr_mode=jxrc::RawHdrMode::custom;
-    if(!target)throw std::invalid_argument("--target is required");
-    if(custom) {if(preset&&o.quality.preset!=jxrc::Preset::custom)throw std::invalid_argument("Custom quality flags conflict with the selected preset");o.quality.preset=jxrc::Preset::custom;}
+    if(jobs.empty())throw std::invalid_argument("At least one output is required (OUTPUT or -o/--output)");
+    for(auto& job:jobs) {
+        if(job.output.empty())throw std::invalid_argument("Output path cannot be empty");
+        if(job.raw_custom&&!job.raw_mode)job.o.raw.hdr_mode=jxrc::RawHdrMode::custom;
+        if(!job.target)throw std::invalid_argument("--target is required for "+job.output);
+        if(job.custom) {
+            if(job.preset&&job.o.quality.preset!=jxrc::Preset::custom)
+                throw std::invalid_argument("Custom quality flags conflict with the selected preset for "+job.output);
+            job.o.quality.preset=jxrc::Preset::custom;
+        }
+        jxrc::validate(job.o);
+    }
     jxrc::ConversionSession session(std::filesystem::u8path(argv[1]));
-    session.set_render_reuse(false);
-    std::vector<std::filesystem::path> written;
-    const auto output=std::filesystem::u8path(argv[2]);
-    const auto result=animated?session.convert_animation(output,o):session.convert_frames(output,o,false,{},
-        [&](const std::filesystem::path& path){written.push_back(path);});
-    if(result.skipped){std::cout<<"Skipped existing output: "<<argv[2]<<'\n';return 0;}
-    if(animated)written.push_back(output);
-    if(result.color_fallback)std::cerr<<"Warning: rendered custom source colors in a supported output gamut. Use --export-color-space preserve to require the original gamut.\n";
-    for(const auto& path:written)
-        std::cout<<result.width<<'x'<<result.height<<" "<<result.encoding<<" -> "<<path.u8string()<<'\n';
+    for(size_t idx=0;idx<jobs.size();++idx) {
+        const auto& job=jobs[idx];
+        session.set_render_reuse(idx+1<jobs.size());
+        std::vector<std::filesystem::path> written;
+        const auto output=std::filesystem::u8path(job.output);
+        const auto result=job.animated?session.convert_animation(output,job.o):session.convert_frames(output,job.o,false,{},
+            [&](const std::filesystem::path& path){written.push_back(path);});
+        if(result.skipped){std::cout<<"Skipped existing output: "<<job.output<<'\n';continue;}
+        if(job.animated)written.push_back(output);
+        if(result.color_fallback)std::cerr<<"Warning: rendered custom source colors in a supported output gamut. Use --export-color-space preserve to require the original gamut.\n";
+        for(const auto& path:written)
+            std::cout<<result.width<<'x'<<result.height<<" "<<result.encoding<<" -> "<<path.u8string()<<'\n';
+    }
     return 0;
 }
 }

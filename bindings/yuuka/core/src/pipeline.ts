@@ -208,6 +208,98 @@ export class CorePipeline<TBytes extends Uint8Array = Uint8Array> {
     return this
   }
 
+  #applyResize(
+    maxEdgeOrOpts:
+      | number
+      | string
+      | {
+          maxEdge?: number | string
+          maxWidth?: number
+          maxHeight?: number
+          maxResolution?: number | string
+        }
+      | null
+      | undefined,
+    keys: {
+      maxEdge: string
+      maxWidth: string
+      maxHeight: string
+      maxResolution: string
+    },
+  ): this {
+    if (maxEdgeOrOpts === undefined || maxEdgeOrOpts === null) {
+      delete this.#opts[keys.maxEdge]
+      delete this.#opts[keys.maxWidth]
+      delete this.#opts[keys.maxHeight]
+      delete this.#opts[keys.maxResolution]
+      return this
+    }
+    if (typeof maxEdgeOrOpts === "object") {
+      if (maxEdgeOrOpts.maxEdge === undefined) delete this.#opts[keys.maxEdge]
+      else this.#opts[keys.maxEdge] = maxEdgeOrOpts.maxEdge
+      if (maxEdgeOrOpts.maxWidth === undefined) delete this.#opts[keys.maxWidth]
+      else this.#opts[keys.maxWidth] = maxEdgeOrOpts.maxWidth
+      if (maxEdgeOrOpts.maxHeight === undefined) delete this.#opts[keys.maxHeight]
+      else this.#opts[keys.maxHeight] = maxEdgeOrOpts.maxHeight
+      if (maxEdgeOrOpts.maxResolution === undefined) delete this.#opts[keys.maxResolution]
+      else this.#opts[keys.maxResolution] = maxEdgeOrOpts.maxResolution
+    } else {
+      this.#opts[keys.maxEdge] = maxEdgeOrOpts
+      delete this.#opts[keys.maxWidth]
+      delete this.#opts[keys.maxHeight]
+      delete this.#opts[keys.maxResolution]
+    }
+    const active =
+      this.#opts[keys.maxEdge] !== undefined ||
+      this.#opts[keys.maxWidth] !== undefined ||
+      this.#opts[keys.maxHeight] !== undefined ||
+      this.#opts[keys.maxResolution] !== undefined
+    if (active) this.#ensureProcessMode()
+    return this
+  }
+
+  resizeBefore(
+    maxEdgeOrOpts:
+      | number
+      | string
+      | {
+          maxEdge?: number | string
+          maxWidth?: number
+          maxHeight?: number
+          maxResolution?: number | string
+        }
+      | null
+      | undefined,
+  ): this {
+    return this.#applyResize(maxEdgeOrOpts, {
+      maxEdge: "maxEdge",
+      maxWidth: "maxWidth",
+      maxHeight: "maxHeight",
+      maxResolution: "maxResolution",
+    })
+  }
+
+  resizeAfter(
+    maxEdgeOrOpts:
+      | number
+      | string
+      | {
+          maxEdge?: number | string
+          maxWidth?: number
+          maxHeight?: number
+          maxResolution?: number | string
+        }
+      | null
+      | undefined,
+  ): this {
+    return this.#applyResize(maxEdgeOrOpts, {
+      maxEdge: "postMaxEdge",
+      maxWidth: "postMaxWidth",
+      maxHeight: "postMaxHeight",
+      maxResolution: "postMaxResolution",
+    })
+  }
+
   resize(
     maxEdgeOrOpts:
       | number
@@ -221,35 +313,7 @@ export class CorePipeline<TBytes extends Uint8Array = Uint8Array> {
       | null
       | undefined,
   ): this {
-    if (maxEdgeOrOpts === undefined || maxEdgeOrOpts === null) {
-      delete this.#opts.maxEdge
-      delete this.#opts.maxWidth
-      delete this.#opts.maxHeight
-      delete this.#opts.maxResolution
-      return this
-    }
-    if (typeof maxEdgeOrOpts === "object") {
-      if (maxEdgeOrOpts.maxEdge === undefined) delete this.#opts.maxEdge
-      else this.#opts.maxEdge = maxEdgeOrOpts.maxEdge
-      if (maxEdgeOrOpts.maxWidth === undefined) delete this.#opts.maxWidth
-      else this.#opts.maxWidth = maxEdgeOrOpts.maxWidth
-      if (maxEdgeOrOpts.maxHeight === undefined) delete this.#opts.maxHeight
-      else this.#opts.maxHeight = maxEdgeOrOpts.maxHeight
-      if (maxEdgeOrOpts.maxResolution === undefined) delete this.#opts.maxResolution
-      else this.#opts.maxResolution = maxEdgeOrOpts.maxResolution
-    } else {
-      this.#opts.maxEdge = maxEdgeOrOpts
-      delete this.#opts.maxWidth
-      delete this.#opts.maxHeight
-      delete this.#opts.maxResolution
-    }
-    const active =
-      this.#opts.maxEdge !== undefined ||
-      this.#opts.maxWidth !== undefined ||
-      this.#opts.maxHeight !== undefined ||
-      this.#opts.maxResolution !== undefined
-    if (active) this.#ensureProcessMode()
-    return this
+    return this.resizeBefore(maxEdgeOrOpts)
   }
 
   exposure(stops: number): this {

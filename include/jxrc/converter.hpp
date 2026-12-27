@@ -92,6 +92,10 @@ struct Options {
     unsigned max_width = 0; // Max output width in display orientation (0 = unlimited).
     unsigned max_height = 0; // Max output height in display orientation (0 = unlimited).
     uint64_t max_resolution = 0; // Max output pixel count width*height (0 = unlimited).
+    unsigned post_max_edge = 0; // Post-tone-map long-edge limit; keeps cached float32 render (0 = unlimited).
+    unsigned post_max_width = 0; // Post-tone-map max width in display orientation (0 = unlimited).
+    unsigned post_max_height = 0; // Post-tone-map max height in display orientation (0 = unlimited).
+    uint64_t post_max_resolution = 0; // Post-tone-map max pixel count width*height (0 = unlimited).
     unsigned threads = 0; // Per-conversion codec budget; 0 uses automatic defaults.
     bool jpeg_transcoding = false; // Eligible SDR JPEG coefficients to JXL, without exposure/resizing.
     TransparencyBackground transparency_background = TransparencyBackground::black; // Background for JPEG; remove_alpha choices flatten every format in linear light.

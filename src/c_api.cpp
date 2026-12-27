@@ -595,6 +595,25 @@ jxrc::Options parse_options_json(const char* options_json) {
                     throw std::invalid_argument("maxResolution must be a nonnegative integer or string (e.g. \"12MP\")");
                 o.max_resolution = static_cast<uint64_t>(d);
             }
+        } else if (k == "postMaxEdge" || k == "post_max_edge") {
+            if (v.is_string()) {
+                parse_max_edge_spec(v.as_string("postMaxEdge"), o.post_max_edge, o.post_max_width, o.post_max_height);
+            } else {
+                o.post_max_edge = v.as_uint("postMaxEdge");
+            }
+        } else if (k == "postMaxWidth" || k == "post_max_width") {
+            o.post_max_width = v.as_uint("postMaxWidth");
+        } else if (k == "postMaxHeight" || k == "post_max_height") {
+            o.post_max_height = v.as_uint("postMaxHeight");
+        } else if (k == "postMaxResolution" || k == "post_max_resolution") {
+            if (v.is_string()) {
+                o.post_max_resolution = parse_max_resolution_spec(v.as_string("postMaxResolution"));
+            } else {
+                double d = v.as_double("postMaxResolution");
+                if (std::floor(d) != d || d < 0.0 || d > 9007199254740991.0)
+                    throw std::invalid_argument("postMaxResolution must be a nonnegative integer or string (e.g. \"12MP\")");
+                o.post_max_resolution = static_cast<uint64_t>(d);
+            }
         } else if (k == "threads") {
             o.threads = v.as_uint("threads");
         } else if (k == "jpegTranscoding" || k == "jpeg_transcoding") {
