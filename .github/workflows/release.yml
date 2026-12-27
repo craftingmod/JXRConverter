@@ -31,8 +31,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           resolve_artifacts() {
-            local workflow=$1 prefix=$2 attempt runs run_id artifacts ids
+            local workflow=$1
+            shift
+            local expected_json expected_count attempt runs run_id artifacts ids
             local api="repos/$GITHUB_REPOSITORY/actions"
+            expected_json=$(jq -cn '$ARGS.positional | map(. + "-Linux-X64", . + "-Windows-X64")' --args "$@")
+            expected_count=$(( $# * 2 ))
 
             for ((attempt = 1; attempt <= 90; attempt++)); do
               runs=$(gh api --method GET --paginate --slurp "$api/workflows/$workflow.yml/runs" \
@@ -40,10 +44,10 @@ jobs:
 
               for run_id in $(jq -r '.[].workflow_runs[] | select(.conclusion == "success") | .id' <<< "$runs"); do
                 artifacts=$(gh api --paginate --slurp "$api/runs/$run_id/artifacts?per_page=100")
-                ids=$(jq -r --arg prefix "$prefix" '
+                ids=$(jq -r --argjson expected "$expected_json" --argjson count "$expected_count" '
                   [.[].artifacts[] | select(.expired == false) |
-                    select(.name == ($prefix + "-Linux-X64") or .name == ($prefix + "-Windows-X64"))]
-                  | select((map(.name) | unique | length) == 2)
+                    select(.name as $name | $expected | index($name))]
+                  | select((map(.name) | unique | length) == $count)
                   | map(.id) | join(",")' <<< "$artifacts")
                 if [[ -n "$ids" ]]; then
                   echo "Using $workflow push run $run_id for $GITHUB_SHA"
@@ -79,7 +83,7 @@ jobs:
           }
 
           resolve_artifacts headless jxrconvert
-          resolve_artifacts yuuka yuuka-image
+          resolve_artifacts yuuka yuuka-image jxrc-python
 
   build_headless:
     needs: resolve
@@ -138,6 +142,12 @@ jobs:
           merge-multiple: true
           path: assets
       - uses: actions/download-artifact@v8.0.2
+        if: needs.resolve.outputs.yuuka_found != 'true'
+        with:
+          pattern: jxrc-python-*
+          merge-multiple: true
+          path: assets
+      - uses: actions/download-artifact@v8.0.2
         if: needs.resolve.outputs.wasm_found == 'true'
         with:
           github-token: ${{ github.token }}
@@ -157,9 +167,10 @@ jobs:
           cli_zip=(JXRConverter-*-cli.zip)
           cli_tarball=(JXRConverter-*-cli.tar.gz)
           yuuka=(yuuka-image-*.tgz)
+          python_whl=(jxrc-*.whl)
           wasm=(JXRConverter-*-wasm.tar.gz)
-          if (( ${#cli_zip[@]} != 1 || ${#cli_tarball[@]} != 1 || ${#yuuka[@]} != 2 || ${#wasm[@]} != 1 )); then
-            echo "::error::Expected Linux and Windows packages for Headless CLI and Yuuka, plus the Wasm package."
+          if (( ${#cli_zip[@]} != 1 || ${#cli_tarball[@]} != 1 || ${#yuuka[@]} != 2 || ${#python_whl[@]} != 2 || ${#wasm[@]} != 1 )); then
+            echo "::error::Expected Linux and Windows packages for Headless CLI, Yuuka, and Python wheels, plus the Wasm package."
             exit 1
           fi
           cli_version=${cli_zip[0]#JXRConverter-}
@@ -168,7 +179,7 @@ jobs:
             echo "::error::The Linux and Windows CLI package versions differ."
             exit 1
           fi
-          sha256sum "${cli_zip[@]}" "${cli_tarball[@]}" "${yuuka[@]}" "${wasm[@]}" > SHA256SUMS.txt
+          sha256sum "${cli_zip[@]}" "${cli_tarball[@]}" "${yuuka[@]}" "${python_whl[@]}" "${wasm[@]}" > SHA256SUMS.txt
       - name: Publish release
         uses: softprops/action-gh-release@v3
         with:
@@ -180,5 +191,6 @@ jobs:
             assets/JXRConverter-*-cli.zip
             assets/JXRConverter-*-cli.tar.gz
             assets/yuuka-image-*.tgz
+            assets/jxrc-*.whl
             assets/JXRConverter-*-wasm.tar.gz
             assets/SHA256SUMS.txt
