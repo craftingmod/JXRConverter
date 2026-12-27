@@ -21,6 +21,7 @@ export interface AvifOptions {
   speed?: number
   chroma?: AvifChroma
   downsizeGainmap?: boolean
+  progressive?: boolean
 }
 
 export interface JxlOptions {
@@ -29,8 +30,10 @@ export interface JxlOptions {
   quality?: number
   distance?: number
   effort?: number
+  xyb?: boolean
   downsizeGainmap?: boolean
   jpegTranscoding?: boolean
+  progressive?: boolean
 }
 
 export interface JpegOptions {
@@ -38,6 +41,7 @@ export interface JpegOptions {
   preset?: Preset
   quality?: number
   downsizeGainmap?: boolean
+  progressive?: boolean
 }
 
 export interface PngOptions {

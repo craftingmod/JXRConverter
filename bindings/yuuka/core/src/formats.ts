@@ -53,11 +53,12 @@ export function mapAvif(
   if (opts.avifSpeed !== undefined) out.avifSpeed = opts.avifSpeed
   if (opts.chroma !== undefined) out.avifChroma = opts.chroma
   if (opts.avifChroma !== undefined) out.avifChroma = opts.avifChroma
+  if (opts.progressive !== undefined) out.progressive = opts.progressive
   return { opts: out, requiresProcess: hdr === "pq" || hdr === "hlg" }
 }
 
 export function mapJxl(
-  opts: JxlOptions & { jxlDistance?: number; jxlEffort?: number } = {},
+  opts: JxlOptions & { jxlDistance?: number; jxlEffort?: number; jxlXyb?: boolean } = {},
 ): FormatMappingResult {
   const out: Record<string, unknown> = {}
   const hdr = opts.hdr
@@ -81,7 +82,10 @@ export function mapJxl(
   if (opts.jxlDistance !== undefined) out.jxlDistance = opts.jxlDistance
   if (opts.effort !== undefined) out.jxlEffort = opts.effort
   if (opts.jxlEffort !== undefined) out.jxlEffort = opts.jxlEffort
+  if (opts.xyb !== undefined) out.jxlXyb = opts.xyb
+  if (opts.jxlXyb !== undefined) out.jxlXyb = opts.jxlXyb
   if (opts.jpegTranscoding !== undefined) out.jpegTranscoding = opts.jpegTranscoding
+  if (opts.progressive !== undefined) out.progressive = opts.progressive
   return {
     opts: out,
     requiresProcess: hdr === "pq" || hdr === "hlg" || hdr === "gainmap",
@@ -99,6 +103,7 @@ export function mapJpeg(opts: JpegOptions = {}): FormatMappingResult {
     throw new JxrcError("JXRC_ERR_INVALID_ARG", `Invalid jpeg hdr mode: ${String(hdr)}`)
   }
   applyCommonQuality(out, opts)
+  if (opts.progressive !== undefined) out.progressive = opts.progressive
   return { opts: out, requiresProcess: false }
 }
 
