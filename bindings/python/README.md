@@ -67,14 +67,19 @@ Save directly to a file:
 yuuka.from_file("input.jxr").process().resize(2048).jxl(quality=85).save("output.jxl")
 ```
 
-Reuse one decoded session across multiple outputs using a context manager:
+Reuse one decoded session across multiple outputs using a context manager. Use `resize_after()` (post-tone-map scaling) to emit multiple sizes and formats while keeping the cached float32 `linear` (and tone-mapped SDR) buffers intact (`resize()` is an alias for `resize_before()`):
 
 ```python
 with yuuka.open("input.jxr") as img:
     info = img.metadata()
     print(info.width, info.height, info.format)
-    img.process().resize(2048).avif(hdr="gainmap").save("output.avif")
-    img.process().resize(1024).webp(quality=80).save("output.webp")
+
+    base = img.process()
+    base.avif(hdr="pq", preset="high").save("output_hdr.avif")
+
+    sdr = base.tone_map()
+    sdr.resize_after(1600).avif(preset="medium").save("output_sdr.avif")
+    sdr.resize_after(512).webp(quality=80).save("thumb.webp")
 ```
 
 For direct 1:1 `libjxrc` C ABI access (`inspect_bytes`, `preview_bytes`, `convert_bytes`, `convert_file`, `Session`, `CancelToken`), import from `yuuka.jxrc`:

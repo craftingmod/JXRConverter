@@ -56,6 +56,21 @@ const output = await yuuka(inputBuffer)
   .toBuffer()
 ```
 
+For multi-output pipelines, use `clone()` to share one decoded `ConversionSession`. Use `resizeAfter()` (post-tone-map scaling) to emit multiple sizes and formats while keeping the cached float32 `linear` (and tone-mapped SDR) buffers intact (`resize()` is an alias for `resizeBefore()`):
+
+```typescript
+const base = yuuka(inputBuffer).process()
+try {
+  const hdr = await base.clone().avif({ hdr: "pq", preset: "high" }).toBuffer()
+
+  const sdr = base.clone().toneMap()
+  const sdrMain = await sdr.clone().resizeAfter(1600).avif({ preset: "medium" }).toBuffer()
+  const thumb = await sdr.clone().resizeAfter(512).webp({ quality: 80 }).toBuffer()
+} finally {
+  base.close()
+}
+```
+
 For direct 1:1 `libjxrc` C ABI access (`inspect`, `preview`, `convert`, `ConversionSession`), import from `yuuka-image/core`:
 
 ```typescript
