@@ -1197,8 +1197,13 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
 
     // API-2: keep the raw SDR plane for gain-map computation and provide the
     // already encoded 4:4:4 rendition for assembly, avoiding internal 4:2:0 encode.
+    // EXIF is already attached via uhdr_enc_set_exif_data; omit it from the
+    // pre-compressed base JPEG so libultrahdr does not see duplicate EXIF.
+    StillEncodeQuality base_quality = quality;
+    base_quality.exif = nullptr;
+    base_quality.exif_size = 0;
     JpegMemory base_jpeg;
-    const int rc = encode_srgb_jpeg(w, h, sdr_base, nullptr, cg, quality, &base_jpeg);
+    const int rc = encode_srgb_jpeg(w, h, sdr_base, nullptr, cg, base_quality, &base_jpeg);
     if (rc != 0) {
         return rc;
     }
