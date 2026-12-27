@@ -5,6 +5,10 @@ int decode_raw(const uint8_t*, size_t, const jxrc::RawControls&, bool, unsigned,
     return -1;
 }
 
+bool is_raw_tiff(const uint8_t*, size_t) {
+    return false;
+}
+
 bool raw_jpeg_thumbnail(const uint8_t*, size_t, std::vector<uint8_t>&) {
     return false;
 }

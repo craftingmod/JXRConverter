@@ -808,6 +808,11 @@ int decode_raw(const uint8_t* data, size_t size, const jxrc::RawControls& contro
     return 0;
 }
 
+bool is_raw_tiff(const uint8_t* data,size_t size) {
+    auto raw=std::make_unique<LibRaw>();
+    return raw->open_buffer(const_cast<uint8_t*>(data),size)==LIBRAW_SUCCESS && raw->imgdata.idata.raw_count;
+}
+
 // Match LocalViewer's cover path: ask LibRaw for the camera's JPEG before
 // unpacking sensor pixels. This function is used only for display thumbnails.
 bool raw_jpeg_thumbnail(const uint8_t* data,size_t size,std::vector<uint8_t>& jpeg) {

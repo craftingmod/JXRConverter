@@ -6,8 +6,8 @@
 #include <png.h>
 #include <webp/decode.h>
 #include <webp/demux.h>
+#include "codec_api.h"
 #include <tiffio.h>
-#include <libraw/libraw.h>
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_BMP
 #define STBI_ONLY_GIF
@@ -351,9 +351,7 @@ bool is_regular_image(const uint8_t* data,size_t size) {
     if(size>=12 && signature(data,size,"RIFF",4) && !std::memcmp(data+8,"WEBP",4))return true;
     if(tiff_signature(data,size)) {
         // DNG/NEF/CR2 and other TIFF-based sensor containers belong to LibRaw.
-        auto raw=std::make_unique<LibRaw>();
-        if(raw->open_buffer(const_cast<uint8_t*>(data),size)==LIBRAW_SUCCESS && raw->imgdata.idata.raw_count)return false;
-        return true;
+        return !is_raw_tiff(data,size);
     }
     return false;
 }
