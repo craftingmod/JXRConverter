@@ -25,7 +25,7 @@ on:
         description: 'Include macOS (darwin-arm64) build and publish'
         type: boolean
         required: false
-        default: true
+        default: false
       publish_pypi:
         description: 'Publish Python wheels (yuuka) to PyPI'
         type: boolean
@@ -71,7 +71,7 @@ jobs:
               dist_tag="latest"
             fi
             dry_run="false"
-            include_macos="true"
+            include_macos="false"
             publish_pypi="true"
           else
             if [[ -n "$INPUT_VERSION" ]]; then
@@ -81,7 +81,7 @@ jobs:
             fi
             dist_tag="${INPUT_DIST_TAG:-latest}"
             dry_run="${INPUT_DRY_RUN:-true}"
-            include_macos="${INPUT_INCLUDE_MACOS:-true}"
+            include_macos="${INPUT_INCLUDE_MACOS:-false}"
             publish_pypi="${INPUT_PUBLISH_PYPI:-true}"
           fi
 

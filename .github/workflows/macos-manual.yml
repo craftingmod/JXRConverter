@@ -1,10 +1,52 @@
-name: macOS CLI (Self-hosted)
+name: macOS Build & Publish (Self-hosted)
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Existing GitHub Release tag to attach CLI archive (e.g. v0.2.1; empty to skip)'
+        type: string
+        required: false
+        default: ''
+      build_yuuka:
+        description: 'Also build darwin-arm64 npm tarball and Python wheel'
+        type: boolean
+        required: false
+        default: true
+      version:
+        description: 'Package version override (defaults to bindings/yuuka/package.json)'
+        type: string
+        required: false
+        default: ''
+      dist_tag:
+        description: 'npm dist-tag (e.g. latest, next)'
+        type: string
+        required: false
+        default: 'latest'
+      dry_run:
+        description: 'Run npm/PyPI publish checks in dry-run mode'
+        type: boolean
+        required: false
+        default: true
+      publish_npm:
+        description: 'Publish darwin-arm64 package to npm'
+        type: boolean
+        required: false
+        default: false
+      publish_pypi:
+        description: 'Publish macOS Python wheel to PyPI'
+        type: boolean
+        required: false
+        default: false
+
 permissions:
   contents: read
+
+concurrency:
+  group: macos-manual-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
-  cli:
+  build-cli:
     runs-on: [self-hosted, macOS, ARM64]
     steps:
       - uses: actions/checkout@v7.0.1
@@ -29,3 +71,153 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 14
+
+  build-yuuka:
+    if: ${{ inputs.build_yuuka }}
+    runs-on: [self-hosted, macOS, ARM64]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: '26'
+      - uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: canary
+      - name: Resolve package version
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ -n "$INPUT_VERSION" ]]; then
+            version="$INPUT_VERSION"
+          else
+            version=$(node -p 'JSON.parse(require("fs").readFileSync("bindings/yuuka/package.json", "utf8")).version')
+          fi
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semver version: $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Build TypeScript bindings
+        working-directory: bindings/yuuka
+        run: |
+          bun install --frozen-lockfile
+          bun run build
+      - name: Locate Node headers
+        run: |
+          headers="$(dirname "$(dirname "$(command -v node)")")/include/node"
+          if [[ ! -f "$headers/node_api.h" ]]; then
+            version=$(node -v)
+            curl -fsSL --retry 3 "https://nodejs.org/dist/$version/node-$version-headers.tar.gz" |
+              tar -xz "node-$version/include/node"
+            headers="$PWD/node-$version/include/node"
+          fi
+          echo "NODE_HEADERS=$headers" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/native-setup
+        with:
+          target: yuuka
+      - name: Build shared engine and Node-API addon
+        run: cmake --build build --target jxrc jxrc_napi
+      - name: Pack and verify platform npm package
+        run: bash tools/pack_yuuka_platform.sh --version "${{ steps.meta.outputs.version }}" --verify
+      - name: Pack and verify Python wheel
+        run: |
+          if command -v python3 >/dev/null 2>&1 && python3 -c "import sys; assert sys.version_info >= (3, 11)" 2>/dev/null; then
+            PYTHON=python3
+          else
+            PYTHON=python
+          fi
+          "$PYTHON" tools/pack_python_wheel.py --version "${{ steps.meta.outputs.version }}" --verify
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: npm-platform-darwin-arm64
+          path: build/npm/platforms/*.tgz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: python-wheel-darwin-arm64
+          path: build/python/dist/*.whl
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [build-cli, build-yuuka]
+    if: >-
+      !failure() && !cancelled() &&
+      needs.build-cli.result == 'success' &&
+      (needs.build-yuuka.result == 'success' || needs.build-yuuka.result == 'skipped') &&
+      (inputs.release_tag != '' || (inputs.build_yuuka && (inputs.publish_npm || inputs.publish_pypi)))
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        if: ${{ inputs.release_tag != '' }}
+        with:
+          name: jxrconvert-macOS-ARM64
+          path: assets
+      - name: Upload CLI archive to GitHub Release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          shopt -s nullglob
+          files=(assets/JXRConverter-*-cli.tar.gz assets/JXRConverter-*-cli.zip)
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::No macOS CLI package found in artifact."
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+
+      - uses: actions/setup-node@v7.2.0
+        if: ${{ inputs.build_yuuka && inputs.publish_npm }}
+        with:
+          node-version: '26'
+          registry-url: 'https://registry.npmjs.org'
+      - uses: actions/download-artifact@v8.0.2
+        if: ${{ inputs.build_yuuka && inputs.publish_npm }}
+        with:
+          name: npm-platform-darwin-arm64
+          path: dist-npm
+      - name: Publish darwin-arm64 package to npm
+        if: ${{ inputs.build_yuuka && inputs.publish_npm }}
+        env:
+          DIST_TAG: ${{ inputs.dist_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          shopt -s nullglob
+          tgzs=(dist-npm/*.tgz)
+          if (( ${#tgzs[@]} != 1 )); then
+            echo "::error::Expected 1 darwin-arm64 npm tarball, found ${#tgzs[@]}."
+            exit 1
+          fi
+          if [[ "$DRY_RUN" == "true" ]]; then
+            npm publish "${tgzs[0]}" --access public --tag "$DIST_TAG" --dry-run
+          else
+            npm publish "${tgzs[0]}" --provenance --access public --tag "$DIST_TAG"
+          fi
+
+      - uses: actions/download-artifact@v8.0.2
+        if: ${{ inputs.build_yuuka && inputs.publish_pypi }}
+        with:
+          name: python-wheel-darwin-arm64
+          path: dist-pypi
+      - name: Check macOS Python wheel (dry-run)
+        if: ${{ inputs.build_yuuka && inputs.publish_pypi && inputs.dry_run }}
+        run: |
+          python3 -m pip install --quiet twine
+          twine check --strict dist-pypi/*.whl
+      - name: Publish macOS Python wheel to PyPI
+        if: ${{ inputs.build_yuuka && inputs.publish_pypi && !inputs.dry_run }}
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-pypi
+          skip-existing: true
