@@ -1930,7 +1930,7 @@ static void transparency_background(const fs::path& dir) {
         check(decoded.icc==baselineImage.icc,"Remove alpha processed opaque source ICC");
     }
     sourceOptions.target=jxrc::Target::jpeg;const auto opaqueJpeg=dir/"background-opaque.jpg";jxrc::convert(opaquePng,opaqueJpeg,sourceOptions);
-    sourceOptions.target=jxrc::Target::jxl;sourceOptions.jpeg_transcoding=true;sourceOptions.keep_exif=true;
+    sourceOptions.mode=jxrc::Mode::preserve;sourceOptions.target=jxrc::Target::jxl;sourceOptions.jpeg_transcoding=true;sourceOptions.keep_exif=true;
     const auto coefficients=dir/"background-coefficients.jxl",removedCoefficients=dir/"background-coefficients-removed.jxl";
     jxrc::convert(opaqueJpeg,coefficients,sourceOptions);sourceOptions.transparency_background=jxrc::TransparencyBackground::white_remove_alpha;
     jxrc::convert(opaqueJpeg,removedCoefficients,sourceOptions);
@@ -2661,7 +2661,9 @@ int main(int argc,char** argv) try {
         const auto orientedInfo=jxrc::inspect(dir/("oriented-process-"+std::to_string(int(target))));
         check(orientedInfo.width==48&&orientedInfo.height==64,"Direct integer output orientation lost");
     }
-    o={};o.mode=jxrc::Mode::preserve;o.target=jxrc::Target::jxl;o.jpeg_transcoding=true;o.keep_exif=false;
+    o={};o.mode=jxrc::Mode::process;o.target=jxrc::Target::jxl;o.jpeg_transcoding=true;o.keep_exif=true;
+    fails([&]{jxrc::validate(o);});
+    o.mode=jxrc::Mode::preserve;o.keep_exif=false;
     fails([&]{jxrc::validate(o);});
     o.keep_exif=true;
     jxrc::convert(jpeg,dir/"transcoded.jxl",o);

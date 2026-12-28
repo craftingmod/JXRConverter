@@ -218,7 +218,10 @@ void validate(const Options& o) {
     range(r.highlight_stops,0,3,"highlight stops");range(r.shoulder,0,1,"shoulder");range(r.target_nits,1000,10000,"target nits");
     range(r.shadows,-1,1,"shadows");range(r.midtones,-1,1,"midtones");range(r.highlights,-1,1,"highlights");
     if(o.jpeg_transcoding&&((o.target!=Target::jxl&&o.target!=Target::jxl_gainmap&&o.target!=Target::jpeg&&o.target!=Target::jpeg_gainmap)||o.exposure||has_resize||o.srgb_clamp))throw std::invalid_argument("JPEG transcoding requires JXL or JPEG output without exposure, resizing or sRGB clamping");
-    if(o.jpeg_transcoding&&(o.target==Target::jxl||o.target==Target::jxl_gainmap)&&!o.keep_exif)throw std::invalid_argument("JPEG transcoding to JXL requires --keep-exif");
+    if(o.jpeg_transcoding&&(o.target==Target::jxl||o.target==Target::jxl_gainmap)) {
+        if(o.mode!=Mode::preserve)throw std::invalid_argument("JPEG transcoding to JXL requires --mode preserve");
+        if(!o.keep_exif)throw std::invalid_argument("JPEG transcoding to JXL requires --keep-exif");
+    }
     if(o.mode==Mode::preserve) {
         const RawControls d;
         if(o.srgb_clamp||o.exposure||has_resize||o.sdr_tone_map||r.hdr_mode!=RawHdrMode::source||r.exposure||r.auto_exposure||r.white_balance||r.kelvin!=d.kelvin||r.highlight_stops||r.shoulder!=d.shoulder||r.target_nits!=d.target_nits||r.shadows||r.midtones||r.highlights||!r.camera_look||r.linear_hdr||!o.extended_bt2020)
