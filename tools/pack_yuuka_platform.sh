@@ -39,15 +39,18 @@ case "$platform-$arch" in
   linux-x64)
     suffix="linux-x64-gnu"
     engine="libjxrc.so.0"
+    raw_lib="libjxrc_raw.so.0"
     libc="glibc"
     ;;
   win32-x64)
     suffix="win32-x64"
     engine="jxrc.dll"
+    raw_lib="jxrc_raw.dll"
     ;;
   darwin-arm64)
     suffix="darwin-arm64"
     engine="libjxrc.0.dylib"
+    raw_lib="libjxrc_raw.0.dylib"
     ;;
   *)
     echo "Unsupported platform/arch: $platform/$arch" >&2
@@ -55,8 +58,8 @@ case "$platform-$arch" in
     ;;
 esac
 
-if [[ ! -f "$root/build/jxrc_napi.node" || ! -f "$root/build/$engine" ]]; then
-  echo "Missing native build outputs in build/ (expected jxrc_napi.node and $engine)." >&2
+if [[ ! -f "$root/build/jxrc_napi.node" || ! -f "$root/build/$engine" || ! -f "$root/build/$raw_lib" ]]; then
+  echo "Missing native build outputs in build/ (expected jxrc_napi.node, $engine, and $raw_lib)." >&2
   exit 1
 fi
 
@@ -73,8 +76,8 @@ trap 'rm -rf "$stage"' EXIT
 
 mkdir -p "$stage/package" "$stage/consumer" "$stage/meta-out"
 
-# npm pack skips symlinks. Copy the real engine under the loader's ABI name.
-cp -L "$root/build/jxrc_napi.node" "$root/build/$engine" "$stage/package/"
+# npm pack skips symlinks. Copy the real engine and raw codec library under the loader's ABI names.
+cp -L "$root/build/jxrc_napi.node" "$root/build/$engine" "$root/build/$raw_lib" "$stage/package/"
 cp "$root/LICENSE" "$root/COPYING" "$root/NOTICE" "$stage/package/"
 
 commit=$(git -C "$root" rev-parse HEAD 2>/dev/null || echo "unknown")
@@ -96,6 +99,7 @@ PKG_OS="$platform" \
 PKG_CPU="$arch" \
 PKG_LIBC="$libc" \
 PKG_ENGINE="$engine" \
+PKG_RAW_LIB="$raw_lib" \
 node -e '
 const fs = require("node:fs");
 const path = require("node:path");
@@ -107,6 +111,7 @@ const os = process.env.PKG_OS;
 const cpu = process.env.PKG_CPU;
 const libc = process.env.PKG_LIBC;
 const engine = process.env.PKG_ENGINE;
+const rawLib = process.env.PKG_RAW_LIB;
 
 // 1. Collect third-party dependency license files from build/_deps/*-src
 const licensePattern = /^(licen[cs]e|copying|copyright|patents|notice)([._-].*)?$/i;
@@ -150,6 +155,7 @@ const pkg = {
   files: [
     "jxrc_napi.node",
     engine,
+    rawLib,
     "LICENSE",
     "COPYING",
     "NOTICE",
