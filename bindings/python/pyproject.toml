@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "yuuka"
-version = "0.2.4"
+version = "0.2.5"
 description = "Thin ctypes Python bindings for JXRConverter"
 readme = "README.md"
 requires-python = ">=3.11"
