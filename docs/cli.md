@@ -2,10 +2,12 @@
 
 ```sh
 build/jxrconvert INPUT OUTPUT --target TARGET [OPTIONS]
+build/jxrconvert INPUT [SHARED OPTIONS] -o OUTPUT1 [OPTIONS] [-o OUTPUT2 [OPTIONS] ...]
 ```
 
 - Use [preservation mode](#preservation-mode) (default) to keep the source encoding and compatible metadata.
 - Use [process mode](#process-mode) to resize, adjust exposure, change the transfer function, or tone-map HDR to SDR.
+- Use [multiple outputs](#multiple-outputs) (`-o` / `--output`) to export several files from one input while reusing cached float32 pixels.
 
 ```sh
 # Keep the existing gain map when converting JPEG to AVIF.
@@ -45,6 +47,37 @@ They use the same 1,000-nit reference display and gamma 1.2 as the decoders and 
 JXL records a 1,000-nit intensity target. PNG and AVIF carry HLG CICP tags.
 
 </details>
+
+### Multiple outputs
+
+Use `-o PATH` (or `--output PATH`) to export more than one file from a single input in one command:
+
+```sh
+build/jxrconvert INPUT [SHARED OPTIONS] -o OUTPUT1 [OPTIONS] [-o OUTPUT2 [OPTIONS] ...]
+```
+
+- **Shared defaults vs. per-output overrides**: Options placed before the first `-o` act as shared defaults for every output. Each `-o` starts from those shared defaults, so options after one `-o` override only that output and do not carry over to the next.
+- **Required target**: Every output must have a `--target` (either shared before the first `-o` or set after `-o`).
+- **No mixing with positional output**: When the argument after `INPUT` starts with `-`, the CLI enters multi-output mode. Do not mix a positional `OUTPUT` with `-o` or `--output`.
+- **Upfront validation**: All output options are validated before decoding or encoding begins.
+- **Render reuse**: The CLI automatically keeps the cached float32 pixels between outputs (`ConversionSession::set_render_reuse` is enabled for every output except the last). To generate multiple sizes without discarding the cache, use `--post-max-edge PIXELS|WxH` or `--post-max-resolution PIXELS|NMP` per output instead of `--max-edge` / `--max-resolution`.
+
+```sh
+# Export both an HDR AVIF and a tone-mapped JPEG from one JXR input.
+build/jxrconvert input.jxr --mode process --sdr-tone-map --keep-exif \
+  -o output-hdr.avif --target avif-pq --preset high \
+  -o output-sdr.jpg --target jpeg --preset custom --quality 90
+
+# Export a full-size JPEG and a smaller WebP while reusing cached float32 pixels.
+build/jxrconvert input.jxr --mode process --sdr-tone-map --target jpeg \
+  -o full.jpg --preset high \
+  -o thumb.webp --target webp --post-max-edge 1024
+
+# Export an animated AVIF and a resized animated JXL from the same input.
+build/jxrconvert input.gif --animated \
+  -o output.avif --target avif --preset high \
+  -o output-small.jxl --target jxl --mode process --max-edge 1024
+```
 
 ### Animated images
 
