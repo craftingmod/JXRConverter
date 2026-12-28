@@ -21,10 +21,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-26.04, macos-26, windows-2025]
+        os: [ubuntu-26.04, macos-15, windows-2025]
         exclude: >-
           ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.build_macos
-          && '[]' || '[{"os":"macos-26"}]') }}
+          && '[]' || '[{"os":"macos-15"}]') }}
         include:
           - os: ubuntu-26.04
             container_image: mirror.gcr.io/library/debian:bookworm

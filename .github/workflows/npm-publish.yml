@@ -96,7 +96,7 @@ jobs:
               { os: "windows-2025", container_image: "", pkg_suffix: "win32-x64" },
             ];
             if (process.env.INCLUDE_MACOS === "true") {
-              include.push({ os: "macos-26", container_image: "", pkg_suffix: "darwin-arm64" });
+              include.push({ os: "macos-15", container_image: "", pkg_suffix: "darwin-arm64" });
             }
             console.log(JSON.stringify({ include }));
           ')
