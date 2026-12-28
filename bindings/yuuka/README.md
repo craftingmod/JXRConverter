@@ -12,7 +12,7 @@
     <img src="https://img.shields.io/github/v/release/craftingmod/JXRConverter" alt="Latest Release">
   </a>
   <a href="#license">
-    <img src="https://img.shields.io/badge/license-MIT%20%2B%20GPLv3-blue" alt="License: MIT + GPLv3">
+    <img alt="NPM License" src="https://img.shields.io/npm/l/yuuka-image">
   </a>
 </p>
 

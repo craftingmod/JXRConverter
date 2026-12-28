@@ -1,5 +1,5 @@
 <h1 align="center">
-<img src="https://raw.githubusercontent.com/zmz125000/LocalViewer-art/refs/heads/master/JXRConverter.svg" width="200" alt="JXRConverter">
+<img src="./assets/icons/jxrconverter.svg" width="200" alt="JXRConverter">
 <img src="./assets/icons/hayase_yuuka.avif" width="200" alt="hayase_yuuka">
 <br>JXRConverter &#124; Yuuka<br>
 </h1>
@@ -11,8 +11,12 @@
   <a href="https://github.com/craftingmod/JXRConverter/releases">
     <img src="https://img.shields.io/github/v/release/craftingmod/JXRConverter" alt="Latest Release">
   </a>
-  <a href="#license">
-    <img src="https://img.shields.io/badge/license-MIT%20%2B%20GPLv3-blue" alt="License: MIT + GPLv3">
+  <br>
+  <a href="./THIRD_PARTY_LICENSE.md">
+    <img alt="Source & CLI License" src="https://img.shields.io/badge/MIT%20%26%20GPLv3%20%26%20LGPLv2.1-blue?style=flat&label=CLI">
+  </a>
+  <a href="./THIRD_PARTY_LICENSE.md">
+    <img alt="Library License" src="https://img.shields.io/badge/MIT%20%26%20LGPLv3%20%26%20LGPLv2.1-red?style=flat&label=library">
   </a>
 </p>
 
@@ -163,11 +167,14 @@ Special thanks to the original developers and contributors.
 
 ## License
 
-JXRConverter's original code is licensed under the [MIT License](LICENSE). The MPCVR tone mapper is licensed under GPLv3, so distributions containing GPL-licensed components of the combined engine are subject to [GPLv3](COPYING).
+JXRConverter's original source code is licensed under the [MIT License](LICENSE). Combined distributions depend on the selected build configuration:
 
-See [NOTICE](NOTICE) for third-party copyright and license information.
+- **Default / GPL builds** (including Exiv2 and the MPCVR tone mapper): subject to [GPLv3](COPYING) alongside MIT and the separate LGPLv2.1-only `LibRaw` module (`jxrc_raw`).
+- **Non-GPL library and release builds** (`-DJXRC_ENABLE_GPL=OFF`, including prebuilt `yuuka-image` packages): exclude Exiv2 and MPCVR, and bundle `libheif`/`libde265` under [LGPLv3+](COPYING.LESSER) ([GPLv3 base text](COPYING)) and `LibRaw` under [LGPLv2.1-only](LICENSE.LGPL21) (kept separate as `jxrc_raw` in native builds and `jxrc_raw.wasm` in WebAssembly builds).
+
+See [THIRD_PARTY_LICENSE.md](THIRD_PARTY_LICENSE.md) and [NOTICE](NOTICE) for full third-party license details and notices.
 
 ------
 <sub>
-**Disclaimer:** The character artwork/logo ('hayase_yuuka.avif') is from *Blue Archive* and is copyrighted to NEXON Games Co., Ltd., NEXON Korea Corp., and Yostar, Inc. It is used purely out of personal appreciation for non-commercial purposes and is excluded from this project's MIT/GPLv3 licenses. This project is not affiliated with or endorsed by the copyright holders.
+**Disclaimer:** The character artwork/logo ('hayase_yuuka.avif') is from *Blue Archive* and is copyrighted to NEXON Games Co., Ltd., NEXON Korea Corp., and Yostar, Inc. It is used purely out of personal appreciation for non-commercial purposes and is excluded from this project's open-source licenses. This project is not affiliated with or endorsed by the copyright holders.
 </sub>
