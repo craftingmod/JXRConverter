@@ -1,0 +1,31 @@
+name: macOS CLI (Self-hosted)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cli:
+    runs-on: [self-hosted, macOS, ARM64]
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/native-setup
+        with:
+          target: cli
+      - name: Build and check standalone CLI
+        shell: bash
+        run: |
+          cmake --build build --target jxrconvert
+          ./build/jxrconvert --version
+          ./build/jxrconvert --help
+      - name: Package CLI with license notices
+        working-directory: build
+        run: cpack -C Release
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: jxrconvert-${{ runner.os }}-${{ runner.arch }}
+          path: |
+            build/JXRConverter-*-cli.zip
+            build/JXRConverter-*-cli.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
