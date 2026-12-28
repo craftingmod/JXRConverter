@@ -1149,7 +1149,13 @@ int transcode_jpeg_gain_map(const uint8_t* data, size_t size, const char* path, 
         map_raster.width, map_raster.height, channels, gray, base_p, effort, jhgm_box);
     if (rc != 0) return rc;
 
-    rc = transcode_jpeg(static_cast<const uint8_t*>(base->data), base->data_sz,
+    // libjxl stores bytes after the base JPEG EOI in standard jbrd tail_data (max 4,260,096 B).
+    // Passing the full input JPEG preserves the original gain map JPEG (including MPF / Apple HDR)
+    // byte-for-byte in standard jbrd without any custom box, while keeping -d 0 modular jhgm.
+    constexpr size_t kJxlMaxJbrdTailData = 4260096u;
+    const bool keep_tail = size > base->data_sz && (size - base->data_sz) <= kJxlMaxJbrdTailData;
+    rc = transcode_jpeg(keep_tail ? data : static_cast<const uint8_t*>(base->data),
+                        keep_tail ? size : base->data_sz,
                         path, keep_exif, effort, progressive, &jhgm_box);
     if (rc != 0) return rc;
 
@@ -1178,6 +1184,12 @@ int reconstruct_jxl_to_jpeg(const uint8_t* data, size_t size, const char* path,
     if (base_info.orientation >= 5) std::swap(out_info[0], out_info[1]);
     out_info[2] = 0;
     out_info[3] = 13;
+
+    // If standard jbrd tail_data already carries the original gain-map JPEG (MPF), write it verbatim.
+    if (is_uhdr_image(base_jpeg.data(), static_cast<int>(base_jpeg.size())) == 1) {
+        out_info[2] = 1;
+        return write_output_bytes(path, base_jpeg.data(), base_jpeg.size()) ? 1 : -83;
+    }
 
     if (!has_jxl_gain_map(data, size)) {
         return write_output_bytes(path, base_jpeg.data(), base_jpeg.size()) ? 1 : -83;

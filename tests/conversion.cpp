@@ -1930,7 +1930,7 @@ static void transparency_background(const fs::path& dir) {
         check(decoded.icc==baselineImage.icc,"Remove alpha processed opaque source ICC");
     }
     sourceOptions.target=jxrc::Target::jpeg;const auto opaqueJpeg=dir/"background-opaque.jpg";jxrc::convert(opaquePng,opaqueJpeg,sourceOptions);
-    sourceOptions.target=jxrc::Target::jxl;sourceOptions.jpeg_transcoding=true;
+    sourceOptions.target=jxrc::Target::jxl;sourceOptions.jpeg_transcoding=true;sourceOptions.keep_exif=true;
     const auto coefficients=dir/"background-coefficients.jxl",removedCoefficients=dir/"background-coefficients-removed.jxl";
     jxrc::convert(opaqueJpeg,coefficients,sourceOptions);sourceOptions.transparency_background=jxrc::TransparencyBackground::white_remove_alpha;
     jxrc::convert(opaqueJpeg,removedCoefficients,sourceOptions);
@@ -2661,7 +2661,9 @@ int main(int argc,char** argv) try {
         const auto orientedInfo=jxrc::inspect(dir/("oriented-process-"+std::to_string(int(target))));
         check(orientedInfo.width==48&&orientedInfo.height==64,"Direct integer output orientation lost");
     }
-    o={};o.mode=jxrc::Mode::preserve;o.target=jxrc::Target::jxl;o.jpeg_transcoding=true;o.keep_exif=true;
+    o={};o.mode=jxrc::Mode::preserve;o.target=jxrc::Target::jxl;o.jpeg_transcoding=true;o.keep_exif=false;
+    fails([&]{jxrc::validate(o);});
+    o.keep_exif=true;
     jxrc::convert(jpeg,dir/"transcoded.jxl",o);
     auto jxl=bytes(dir/"transcoded.jxl");auto dec=JxlDecoderMake(nullptr);
     check(JxlDecoderSubscribeEvents(dec.get(),JXL_DEC_JPEG_RECONSTRUCTION|JXL_DEC_FULL_IMAGE)==JXL_DEC_SUCCESS,"Subscribe reconstruction");
@@ -2744,12 +2746,13 @@ int main(int argc,char** argv) try {
         const auto r2=jxrc::convert(gain,dir/"transcoded-gainmap-explicit.jxl",gm_opt);
         check(r2.gainmap,"Explicit jxl-gainmap transcoding lost gainmap");
         check(bytes(dir/"transcoded-gainmap-explicit.jxl")==gm_jxl,"jxl vs jxl-gainmap transcoding output differed");
-        // Verify round-trip back to JPEG gainmap using --jpeg-transcoding.
+        // Verify round-trip back to JPEG gainmap using --jpeg-transcoding restores original file byte-exactly via jbrd tail_data.
         gm_opt.target=jxrc::Target::jpeg_gainmap;
         const auto back_path=dir/"reconstructed-gainmap.jpg";
         const auto r3=jxrc::convert(gm_jxl_path,back_path,gm_opt);
         check(r3.gainmap,"JXL gainmap -> JPEG reconstruction lost gainmap");
         auto back_bytes=bytes(back_path);
+        check(back_bytes==src_gm,"Reconstructed gainmap JPEG bytes changed");
         std::unique_ptr<uhdr_codec_private_t,decltype(&uhdr_release_decoder)> back_dec(uhdr_create_decoder(),uhdr_release_decoder);
         uhdr_compressed_image_t back_img{back_bytes.data(),back_bytes.size(),back_bytes.size(),UHDR_CG_UNSPECIFIED,UHDR_CT_UNSPECIFIED,UHDR_CR_FULL_RANGE};
         check(back_dec&&uhdr_dec_set_image(back_dec.get(),&back_img).error_code==UHDR_CODEC_OK&&uhdr_dec_probe(back_dec.get()).error_code==UHDR_CODEC_OK,"Reconstructed gainmap JPEG probe failed");
