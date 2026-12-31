@@ -2759,6 +2759,17 @@ int main(int argc,char** argv) try {
         uhdr_compressed_image_t back_img{back_bytes.data(),back_bytes.size(),back_bytes.size(),UHDR_CG_UNSPECIFIED,UHDR_CT_UNSPECIFIED,UHDR_CR_FULL_RANGE};
         check(back_dec&&uhdr_dec_set_image(back_dec.get(),&back_img).error_code==UHDR_CODEC_OK&&uhdr_dec_probe(back_dec.get()).error_code==UHDR_CODEC_OK,"Reconstructed gainmap JPEG probe failed");
         check(uhdr_dec_get_image_width(back_dec.get())==uhdr_dec_get_image_width(src_dec.get())&&uhdr_dec_get_image_height(back_dec.get())==uhdr_dec_get_image_height(src_dec.get()),"Reconstructed gainmap JPEG dimensions changed");
+        // Verify reconstructing with --keep-exif off strips EXIF while preserving gainmap / MPF validity.
+        jxrc::Options gm_strip=gm_opt;gm_strip.keep_exif=false;
+        const auto strip_path=dir/"reconstructed-gainmap-noexif.jpg";
+        const auto r4=jxrc::convert(gm_jxl_path,strip_path,gm_strip);
+        check(r4.gainmap,"Stripped JXL gainmap -> JPEG reconstruction lost gainmap");
+        auto strip_bytes=bytes(strip_path);
+        const auto strip_info=decode_jpeg(strip_bytes.data(),strip_bytes.size(),true);
+        if(strip_info.orientation==1)check(strip_info.exif.empty(),"Stripped gainmap JPEG retained EXIF");
+        std::unique_ptr<uhdr_codec_private_t,decltype(&uhdr_release_decoder)> strip_dec(uhdr_create_decoder(),uhdr_release_decoder);
+        uhdr_compressed_image_t strip_img{strip_bytes.data(),strip_bytes.size(),strip_bytes.size(),UHDR_CG_UNSPECIFIED,UHDR_CT_UNSPECIFIED,UHDR_CR_FULL_RANGE};
+        check(strip_dec&&uhdr_dec_set_image(strip_dec.get(),&strip_img).error_code==UHDR_CODEC_OK&&uhdr_dec_probe(strip_dec.get()).error_code==UHDR_CODEC_OK,"Stripped gainmap JPEG probe failed");
     }
     std::cout<<"Gain-map, PQ, linear HDR and JPEG reconstruction passed\n";
     o={};o.target=jxrc::Target::jxl;o.quality.preset=jxrc::Preset::lossless;

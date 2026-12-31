@@ -1172,13 +1172,161 @@ int transcode_jpeg_gain_map(const uint8_t* data, size_t size, const char* path, 
     return -99;
 }
 
+namespace {
+
+bool strip_jpeg_exif_bytes(const uint8_t* data, size_t size, unsigned keep_orientation,
+                           std::vector<uint8_t>& out) {
+    if (!data || size < 4 || data[0] != 0xFF || data[1] != 0xD8) return false;
+    struct Range { size_t start, end; };
+    std::vector<Range> exif_ranges;
+    size_t mpf_payload = 0, mpf_payload_len = 0;
+    size_t pos = 2;
+    while (pos + 2 <= size) {
+        const size_t marker_start = pos;
+        if (data[pos] != 0xFF) break;
+        while (pos < size && data[pos] == 0xFF) ++pos;
+        if (pos >= size) break;
+        const uint8_t marker = data[pos++];
+        if (marker == 0xDA || marker == 0xD9) break; // SOS / EOI
+        if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+        if (pos + 2 > size) break;
+        const size_t seg_len = (size_t(data[pos]) << 8) | size_t(data[pos + 1]);
+        if (seg_len < 2 || seg_len > size - pos) break;
+        const size_t seg_end = pos + seg_len;
+        const uint8_t* payload = data + pos + 2;
+        const size_t payload_len = seg_len - 2;
+        if (marker == 0xE1 && payload_len >= 6 && std::memcmp(payload, "Exif\0\0", 6) == 0) {
+            exif_ranges.push_back({marker_start, seg_end});
+        } else if (marker == 0xE2 && payload_len >= 12 && std::memcmp(payload, "MPF\0", 4) == 0) {
+            mpf_payload = pos + 2;
+            mpf_payload_len = payload_len;
+        }
+        pos = seg_end;
+    }
+    if (exif_ranges.empty()) return false;
+
+    std::vector<uint8_t> replacement;
+    if (keep_orientation >= 2 && keep_orientation <= 8) {
+        auto minimal = orientation_exif(keep_orientation);
+        const size_t app1_len = 2 + 6 + minimal.size();
+        replacement.reserve(2 + app1_len);
+        replacement.push_back(0xFF);
+        replacement.push_back(0xE1);
+        replacement.push_back(uint8_t((app1_len >> 8) & 0xFF));
+        replacement.push_back(uint8_t(app1_len & 0xFF));
+        const uint8_t header[6] = {'E', 'x', 'i', 'f', 0, 0};
+        replacement.insert(replacement.end(), header, header + 6);
+        replacement.insert(replacement.end(), minimal.begin(), minimal.end());
+    }
+
+    size_t total_removed = 0;
+    size_t removed_after_mpf = 0;
+    size_t mpf_shift_before = 0;
+    for (const auto& r : exif_ranges) {
+        const size_t len = r.end - r.start;
+        total_removed += len;
+        if (mpf_payload) {
+            if (r.end <= mpf_payload) mpf_shift_before += len;
+            else if (r.start >= mpf_payload + mpf_payload_len) removed_after_mpf += len;
+        }
+    }
+
+    out.clear();
+    out.reserve(size - total_removed + replacement.size());
+    out.push_back(0xFF);
+    out.push_back(0xD8);
+    out.insert(out.end(), replacement.begin(), replacement.end());
+    size_t cursor = 2;
+    for (const auto& r : exif_ranges) {
+        if (r.start > cursor) out.insert(out.end(), data + cursor, data + r.start);
+        cursor = r.end;
+    }
+    if (cursor < size) out.insert(out.end(), data + cursor, data + size);
+
+    // Adjust MPF primary image size and secondary image offsets if present.
+    if (mpf_payload && (total_removed != replacement.size() || removed_after_mpf)) {
+        const ptrdiff_t total_delta = ptrdiff_t(replacement.size()) - ptrdiff_t(total_removed);
+        const size_t new_mpf = mpf_payload + replacement.size() - mpf_shift_before;
+        if (new_mpf + 12 <= out.size() && std::memcmp(out.data() + new_mpf, "MPF\0", 4) == 0) {
+            const size_t tiff = new_mpf + 4;
+            const size_t tiff_len = mpf_payload_len - 4;
+            const bool le = std::memcmp(out.data() + tiff, "II*\0", 4) == 0;
+            const bool be = std::memcmp(out.data() + tiff, "MM\0*", 4) == 0;
+            if (le || be) {
+                auto u16 = [&](size_t off) -> uint16_t {
+                    return le ? uint16_t(out[tiff + off] | (out[tiff + off + 1] << 8))
+                              : uint16_t((out[tiff + off] << 8) | out[tiff + off + 1]);
+                };
+                auto u32 = [&](size_t off) -> uint32_t {
+                    return le ? uint32_t(out[tiff + off]) | (uint32_t(out[tiff + off + 1]) << 8) |
+                                (uint32_t(out[tiff + off + 2]) << 16) | (uint32_t(out[tiff + off + 3]) << 24)
+                              : (uint32_t(out[tiff + off]) << 24) | (uint32_t(out[tiff + off + 1]) << 16) |
+                                (uint32_t(out[tiff + off + 2]) << 8) | uint32_t(out[tiff + off + 3]);
+                };
+                auto w32 = [&](size_t off, uint32_t v) {
+                    if (le) {
+                        out[tiff + off + 0] = uint8_t(v & 0xFF);
+                        out[tiff + off + 1] = uint8_t((v >> 8) & 0xFF);
+                        out[tiff + off + 2] = uint8_t((v >> 16) & 0xFF);
+                        out[tiff + off + 3] = uint8_t((v >> 24) & 0xFF);
+                    } else {
+                        out[tiff + off + 0] = uint8_t((v >> 24) & 0xFF);
+                        out[tiff + off + 1] = uint8_t((v >> 16) & 0xFF);
+                        out[tiff + off + 2] = uint8_t((v >> 8) & 0xFF);
+                        out[tiff + off + 3] = uint8_t(v & 0xFF);
+                    }
+                };
+                const uint32_t ifd = u32(4);
+                if (ifd >= 8 && ifd + 2 <= tiff_len) {
+                    const uint16_t count = u16(ifd);
+                    uint32_t num_images = 0;
+                    uint32_t entry_off = 0, entry_bytes = 0;
+                    for (uint16_t i = 0; i < count; ++i) {
+                        const size_t e = ifd + 2 + size_t(i) * 12;
+                        if (e + 12 > tiff_len) break;
+                        const uint16_t tag = u16(e);
+                        if (tag == 0xB001) num_images = u32(e + 8);
+                        else if (tag == 0xB002) { entry_bytes = u32(e + 4); entry_off = u32(e + 8); }
+                    }
+                    if (num_images && entry_off >= 8 && entry_bytes >= num_images * 16 &&
+                        size_t(entry_off) + size_t(num_images) * 16 <= tiff_len) {
+                        for (uint32_t i = 0; i < num_images; ++i) {
+                            const size_t mp = size_t(entry_off) + size_t(i) * 16;
+                            if (i == 0) {
+                                const uint32_t img_size = u32(mp + 4);
+                                if (img_size && ptrdiff_t(img_size) + total_delta > 0) {
+                                    w32(mp + 4, uint32_t(ptrdiff_t(img_size) + total_delta));
+                                }
+                            } else {
+                                const uint32_t img_off = u32(mp + 8);
+                                if (img_off && img_off > removed_after_mpf) {
+                                    w32(mp + 8, uint32_t(img_off - removed_after_mpf));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 int reconstruct_jxl_to_jpeg(const uint8_t* data, size_t size, const char* path,
-                            StillEncodeQuality quality, bool /*keep_exif*/, int* out_info) try {
+                            StillEncodeQuality quality, bool keep_exif, int* out_info) try {
     if (!data || !size || !path || !out_info) return -80;
     std::vector<uint8_t> base_jpeg;
     if (!reconstruct_jxl_jpeg_bytes(data, size, base_jpeg)) return -100;
 
     const auto base_info = decode_jpeg(base_jpeg.data(), base_jpeg.size(), true);
+    if (!keep_exif && !base_info.exif.empty()) {
+        std::vector<uint8_t> stripped;
+        if (strip_jpeg_exif_bytes(base_jpeg.data(), base_jpeg.size(), base_info.orientation, stripped)) {
+            base_jpeg.swap(stripped);
+        }
+    }
     out_info[0] = base_info.width;
     out_info[1] = base_info.height;
     if (base_info.orientation >= 5) std::swap(out_info[0], out_info[1]);
