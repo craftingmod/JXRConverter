@@ -93,7 +93,7 @@ Without `--animated`, animated inputs produce numbered files such as `output_fra
 - **Supported targets**: `avif`, `jxl`, `png` (APNG), and `webp`, including applicable HDR variants.
 - **Timing and looping**: Frame delays and playback count carry over automatically. Missing or zero delays use 100 ms; GIF files without a loop extension play once. AVIF and JXL use microsecond ticks, WebP uses milliseconds (and can merge identical frames), and APNG uses fractions with 16-bit fields.
 - **Animated AVIF**: Defaults to full-range `4:4:4` and uses lossless alpha, including at odd dimensions. Use `--transparency-background white-remove-alpha` or `black-remove-alpha` to flatten transparency.
-- **Restrictions**: Requires an animated input. Does not support JPEG, gain-map targets, `--jpeg-transcoding`, or `--keep-exif`. Use `--overwrite` to replace an existing file after successful encoding.
+- **Restrictions**: Requires an animated input. Does not support JPEG, gain-map targets, or `--jpeg-transcoding`. `--keep-exif` retains source EXIF for WebP, APNG, AVIF, and JXL (GIF inputs have no EXIF). Use `--overwrite` to replace an existing file after successful encoding.
 
 ### Preservation mode
 

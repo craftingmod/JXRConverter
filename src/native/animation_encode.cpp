@@ -115,6 +115,7 @@ public:
         }
         countOffset_=file_.tellp();
         chunk(file_,"acTL",std::vector<uint8_t>(8));
+        if(!format.exif.empty())chunk(file_,"eXIf",format.exif);
     }
     void add(const std::vector<uint16_t>& rgba,unsigned delay_us) {
         const unsigned bytesPerPixel=format_.bits/2;
@@ -618,6 +619,8 @@ struct AnimationEncoder::Impl {
             image->yuvRange=AVIF_RANGE_FULL;
             if(format.transfer==AnimationTransfer::sdr)
                 require(complete_avif_color_metadata(image.get()),"Cannot set AVIF animation color profile.");
+            if(!format.exif.empty())
+                avifCheck(avifImageSetMetadataExif(image.get(),format.exif.data(),format.exif.size()));
             break;
         case AnimationFormat::jxl: {
             const bool isFloat=floating(format.transfer), lossy=quality.jxl_distance()>0.f;
@@ -663,6 +666,14 @@ struct AnimationEncoder::Impl {
             color.primaries=JxlPrimaries(format.primaries);
             color.transfer_function=JxlTransferFunction(cicpTransfer(format.transfer));
             jxlCheck(JxlEncoderSetColorEncoding(jxl.get(),&color));
+            if(!format.exif.empty()) {
+                jxlCheck(JxlEncoderUseContainer(jxl.get(),JXL_TRUE));
+                jxlCheck(JxlEncoderUseBoxes(jxl.get()));
+                std::vector<uint8_t> box(4+format.exif.size(),0);
+                std::copy(format.exif.begin(),format.exif.end(),box.begin()+4);
+                jxlCheck(JxlEncoderAddBox(jxl.get(),"Exif",box.data(),box.size(),JXL_FALSE));
+                JxlEncoderCloseBoxes(jxl.get());
+            }
             break;
         }
         default:throw std::invalid_argument("Unsupported native animation format.");
@@ -750,16 +761,23 @@ struct AnimationEncoder::Impl {
             WebPBytes result;
             require(WebPAnimEncoderAdd(webp.get(),nullptr,webpTime(),nullptr)!=0&&
                     WebPAnimEncoderAssemble(webp.get(),&result.data)!=0,"Cannot finalize WebP animation.");
-            if(format.primaries!=1) {
-                // WebP carries wide-gamut SDR in its container ICC chunk.
-                auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,animation_gamut(format.primaries));
-                const size_t prefix=ultrahdr::kICCIdentifierSize;
-                require(profile&&profile->getLength()>prefix,"Cannot create WebP animation color profile.");
-                const WebPData icc{static_cast<const uint8_t*>(profile->getData())+prefix,profile->getLength()-prefix};
+            if(format.primaries!=1||!format.exif.empty()) {
                 const std::unique_ptr<WebPMux,decltype(&WebPMuxDelete)> mux(WebPMuxCreate(&result.data,0),WebPMuxDelete);
+                require(bool(mux),"Cannot create WebP animation muxer.");
+                if(format.primaries!=1) {
+                    // WebP carries wide-gamut SDR in its container ICC chunk.
+                    auto profile=ultrahdr::IccHelper::writeIccProfile(UHDR_CT_SRGB,animation_gamut(format.primaries));
+                    const size_t prefix=ultrahdr::kICCIdentifierSize;
+                    require(profile&&profile->getLength()>prefix,"Cannot create WebP animation color profile.");
+                    const WebPData icc{static_cast<const uint8_t*>(profile->getData())+prefix,profile->getLength()-prefix};
+                    require(WebPMuxSetChunk(mux.get(),"ICCP",&icc,0)==WEBP_MUX_OK,"Cannot store WebP animation color profile.");
+                }
+                if(!format.exif.empty()) {
+                    const WebPData exif{format.exif.data(),format.exif.size()};
+                    require(WebPMuxSetChunk(mux.get(),"EXIF",&exif,0)==WEBP_MUX_OK,"Cannot store WebP animation EXIF metadata.");
+                }
                 WebPBytes tagged;
-                require(mux&&WebPMuxSetChunk(mux.get(),"ICCP",&icc,0)==WEBP_MUX_OK&&
-                        WebPMuxAssemble(mux.get(),&tagged.data)==WEBP_MUX_OK,"Cannot store WebP animation color profile.");
+                require(WebPMuxAssemble(mux.get(),&tagged.data)==WEBP_MUX_OK,"Cannot assemble WebP animation metadata.");
                 write(out,tagged.data.bytes,tagged.data.size);
             } else write(out,result.data.bytes,result.data.size);
         } else if(avif) {

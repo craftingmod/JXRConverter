@@ -467,8 +467,8 @@ AnimationEncoding animation_encoding(const Options& o,const ImageInfo& source,Re
 Result ConversionSession::convert_animation(const std::filesystem::path& output,const Options& o,
                                              const std::function<bool()>& cancelled) {
     validate(o);
-    if(o.jpeg_transcoding||o.keep_exif)
-        throw std::invalid_argument("--animated does not support JPEG transcoding or EXIF retention");
+    if(o.jpeg_transcoding)
+        throw std::invalid_argument("--animated does not support JPEG transcoding");
     require(!output.empty(),"Empty output path");
     std::error_code ec;
     require(!std::filesystem::equivalent(impl_->input,output,ec),"Input and output refer to the same file");
@@ -487,12 +487,18 @@ Result ConversionSession::convert_animation(const std::filesystem::path& output,
     std::vector<float> stack;
     double remainder_us=0;
     read_frames(options,[&](DecodedAnimationFrame&& decoded) {
+        std::vector<uint8_t> first_exif;
+        if(!encoder&&o.keep_exif&&!decoded.image.exif.empty())first_exif=decoded.image.exif;
         auto frame=AnimationImageRenderer::render_frame(*this,options,encoding,{},cancelled,&decoded);
         if(!encoder) {
             // Use the actual oriented, resized canvas, including odd dimensions.
             result.width=encoding.width=frame.width;
             result.height=encoding.height=frame.height;
             encoding.plays=decoded.plays;
+            if(!first_exif.empty()) {
+                prepare_export_exif(first_exif,encoding.width,encoding.height);
+                encoding.exif=std::move(first_exif);
+            }
             encoder=std::make_unique<AnimationEncoder>(stage.file,encoding,options);
         }
         require(frame.width==encoding.width&&frame.height==encoding.height,"Animation canvas changed size");
@@ -515,8 +521,8 @@ Result ConversionSession::convert_animation(const std::filesystem::path& output,
 
 BufferResult ConversionSession::convert_animation_bytes(const Options& o,const std::function<bool()>& cancelled) {
     validate(o);
-    if(o.jpeg_transcoding||o.keep_exif)
-        throw std::invalid_argument("--animated does not support JPEG transcoding or EXIF retention");
+    if(o.jpeg_transcoding)
+        throw std::invalid_argument("--animated does not support JPEG transcoding");
     load(cancelled);
     const auto& source=impl_->source;
     require(source.animated,"--animated requires an animated input");
@@ -528,11 +534,17 @@ BufferResult ConversionSession::convert_animation_bytes(const Options& o,const s
     std::vector<float> stack;
     double remainder_us=0;
     read_frames(options,[&](DecodedAnimationFrame&& decoded) {
+        std::vector<uint8_t> first_exif;
+        if(!encoder&&o.keep_exif&&!decoded.image.exif.empty())first_exif=decoded.image.exif;
         auto frame=AnimationImageRenderer::render_frame(*this,options,encoding,{},cancelled,&decoded);
         if(!encoder) {
             result.width=encoding.width=frame.width;
             result.height=encoding.height=frame.height;
             encoding.plays=decoded.plays;
+            if(!first_exif.empty()) {
+                prepare_export_exif(first_exif,encoding.width,encoding.height);
+                encoding.exif=std::move(first_exif);
+            }
             encoder=std::make_unique<AnimationEncoder>(out.data,encoding,options);
         }
         require(frame.width==encoding.width&&frame.height==encoding.height,"Animation canvas changed size");

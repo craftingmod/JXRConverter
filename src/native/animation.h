@@ -44,6 +44,7 @@ struct AnimationEncoding {
     bool video = false;
     SdrVideoGamma video_gamma = SdrVideoGamma::rec709;
     uint32_t plays = 0; // Zero loops forever, including GUI-created animations.
+    std::vector<uint8_t> exif;
 };
 
 // The optional stack stores premultiplied linear pixels in the output gamut.
