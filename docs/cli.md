@@ -125,6 +125,8 @@ For `--jpeg-transcoding`, omit exposure, resize, and sRGB-clamping options.
 On JPEG inputs targeting `jxl` or `jxl-gainmap`, compressed base JPEG coefficients are transcoded losslessly (`jbrd`) and any gain map is stored losslessly (`-d 0`) in `jhgm`.
 On JXL inputs targeting `jpeg` or `jpeg-gainmap`, `jbrd` is automatically used whenever available (and any `jhgm` gain map is re-encoded into the output Ultra HDR JPEG); passing `--jpeg-transcoding` requires `jbrd` and fails if absent.
 
+----
+
 ### Process mode
 
 `--mode process` uses linear-light pixels for edits. The target selects SDR or HDR.
@@ -142,10 +144,18 @@ build/jxrconvert input.jxl output.avif --mode process --target avif-pq --exposur
 build/jxrconvert p3.png output.avif --mode process --target avif-pq --export-color-space preserve
 ```
 
-#### Size and color space
+In `process` mode, operations run in a fixed order (regardless of flag order):
 
-Geometry transforms run in a fixed order in process mode: **EXIF normalization → `--crop` → `--rotate` → `--flip` → resize (`--max-edge` / `--max-resolution`) → exposure / tone mapping → post-resize (`--post-max-edge` / `--post-max-resolution`)**.
-All three require process mode (selected automatically unless `--mode preserve` is explicitly passed) and reset the exported EXIF Orientation tag to `1` when `--keep-exif` is enabled.
+1. **EXIF orientation** (normalizes rotated camera photos)
+2. **`--crop`** → **`--rotate`** → **`--flip`**
+3. **Resize** (`--max-edge` / `--max-resolution`)
+4. **Exposure / tone mapping**
+5. **Post-resize** (`--post-max-edge` / `--post-max-resolution`, optional)
+
+*Tip: Use `--max-*` for faster processing (resizes before tone mapping). Use `--post-max-*` if you want tone mapping applied at full resolution before shrinking.*
+
+
+#### Size and color space
 
 - `--crop WxH+X+Y` crops a rectangle in EXIF-normalized pixel coordinates before rotating, flipping, or resizing.
 - `--rotate 0|90|180|270` rotates the image clockwise in degrees after cropping.
