@@ -200,9 +200,9 @@ jobs:
             exit 1
           fi
           if [[ "$DRY_RUN" == "true" ]]; then
-            npm publish "${tgzs[0]}" --access public --tag "$DIST_TAG" --dry-run
+            npm publish "./${tgzs[0]}" --access public --tag "$DIST_TAG" --dry-run
           else
-            npm publish "${tgzs[0]}" --provenance --access public --tag "$DIST_TAG"
+            npm publish "./${tgzs[0]}" --provenance --access public --tag "$DIST_TAG"
           fi
 
       - uses: actions/download-artifact@v8.0.2
