@@ -144,6 +144,19 @@ build/jxrconvert p3.png output.avif --mode process --target avif-pq --export-col
 
 #### Size and color space
 
+Geometry transforms run in a fixed order in process mode: **EXIF normalization → `--crop` → `--rotate` → `--flip` → resize (`--max-edge` / `--max-resolution`) → exposure / tone mapping → post-resize (`--post-max-edge` / `--post-max-resolution`)**.
+All three require process mode (selected automatically unless `--mode preserve` is explicitly passed) and reset the exported EXIF Orientation tag to `1` when `--keep-exif` is enabled.
+
+- `--crop WxH+X+Y` crops a rectangle in EXIF-normalized pixel coordinates before rotating, flipping, or resizing.
+- `--rotate 0|90|180|270` rotates the image clockwise in degrees after cropping.
+- `--flip horizontal|vertical|both` (aliases: `h`, `v`, `both`) flips pixels in place after rotating.
+
+```sh
+# Crop an HDR JXR, rotate 90 degrees clockwise, flip horizontally, and export PQ JXL.
+build/jxrconvert input.jxr output.jxl --target jxl-pq \
+  --crop 1920x1080+100+50 --rotate 90 --flip horizontal
+```
+
 `--max-edge PIXELS` limits the longer side while preserving the aspect ratio. It never enlarges the image.
 Full HDR reconstruction of a JPEG gain-map input uses the smallest of 1/8, 1/4, or 1/2 JPEG decoding scales that keeps the long edge at least 1.5 times the requested size and preserves the final dimensions. If none qualifies, decoding uses the original size.
 Use `--export-color-space preserve` with `--mode process` to keep the source gamut while editing pixels.

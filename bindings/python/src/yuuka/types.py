@@ -8,6 +8,8 @@ PathLike = str | os.PathLike[str]
 InputLike = BufferLike | PathLike
 
 Preset = Literal["lossless", "high", "medium", "low", "custom"]
+RotateDegrees = Literal[0, 90, 180, 270]
+FlipMode = Literal["none", "horizontal", "vertical", "both", "h", "v"]
 AvifChroma = Literal["auto", "444", "420", "422"]
 AvifHdr = Literal[False, "sdr", "pq", "hlg", "gainmap"]
 JxlHdr = Literal[False, "sdr", "linear", "scrgb", "pq", "hlg", "gainmap"]

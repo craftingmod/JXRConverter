@@ -5,7 +5,9 @@ import { mapAvif, mapJpeg, mapJxl, mapPng, mapWebp } from "./formats.js"
 import type {
   AvifOptions,
   ConvertMeta,
+  CropRegion,
   ExportColorSpace,
+  FlipMode,
   GainMapConfig,
   ImageInfo,
   JpegOptions,
@@ -13,6 +15,7 @@ import type {
   PngOptions,
   PreviewResult,
   RawControls,
+  RotateDegrees,
   ToBufferOptions,
   ToBufferResult,
   ToneMapOptions,
@@ -205,6 +208,55 @@ export class CorePipeline<TBytes extends Uint8Array = Uint8Array> {
 
   animated(enabled = true): this {
     this.#animatedMode = Boolean(enabled)
+    return this
+  }
+
+  /**
+   * Crop in EXIF-normalized coordinates before rotate, flip, and resize.
+   * Pass a `CropRegion` object (`{ left, top, width, height }`), a `"WxH+X+Y"` string,
+   * or `null`/`undefined` to clear.
+   */
+  crop(region: CropRegion | string | null | undefined): this {
+    if (region === undefined || region === null) {
+      delete this.#opts.crop
+      return this
+    }
+    this.#opts.crop =
+      typeof region === "string"
+        ? region
+        : {
+            left: region.left,
+            top: region.top,
+            width: region.width,
+            height: region.height,
+          }
+    this.#ensureProcessMode()
+    return this
+  }
+
+  /**
+   * Rotate clockwise by 0, 90, 180, or 270 degrees (applied after crop, before flip).
+   */
+  rotate(degrees: RotateDegrees | null | undefined): this {
+    if (degrees === undefined || degrees === null || degrees === 0) {
+      delete this.#opts.rotate
+      return this
+    }
+    this.#opts.rotate = degrees
+    this.#ensureProcessMode()
+    return this
+  }
+
+  /**
+   * Flip horizontally, vertically, or both (applied after crop and rotate).
+   */
+  flip(mode: FlipMode | "h" | "v" | null | undefined): this {
+    if (mode === undefined || mode === null || mode === "none") {
+      delete this.#opts.flip
+      return this
+    }
+    this.#opts.flip = mode
+    this.#ensureProcessMode()
     return this
   }
 

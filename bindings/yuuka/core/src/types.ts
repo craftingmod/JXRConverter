@@ -1,4 +1,12 @@
 export type Preset = "lossless" | "high" | "medium" | "low" | "custom"
+export type FlipMode = "none" | "horizontal" | "vertical" | "both"
+export type RotateDegrees = 0 | 90 | 180 | 270
+export interface CropRegion {
+  left: number
+  top: number
+  width: number
+  height: number
+}
 export type AvifChroma = "auto" | "444" | "420" | "422"
 export type ExportColorSpace = "auto" | "preserve" | "srgb" | "display-p3" | "bt2020"
 export type TransparencyBackground = "white" | "black" | "white-remove-alpha" | "black-remove-alpha"

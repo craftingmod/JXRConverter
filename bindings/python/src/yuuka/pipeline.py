@@ -27,6 +27,7 @@ from .types import (
     BufferLike,
     ExportColorSpace,
     FlattenBackground,
+    FlipMode,
     GainMapChannels,
     GainMapJxlMode,
     GainMapReconstruction,
@@ -39,6 +40,7 @@ from .types import (
     Preset,
     RawHdrMode,
     RawWhiteBalance,
+    RotateDegrees,
     SdrColorMapping,
     SdrToneMapper,
     TransparencyBackground,
@@ -241,6 +243,53 @@ class YuukaPipeline:
     def animated(self, enabled: bool = True) -> YuukaPipeline:
         """Enable or disable animated image sequence conversion."""
         return self._derive(animated_mode=bool(enabled))
+
+    def crop(
+        self,
+        spec: str | Mapping[str, int] | None = None,
+        *,
+        left: int | None = None,
+        top: int | None = None,
+        width: int | None = None,
+        height: int | None = None,
+    ) -> YuukaPipeline:
+        """Crop in EXIF-normalized coordinates before rotate, flip, and resize.
+
+        Pass a ``"WxH+X+Y"`` string, a mapping with ``left``/``top``/``width``/``height``,
+        or keyword arguments. Calling with no arguments clears any crop.
+        """
+        if spec is None and all(v is None for v in (left, top, width, height)):
+            return self._derive(remove=("crop",))
+        if spec is not None:
+            if any(v is not None for v in (left, top, width, height)):
+                raise ValueError("Pass either a crop spec or left/top/width/height keyword arguments, not both")
+            value: str | dict[str, int] = spec if isinstance(spec, str) else dict(spec)
+            return self._derive({"crop": value}, requires_process=True)
+        if width is None or height is None:
+            raise ValueError("width and height are required when cropping by keyword arguments")
+        return self._derive(
+            {
+                "crop": {
+                    "left": 0 if left is None else left,
+                    "top": 0 if top is None else top,
+                    "width": width,
+                    "height": height,
+                }
+            },
+            requires_process=True,
+        )
+
+    def rotate(self, degrees: RotateDegrees | None = None) -> YuukaPipeline:
+        """Rotate clockwise by 0, 90, 180, or 270 degrees (applied after crop, before flip)."""
+        if degrees is None or degrees == 0:
+            return self._derive(remove=("rotate",))
+        return self._derive({"rotate": degrees}, requires_process=True)
+
+    def flip(self, mode: FlipMode | None = None) -> YuukaPipeline:
+        """Flip horizontally, vertically, or both (applied after crop and rotate)."""
+        if mode is None or mode == "none":
+            return self._derive(remove=("flip",))
+        return self._derive({"flip": mode}, requires_process=True)
 
     def _apply_resize(
         self,
