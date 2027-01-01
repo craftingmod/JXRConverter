@@ -802,9 +802,25 @@ std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_heif_avif(const ui
         const auto& gain=source.gain;auto map=from_rgb(gain.width,gain.height,gain.pixels.data(),false,8,2,2,exact,true,true);
         image->gainMap=avifGainMapCreate();if(!map||!image->gainMap)throw std::runtime_error("Cannot allocate HEIC gain map");
         image->gainMap->image=map.release();uhdr_gainmap_metadata_t metadata{};
-        for(unsigned c=0;c<3;++c){metadata.min_content_boost[c]=1;metadata.max_content_boost[c]=source.max_boost;metadata.gamma[c]=1;}
-        metadata.hdr_capacity_min=1;metadata.hdr_capacity_max=source.display_ratio;metadata.use_base_cg=1;
+        if(source.gain_metadata.has_values) {
+            const auto& m=source.gain_metadata;
+            for(unsigned c=0;c<3;++c){
+                metadata.min_content_boost[c]=m.min_boost[c];
+                metadata.max_content_boost[c]=m.max_boost[c];
+                metadata.gamma[c]=m.gamma[c];
+                metadata.offset_sdr[c]=m.offset_sdr[c];
+                metadata.offset_hdr[c]=m.offset_hdr[c];
+            }
+            metadata.hdr_capacity_min=m.hdr_capacity_min;
+            metadata.hdr_capacity_max=m.hdr_capacity_max;
+            metadata.use_base_cg=m.use_base_cg?1:0;
+        } else {
+            for(unsigned c=0;c<3;++c){metadata.min_content_boost[c]=1;metadata.max_content_boost[c]=source.max_boost;metadata.gamma[c]=1;}
+            metadata.hdr_capacity_min=1;metadata.hdr_capacity_max=source.display_ratio;metadata.use_base_cg=1;
+        }
         if(!from_uhdr_metadata(metadata,image->gainMap,base.primaries))throw std::runtime_error("Cannot retain HEIC gain-map metadata");
+        if(source.gain_metadata.has_values&&source.gain_metadata.base_is_hdr)
+            std::swap(image->gainMap->baseHdrHeadroom,image->gainMap->alternateHdrHeadroom);
         gain_map_cicp(image.get());
     }
     return image;

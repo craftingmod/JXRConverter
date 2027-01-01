@@ -9,10 +9,14 @@
 #include <libheif/heif.h>
 #include <libheif/heif_sequences.h>
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <future>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
 namespace {
 
@@ -32,9 +36,12 @@ Context open_input(const uint8_t* data,size_t size) {
     return context;
 }
 
+enum class GainKind { none, apple, hdrgm };
+
 struct Input {
     Context context;
     Handle base{nullptr,heif_image_handle_release},gain{nullptr,heif_image_handle_release};
+    GainKind gain_kind = GainKind::none;
     std::vector<uint8_t> exif;
     explicit Input(Context ctx):context(std::move(ctx)){
         heif_image_handle* handle=nullptr;checked(heif_context_get_primary_image_handle(context.get(),&handle));base.reset(handle);
@@ -50,11 +57,153 @@ struct Input {
         for(auto aux:ids){
             heif_image_handle* candidate=nullptr;checked(heif_image_handle_get_auxiliary_image_handle(handle,aux,&candidate));Handle owned(candidate,heif_image_handle_release);
             const char* type=nullptr;checked(heif_image_handle_get_auxiliary_type(candidate,&type));const std::string urn=type?type:"";heif_image_handle_release_auxiliary_type(candidate,&type);
-            if(urn.find("urn:com:apple:photo:2020:aux:hdrgainmap")!=std::string::npos){check(!gain,"Multiple HEIC gain maps are unsupported");gain=std::move(owned);}
+            if(urn.find("urn:com:apple:photo:2020:aux:hdrgainmap")!=std::string::npos){check(!gain,"Multiple HEIC gain maps are unsupported");gain=std::move(owned);gain_kind=GainKind::apple;}
+            else if(urn.find("urn:com:samsung:photo:2024:aux:hdrgainmap")!=std::string::npos){check(!gain,"Multiple HEIC gain maps are unsupported");gain=std::move(owned);gain_kind=GainKind::hdrgm;}
             else if(urn.find("gainmap")!=std::string::npos||urn.find("21496")!=std::string::npos)throw std::runtime_error("Unsupported HEIC gain-map metadata; refusing to discard the map");
         }
     }
 };
+
+std::string_view trim_ascii(std::string_view s) {
+    while(!s.empty()&&std::isspace(static_cast<unsigned char>(s.front())))s.remove_prefix(1);
+    while(!s.empty()&&std::isspace(static_cast<unsigned char>(s.back())))s.remove_suffix(1);
+    return s;
+}
+
+bool parse_double_strict(std::string_view s,double& out) {
+    s=trim_ascii(s);
+    if(s.empty())return false;
+    std::string copy(s);
+    char* end=nullptr;
+    const double value=std::strtod(copy.c_str(),&end);
+    if(end!=copy.c_str()+copy.size()||!std::isfinite(value))return false;
+    out=value;
+    return true;
+}
+
+bool extract_hdrgm_raw(std::string_view xmp,std::string_view name,std::string_view& raw) {
+    const std::string attr="hdrgm:"+std::string(name);
+    size_t pos=0;
+    while((pos=xmp.find(attr,pos))!=std::string_view::npos) {
+        const size_t after=pos+attr.size();
+        if(pos>0&&xmp[pos-1]=='<') {
+            // Element form: <hdrgm:Name>...</hdrgm:Name>
+            const size_t gt=xmp.find('>',after);
+            if(gt==std::string_view::npos)return false;
+            const std::string close="</"+attr+">";
+            const size_t end=xmp.find(close,gt+1);
+            if(end==std::string_view::npos)return false;
+            raw=xmp.substr(gt+1,end-(gt+1));
+            return true;
+        }
+        size_t p=after;
+        while(p<xmp.size()&&std::isspace(static_cast<unsigned char>(xmp[p])))++p;
+        if(p<xmp.size()&&xmp[p]=='=') {
+            ++p;
+            while(p<xmp.size()&&std::isspace(static_cast<unsigned char>(xmp[p])))++p;
+            if(p<xmp.size()&&(xmp[p]=='"'||xmp[p]=='\'')) {
+                const char quote=xmp[p++];
+                const size_t end=xmp.find(quote,p);
+                if(end==std::string_view::npos)return false;
+                raw=xmp.substr(p,end-p);
+                return true;
+            }
+        }
+        pos=after;
+    }
+    return false;
+}
+
+bool parse_hdrgm_triple(std::string_view xmp,std::string_view name,std::array<double,3>& out,bool& present) {
+    std::string_view raw;
+    if(!extract_hdrgm_raw(xmp,name,raw)){present=false;return true;}
+    present=true;
+    double single=0;
+    if(raw.find("<rdf:li")==std::string_view::npos) {
+        if(!parse_double_strict(raw,single))return false;
+        out={single,single,single};
+        return true;
+    }
+    std::vector<double> values;
+    size_t pos=0;
+    while((pos=raw.find("<rdf:li",pos))!=std::string_view::npos) {
+        const size_t gt=raw.find('>',pos);
+        if(gt==std::string_view::npos)return false;
+        const size_t end=raw.find("</rdf:li>",gt+1);
+        if(end==std::string_view::npos)return false;
+        double v=0;
+        if(!parse_double_strict(raw.substr(gt+1,end-(gt+1)),v))return false;
+        values.push_back(v);
+        pos=end+9;
+    }
+    if(values.size()==1){out={values[0],values[0],values[0]};return true;}
+    if(values.size()==3){out={values[0],values[1],values[2]};return true;}
+    return false;
+}
+
+bool parse_hdrgm_xmp(std::string_view xmp,HeifGainMetadata& out) {
+    if(xmp.find("http://ns.adobe.com/hdr-gain-map/1.0/")==std::string_view::npos)return false;
+    std::array<double,3> min_log{0.,0.,0.},max_log{0.,0.,0.},gamma{1.,1.,1.},
+        offset_sdr{1./64.,1./64.,1./64.},offset_hdr{1./64.,1./64.,1./64.};
+    bool has_min=false,has_max=false,has_gamma=false,has_osdr=false,has_ohdr=false;
+    if(!parse_hdrgm_triple(xmp,"GainMapMin",min_log,has_min)||
+       !parse_hdrgm_triple(xmp,"GainMapMax",max_log,has_max)||
+       !parse_hdrgm_triple(xmp,"Gamma",gamma,has_gamma)||
+       !parse_hdrgm_triple(xmp,"OffsetSDR",offset_sdr,has_osdr)||
+       !parse_hdrgm_triple(xmp,"OffsetHDR",offset_hdr,has_ohdr))return false;
+    if(!has_max)return false;
+    double cap_min_log=0.,cap_max_log=0.;
+    std::string_view raw;
+    if(extract_hdrgm_raw(xmp,"HDRCapacityMin",raw)&&!parse_double_strict(raw,cap_min_log))return false;
+    if(!extract_hdrgm_raw(xmp,"HDRCapacityMax",raw)||!parse_double_strict(raw,cap_max_log))return false;
+    bool base_is_hdr=false;
+    if(extract_hdrgm_raw(xmp,"BaseRenditionIsHDR",raw)) {
+        std::string lower(trim_ascii(raw));
+        std::transform(lower.begin(),lower.end(),lower.begin(),[](unsigned char c){return char(std::tolower(c));});
+        if(lower=="true")base_is_hdr=true;
+        else if(lower!="false")return false;
+    }
+    if(!std::isfinite(cap_min_log)||!std::isfinite(cap_max_log)||cap_min_log<0.||cap_max_log<cap_min_log)return false;
+    const double cap_min=std::exp2(cap_min_log),cap_max=std::exp2(cap_max_log);
+    if(!std::isfinite(cap_min)||!std::isfinite(cap_max)||cap_min<1.||cap_max<cap_min||cap_max>64.)return false;
+    HeifGainMetadata meta;
+    for(unsigned c=0;c<3;++c) {
+        if(!std::isfinite(min_log[c])||!std::isfinite(max_log[c])||min_log[c]>max_log[c])return false;
+        if(!std::isfinite(gamma[c])||gamma[c]<=0.)return false;
+        if(!std::isfinite(offset_sdr[c])||offset_sdr[c]<0.||!std::isfinite(offset_hdr[c])||offset_hdr[c]<0.)return false;
+        const double min_b=std::exp2(min_log[c]),max_b=std::exp2(max_log[c]);
+        if(!std::isfinite(min_b)||!std::isfinite(max_b)||min_b<=0.||max_b<min_b||max_b>64.)return false;
+        meta.min_boost[c]=float(min_b);
+        meta.max_boost[c]=float(max_b);
+        meta.gamma[c]=float(gamma[c]);
+        meta.offset_sdr[c]=float(offset_sdr[c]);
+        meta.offset_hdr[c]=float(offset_hdr[c]);
+    }
+    meta.hdr_capacity_min=float(cap_min);
+    meta.hdr_capacity_max=float(cap_max);
+    meta.use_base_cg=true;
+    meta.base_is_hdr=base_is_hdr;
+    meta.has_values=true;
+    out=meta;
+    return true;
+}
+
+bool read_hdrgm_metadata(heif_image_handle* handle,HeifGainMetadata& out) {
+    if(!handle)return false;
+    const int count=heif_image_handle_get_number_of_metadata_blocks(handle,"mime");
+    if(count<=0)return false;
+    std::vector<heif_item_id> ids(size_t(std::min(count,64)));
+    const int got=heif_image_handle_get_list_of_metadata_block_IDs(handle,"mime",ids.data(),int(ids.size()));
+    for(int i=0;i<got;++i) {
+        const char* ct=heif_image_handle_get_metadata_content_type(handle,ids[i]);
+        if(!ct||std::string_view(ct).find("rdf+xml")==std::string_view::npos)continue;
+        const auto n=heif_image_handle_get_metadata_size(handle,ids[i]);
+        if(n==0||n>1024*1024)continue;
+        std::string raw(n,'\0');
+        if(heif_image_handle_get_metadata(handle,ids[i],raw.data()).code==heif_error_Ok&&parse_hdrgm_xmp(raw,out))return true;
+    }
+    return false;
+}
 struct Proxdr {const uint8_t* jpeg=nullptr;size_t size=0;float boost=1,display=1;};
 Proxdr proxdr(const uint8_t* data,size_t size){
     Proxdr out;if(size<256)return out;const auto* end=data+size;const auto* tail=end-std::min<size_t>(size,768);
@@ -380,15 +529,54 @@ void decode_apple_map(heif_image_handle* handle,unsigned edge,float boost,bool k
     }
     source.max_boost=source.display_ratio=boost;
 }
+
+void decode_hdrgm_map(heif_image_handle* handle,unsigned edge,const HeifGainMetadata& metadata,bool keep_codes,HeifSource& source) {
+    const auto map=decode_pixels(handle,true,edge);
+    const unsigned w=heif_image_get_primary_width(map.get()),h=heif_image_get_primary_height(map.get());
+    check(fits_working_image(w,h),"Invalid HEIC gain-map dimensions");
+    int stride=0;
+    const auto* luma=heif_image_get_plane_readonly(map.get(),heif_channel_Y,&stride);
+    const unsigned bits=heif_image_get_bits_per_pixel_range(map.get(),heif_channel_Y);
+    const bool sixteen=heif_image_handle_get_luma_bits_per_pixel(handle)>8;
+    check(luma&&stride>0&&bits>=8&&bits<=16,"Invalid HEIC gain-map luma");
+    const unsigned maximum=(1u<<bits)-1;
+    source.gain.width=w;source.gain.height=h;source.gain.bits=8;
+    source.gain.pixels.resize(size_t(w)*h*4);
+    if(keep_codes)source.gain_codes.resize(size_t(w)*h*3);
+    for(unsigned y=0;y<h;++y) {
+        const auto* row=luma+size_t(y)*stride;
+        for(unsigned x=0;x<w;++x) {
+            uint16_t index=row[x];
+            if(sixteen)std::memcpy(&index,row+size_t(x)*2,2);
+            const unsigned clamped=std::min<unsigned>(index,maximum);
+            const float code=float(clamped)/float(maximum);
+            const uint8_t encoded=uint8_t(std::lround(255.0*code));
+            const size_t i=size_t(y)*w+x;
+            std::fill_n(source.gain.pixels.data()+i*4,3,encoded);
+            source.gain.pixels[i*4+3]=255;
+            if(keep_codes)std::fill_n(source.gain_codes.data()+i*3,3,code);
+        }
+    }
+    source.gain_metadata=metadata;
+    source.max_boost=std::max({metadata.max_boost[0],metadata.max_boost[1],metadata.max_boost[2]});
+    source.display_ratio=std::max(metadata.hdr_capacity_max,source.max_boost);
+}
 } // namespace
 
 HeifSource decode_heif(const uint8_t* data,size_t size,unsigned edge,bool keep_gain_codes) {
     Input input(open_input(data,size));
     const auto oppo=proxdr(data,size);
     float apple_boost=1.f;
+    HeifGainMetadata hdrgm_meta;
     if(!oppo.jpeg&&input.gain) {
-        apple_boost=apple_gainmap_headroom(input.exif);
-        check(apple_boost>1,"Missing Apple gain-map headroom; refusing to discard the map");
+        if(input.gain_kind==GainKind::apple) {
+            apple_boost=apple_gainmap_headroom(input.exif);
+            check(apple_boost>1,"Missing Apple gain-map headroom; refusing to discard the map");
+        } else if(input.gain_kind==GainKind::hdrgm) {
+            const bool found=read_hdrgm_metadata(input.gain.get(),hdrgm_meta)||
+                             read_hdrgm_metadata(input.base.get(),hdrgm_meta);
+            check(found,"Missing Samsung/Adobe hdrgm gain-map metadata; refusing to discard the map");
+        }
     }
 
     std::future<HeifSource> pending_gain;
@@ -405,8 +593,11 @@ HeifSource decode_heif(const uint8_t* data,size_t size,unsigned edge,bool keep_g
                     // Libheif's in-memory reader and item caches are shared
                     // within a context. Give the auxiliary decode its own.
                     Input auxiliary(open_input(data,size));
-                    check(bool(auxiliary.gain),"Missing Apple gain map");
-                    decode_apple_map(auxiliary.gain.get(),edge,apple_boost,keep_gain_codes,gain);
+                    check(bool(auxiliary.gain),"Missing HEIC gain map");
+                    if(auxiliary.gain_kind==GainKind::hdrgm)
+                        decode_hdrgm_map(auxiliary.gain.get(),edge,hdrgm_meta,keep_gain_codes,gain);
+                    else
+                        decode_apple_map(auxiliary.gain.get(),edge,apple_boost,keep_gain_codes,gain);
                 }
                 return gain;
             });
@@ -421,7 +612,10 @@ HeifSource decode_heif(const uint8_t* data,size_t size,unsigned edge,bool keep_g
     HeifSource source;
     if(pending_gain.valid())source=pending_gain.get();
     else if(oppo.jpeg)decode_proxdr_map(oppo,source);
-    else if(input.gain)decode_apple_map(input.gain.get(),edge,apple_boost,keep_gain_codes,source);
+    else if(input.gain) {
+        if(input.gain_kind==GainKind::hdrgm)decode_hdrgm_map(input.gain.get(),edge,hdrgm_meta,keep_gain_codes,source);
+        else decode_apple_map(input.gain.get(),edge,apple_boost,keep_gain_codes,source);
+    }
     source.base=std::move(base);
     return source;
 }
