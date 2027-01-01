@@ -467,6 +467,81 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
         const auto pv=jxrc::preview(jxlGainSource,64);
         check(pv.width>0&&pv.height>0&&pv.rgba.size()==size_t(pv.width)*pv.height*4,"JXL gainmap preview failed");
     }
+
+    // Oriented JPEG gain-map -> JXL gain-map: streaming (one-shot) vs non-streaming (cached session).
+    // Verifies direct libjpeg streaming, Display P3 ICC TRC LUT, 3-ch opaque base, and tiled orientation.
+    for (uint16_t orient : {uint16_t(1), uint16_t(6), uint16_t(8)}) {
+        const unsigned W = 32, H = 24;
+        const std::vector<uint8_t> exif = {
+            'M','M',0,42,0,0,0,8, 0,1,
+            0x01,0x12,0x00,0x03,0x00,0x00,0x00,0x01,
+            uint8_t(orient>>8),uint8_t(orient&0xff),0,0,
+            0,0,0,0
+        };
+        const auto jpgPath = dir / ("orient-gm-" + std::to_string(orient) + ".jpg");
+        StillEncodeQuality eq(1); // high: scale=2, 32x24 divisible by 2
+        eq.exif = exif.data();
+        eq.exif_size = exif.size();
+        auto read_strip = [&](unsigned y0, unsigned rows, std::vector<float>& hdr, std::vector<float>* sdr) {
+            hdr.resize(size_t(W) * rows * 4);
+            if (sdr) sdr->resize(size_t(W) * rows * 4);
+            for (unsigned dy = 0; dy < rows; ++dy) {
+                for (unsigned x = 0; x < W; ++x) {
+                    const float u = float(x) / float(W - 1);
+                    const float v = float(y0 + dy) / float(H - 1);
+                    const size_t i = (size_t(dy) * W + x) * 4;
+                    const float sr = 0.1f + 0.6f * u, sg = 0.15f + 0.5f * v, sb = 0.2f + 0.3f * (1.f - u);
+                    if (sdr) { (*sdr)[i] = sr; (*sdr)[i+1] = sg; (*sdr)[i+2] = sb; (*sdr)[i+3] = 1.f; }
+                    const float boost = (u > 0.5f && v > 0.5f) ? 3.5f : 1.f;
+                    hdr[i] = sr * boost; hdr[i+1] = sg * boost; hdr[i+2] = sb * boost; hdr[i+3] = 1.f;
+                }
+            }
+            return true;
+        };
+        check(encode_jpeg_gain_map_streaming(W, H, UHDR_CG_DISPLAY_P3, jpgPath.string().c_str(), eq, read_strip) == 0,
+              "Oriented JPEG gain-map fixture encode failed");
+        const auto jpgBytes = read(jpgPath);
+        GainMapStripReconstructor recon;
+        check(recon.init_jpeg(jpgBytes.data(), jpgBytes.size()), "init_jpeg failed on oriented P3 JPEG gain-map");
+        check(recon.width() == W && recon.height() == H && recon.is_opaque(), "init_jpeg dimensions/opaque mismatch");
+
+        jxrc::Options opt;
+        opt.mode = jxrc::Mode::process;
+        opt.gain_map_reconstruction = jxrc::GainMapReconstruction::full_image;
+        opt.target = jxrc::Target::jxl_gainmap;
+        opt.quality.preset = jxrc::Preset::high;
+        opt.keep_exif = true;
+        opt.overwrite = true;
+
+        const auto streamedPath = dir / ("orient-gm-stream-" + std::to_string(orient) + ".jxl");
+        const auto cachedPath = dir / ("orient-gm-cached-" + std::to_string(orient) + ".jxl");
+        const auto sr = jxrc::convert(jpgPath, streamedPath, opt);
+        jxrc::ConversionSession sess(jpgPath);
+        sess.set_render_reuse(true);
+        const auto cr = sess.convert(cachedPath, opt);
+
+        const unsigned exp_w = (orient >= 5) ? H : W;
+        const unsigned exp_h = (orient >= 5) ? W : H;
+        check(sr.gainmap && cr.gainmap, "Oriented JPEG->JXL missing gainmap flag");
+        check(sr.width == exp_w && sr.height == exp_h, "Streamed oriented dimensions mismatch");
+        check(cr.width == exp_w && cr.height == exp_h, "Cached oriented dimensions mismatch");
+
+        const auto sb = read(streamedPath), cb = read(cachedPath);
+        std::vector<float> sHdr, cHdr;
+        unsigned sw = 0, sh = 0, cw = 0, ch = 0;
+        bool sIsHdr = false, cIsHdr = false;
+        int sTr = 0, cTr = 0;
+        uhdr_color_gamut_t sCg{}, cCg{};
+        check(decode_jxl_to_linear_f32(sb.data(), sb.size(), sHdr, sw, sh, &sCg, &sIsHdr, &sTr, false, nullptr) == 0 && sIsHdr,
+              "Decode streamed oriented JXL gain-map");
+        check(decode_jxl_to_linear_f32(cb.data(), cb.size(), cHdr, cw, ch, &cCg, &cIsHdr, &cTr, false, nullptr) == 0 && cIsHdr,
+              "Decode cached oriented JXL gain-map");
+        check(sw == exp_w && sh == exp_h && cw == exp_w && ch == exp_h, "Decoded oriented JXL dimensions mismatch");
+        check(sHdr.size() == cHdr.size(), "Streamed vs cached HDR buffer size mismatch");
+        float maxDiff = 0.f;
+        for (size_t i = 0; i < sHdr.size(); ++i) maxDiff = std::max(maxDiff, std::abs(sHdr[i] - cHdr[i]));
+        check(maxDiff < 0.08f, "Streamed vs cached oriented JPEG->JXL HDR mismatch");
+    }
 }
 
 void gain_map_benchmark(const std::filesystem::path& dir) {

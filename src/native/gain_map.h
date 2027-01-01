@@ -55,8 +55,10 @@ public:
     GainMapStripReconstructor& operator=(const GainMapStripReconstructor&) = delete;
 
     bool init(avifImage* image, const std::vector<float>* gain_codes = nullptr, bool release_gain_planes = false);
+    bool init_jpeg(const uint8_t* data, size_t size, std::vector<uint8_t>* out_exif = nullptr);
     unsigned width() const;
     unsigned height() const;
+    bool is_opaque() const;
     uhdr_color_gamut_t gamut() const;
     bool reconstruct_strip(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip) const;
 

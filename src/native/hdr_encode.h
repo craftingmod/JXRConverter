@@ -436,7 +436,8 @@ int encode_jxl_gain_map_streaming(
     unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
     StillEncodeQuality quality,
     const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
-    const std::function<void()>& release_source = {});
+    const std::function<void()>& release_source = {},
+    bool source_opaque = false, unsigned orientation = 1);
 int encode_jpeg_gain_map_streaming(
     unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
     StillEncodeQuality quality,

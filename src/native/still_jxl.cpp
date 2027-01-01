@@ -1,6 +1,7 @@
 #include "still_gamma.h"
 #include "output_file.h"
 #include "image_size.h"
+#include "image_orientation.h"
 // Derived from LocalViewer; see NOTICE and COPYING. Android entry points removed.
 #include "hdr_encode.h"
 #include "jxl_xyb_profile.h"
@@ -74,7 +75,7 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
     const bool alpha = !cmyk && !quality.remove_alpha && (input_channels == 2 || input_channels == 4);
     const bool gray = input_channels <= 2 || (source && source->gray) || (source && source->icc_size >= 20 && !std::memcmp(source->icc + 16, "GRAY", 4));
     auto encoder = JxlEncoderMake(nullptr);
-    const unsigned threads = std::min(4u, hdr_pixel_jobs(pixels));
+    const unsigned threads = hdr_pixel_jobs(pixels);
     auto runner = JxlThreadParallelRunnerMake(nullptr, threads);
     if (!encoder || !runner || JxlEncoderSetParallelRunner(encoder.get(), JxlThreadParallelRunner, runner.get()) != JXL_ENC_SUCCESS) return -61;
     JxlBasicInfo info;
@@ -534,6 +535,48 @@ static float bounded_linear(float value, float maximum) {
 }
 
 template<class Sample>
+const std::vector<float>& sdr_lin_lut() {
+    static const std::vector<float> table = [] {
+        constexpr unsigned count = unsigned(std::numeric_limits<Sample>::max()) + 1u;
+        constexpr float inv_max = 1.f / float(std::numeric_limits<Sample>::max());
+        std::vector<float> lut(count);
+        for (unsigned i = 0; i < count; ++i) lut[i] = srgb_eotf(float(i) * inv_max);
+        return lut;
+    }();
+    return table;
+}
+
+template<class Sample>
+const std::vector<float>& sdr_log2_lut() {
+    static const std::vector<float> table = [] {
+        const auto& lin = sdr_lin_lut<Sample>();
+        std::vector<float> lut(lin.size());
+        for (size_t i = 0; i < lin.size(); ++i) lut[i] = std::log2(lin[i] + kJxlGainOffset);
+        return lut;
+    }();
+    return table;
+}
+
+template<class Sample>
+inline Sample round_nonneg(float v) {
+    return static_cast<Sample>(v + 0.5f);
+}
+
+inline void map_oriented_coord(unsigned x, unsigned y, unsigned w, unsigned h,
+                               unsigned orientation, unsigned& dx, unsigned& dy) {
+    switch (orientation) {
+    case 2: dx = w - 1 - x; dy = y; break;
+    case 3: dx = w - 1 - x; dy = h - 1 - y; break;
+    case 4: dx = x; dy = h - 1 - y; break;
+    case 5: dx = y; dy = x; break;
+    case 6: dx = h - 1 - y; dy = x; break;
+    case 7: dx = h - 1 - y; dy = w - 1 - x; break;
+    case 8: dx = y; dy = w - 1 - x; break;
+    default: dx = x; dy = y; break;
+    }
+}
+
+template<class Sample>
 int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t gamut,
                             const char* path, StillEncodeQuality quality, const float* sdr_base,
                             const uint16_t* sdr_base_f16, std::vector<uint16_t>* mutable_sdr_base_f16) {
@@ -546,6 +589,8 @@ int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_col
     const float yr = gamut == UHDR_CG_DISPLAY_P3 ? 0.2289746f : gamut == UHDR_CG_BT_2100 ? 0.2627f : 0.2126f;
     const float yb = gamut == UHDR_CG_DISPLAY_P3 ? 0.0792869f : gamut == UHDR_CG_BT_2100 ? 0.0593f : 0.0722f;
     const float yg = 1.f - yr - yb;
+    const auto& lin_lut = sdr_lin_lut<Sample>();
+    const auto& log2_lut = sdr_log2_lut<Sample>();
     std::vector<Sample> base;
     bool inplace_base = false;
     if constexpr (std::is_same_v<Sample, uint16_t>) {
@@ -559,23 +604,22 @@ int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_col
     // Compute gain against the actual quantized SDR base in the same primaries.
     const auto log_gain_rgb = [&](size_t i, unsigned c) {
         const float alt = bounded_linear(rgba[i*4+c], kMaxLinear);
-        const float sdr = srgb_eotf(base[i*4+c] / sample_max);
-        return std::log2((alt + kJxlGainOffset) / (sdr + kJxlGainOffset));
+        return std::log2(alt + kJxlGainOffset) - log2_lut[base[i*4+c]];
     };
     const auto log_gain_mono = [&](size_t i) {
         const float alt = yr * bounded_linear(rgba[i*4], kMaxLinear) +
                           yg * bounded_linear(rgba[i*4+1], kMaxLinear) +
                           yb * bounded_linear(rgba[i*4+2], kMaxLinear);
-        const float sdr = yr * srgb_eotf(base[i*4] / sample_max) +
-                          yg * srgb_eotf(base[i*4+1] / sample_max) +
-                          yb * srgb_eotf(base[i*4+2] / sample_max);
+        const float sdr = yr * lin_lut[base[i*4]] +
+                          yg * lin_lut[base[i*4+1]] +
+                          yb * lin_lut[base[i*4+2]];
         return std::log2((alt + kJxlGainOffset) / (sdr + kJxlGainOffset));
     };
     hdr_parallel_pixels(pixels, jobs, [&](size_t begin, size_t end, unsigned job) {
         auto& range = ranges[job];
         for (size_t i = begin; i < end; ++i) {
             const float alpha = bounded_linear(rgba[i*4+3], 1.f);
-            const Sample packed_alpha = static_cast<Sample>(std::lround(alpha * sample_max));
+            const Sample packed_alpha = round_nonneg<Sample>(alpha * sample_max);
             if (packed_alpha != sample_max) range.opaque = false;
             float sdr_rgb[3];
             for (unsigned c = 0; c < 3; ++c) {
@@ -585,7 +629,7 @@ int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_col
             }
             base[i*4+3] = packed_alpha;
             for (unsigned c = 0; c < 3; ++c) {
-                base[i*4+c] = static_cast<Sample>(std::lround(srgb_oetf(sdr_rgb[c]) * sample_max));
+                base[i*4+c] = round_nonneg<Sample>(srgb_oetf(sdr_rgb[c]) * sample_max);
                 if (!base[i*4+3]) continue;
                 range.peak = std::max(range.peak, bounded_linear(rgba[i*4+c], kMaxLinear));
                 if (rgb_map) {
@@ -749,7 +793,8 @@ int encode_jxl_with_gain_map_streaming(
     unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
     StillEncodeQuality quality,
     const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
-    const std::function<void()>& release_source) {
+    const std::function<void()>& release_source,
+    bool source_opaque, unsigned orientation) {
     constexpr float sample_max = std::numeric_limits<Sample>::max();
     constexpr auto base_type = sizeof(Sample) == 1 ? JXL_TYPE_UINT8 : JXL_TYPE_UINT16;
     const size_t pixels = size_t(w) * h;
@@ -759,6 +804,8 @@ int encode_jxl_with_gain_map_streaming(
     const float yr = gamut == UHDR_CG_DISPLAY_P3 ? 0.2289746f : gamut == UHDR_CG_BT_2100 ? 0.2627f : 0.2126f;
     const float yb = gamut == UHDR_CG_DISPLAY_P3 ? 0.0792869f : gamut == UHDR_CG_BT_2100 ? 0.0593f : 0.0722f;
     const float yg = 1.f - yr - yb;
+    const auto& lin_lut = sdr_lin_lut<Sample>();
+    const auto& log2_lut = sdr_log2_lut<Sample>();
 
     unsigned scale = quality.jxl_gain_map_scale();
     unsigned map_w = 1 + (w - 1) / scale;
@@ -774,26 +821,31 @@ int encode_jxl_with_gain_map_streaming(
     const unsigned align = (scale % 2 == 0) ? scale : scale * 2;
     const unsigned strip_rows = std::max(align, (256u / align) * align);
 
-    std::vector<Sample> base(pixels * 4);
+    const bool omit_alpha = source_opaque || quality.remove_alpha;
+    const unsigned base_channels = omit_alpha ? 3u : 4u;
+    const unsigned out_w = (orientation >= 5) ? h : w;
+    const unsigned out_h = (orientation >= 5) ? w : h;
+
+    std::vector<Sample> base(pixels * base_channels);
     std::array<GainMapRange, 8> ranges{};
     std::vector<float> hdr_strip, sdr_strip;
 
     auto log_gain_rgb_at = [&](const float* hdr_px, const Sample* base_px, unsigned c) {
         const float alt = bounded_linear(hdr_px[c], kMaxLinear);
-        const float sdr = srgb_eotf(base_px[c] / sample_max);
-        return std::log2((alt + kJxlGainOffset) / (sdr + kJxlGainOffset));
+        return std::log2(alt + kJxlGainOffset) - log2_lut[base_px[c]];
     };
     auto log_gain_mono_at = [&](const float* hdr_px, const Sample* base_px) {
         const float alt = yr * bounded_linear(hdr_px[0], kMaxLinear) +
                           yg * bounded_linear(hdr_px[1], kMaxLinear) +
                           yb * bounded_linear(hdr_px[2], kMaxLinear);
-        const float sdr = yr * srgb_eotf(base_px[0] / sample_max) +
-                          yg * srgb_eotf(base_px[1] / sample_max) +
-                          yb * srgb_eotf(base_px[2] / sample_max);
+        const float sdr = yr * lin_lut[base_px[0]] +
+                          yg * lin_lut[base_px[1]] +
+                          yb * lin_lut[base_px[2]];
         return std::log2((alt + kJxlGainOffset) / (sdr + kJxlGainOffset));
     };
 
     const bool one_pass = (scale >= 2);
+    const bool direct_orient = one_pass && (orientation != 1);
     std::vector<float> log_gain_avg;
     if (one_pass) log_gain_avg.assign(map_pixels * map_channels, 0.f);
 
@@ -818,21 +870,25 @@ int encode_jxl_with_gain_map_streaming(
                         std::array<float, 3> sum{};
                         unsigned count = 0;
                         for (unsigned row = sy; row < sy_end; ++row) {
-                            const unsigned dy = row - y0;
-                            const size_t global_row = size_t(row) * w;
-                            const size_t strip_row = size_t(dy) * w;
+                            const unsigned dy_s = row - y0;
+                            const size_t strip_row = size_t(dy_s) * w;
                             for (unsigned col = sx; col < sx_end; ++col) {
-                                const size_t gi = (global_row + col) * 4;
+                                unsigned bx = col, by = row;
+                                if (direct_orient) map_oriented_coord(col, row, w, h, orientation, bx, by);
+                                const size_t gi = (size_t(by) * out_w + bx) * base_channels;
                                 const size_t si = (strip_row + col) * 4;
                                 const float* hdr_px = hdr_strip.data() + si;
                                 const float* sdr_px = sdr_strip.data() + si;
                                 Sample* base_px = base.data() + gi;
-                                const float alpha = bounded_linear(hdr_px[3], 1.f);
-                                const Sample packed_alpha = static_cast<Sample>(std::lround(alpha * sample_max));
-                                if (packed_alpha != sample_max) range.opaque = false;
-                                base_px[3] = packed_alpha;
+                                Sample packed_alpha = sample_max;
+                                if (!omit_alpha) {
+                                    const float alpha = bounded_linear(hdr_px[3], 1.f);
+                                    packed_alpha = round_nonneg<Sample>(alpha * sample_max);
+                                    if (packed_alpha != sample_max) range.opaque = false;
+                                    base_px[3] = packed_alpha;
+                                }
                                 for (unsigned c = 0; c < 3; ++c) {
-                                    base_px[c] = static_cast<Sample>(std::lround(srgb_oetf(sdr_px[c]) * sample_max));
+                                    base_px[c] = round_nonneg<Sample>(srgb_oetf(sdr_px[c]) * sample_max);
                                     if (!packed_alpha) continue;
                                     range.peak = std::max(range.peak, bounded_linear(hdr_px[c], kMaxLinear));
                                 }
@@ -867,17 +923,20 @@ int encode_jxl_with_gain_map_streaming(
                     const size_t global_row = size_t(y0 + dy) * w;
                     const size_t strip_row = size_t(dy) * w;
                     for (unsigned x = 0; x < w; ++x) {
-                        const size_t gi = (global_row + x) * 4;
+                        const size_t gi = (global_row + x) * base_channels;
                         const size_t si = (strip_row + x) * 4;
                         const float* hdr_px = hdr_strip.data() + si;
                         const float* sdr_px = sdr_strip.data() + si;
                         Sample* base_px = base.data() + gi;
-                        const float alpha = bounded_linear(hdr_px[3], 1.f);
-                        const Sample packed_alpha = static_cast<Sample>(std::lround(alpha * sample_max));
-                        if (packed_alpha != sample_max) range.opaque = false;
-                        base_px[3] = packed_alpha;
+                        Sample packed_alpha = sample_max;
+                        if (!omit_alpha) {
+                            const float alpha = bounded_linear(hdr_px[3], 1.f);
+                            packed_alpha = round_nonneg<Sample>(alpha * sample_max);
+                            if (packed_alpha != sample_max) range.opaque = false;
+                            base_px[3] = packed_alpha;
+                        }
                         for (unsigned c = 0; c < 3; ++c) {
-                            base_px[c] = static_cast<Sample>(std::lround(srgb_oetf(sdr_px[c]) * sample_max));
+                            base_px[c] = round_nonneg<Sample>(srgb_oetf(sdr_px[c]) * sample_max);
                             if (!packed_alpha) continue;
                             range.peak = std::max(range.peak, bounded_linear(hdr_px[c], kMaxLinear));
                             if (rgb_map) {
@@ -946,8 +1005,8 @@ int encode_jxl_with_gain_map_streaming(
                     const float avg = log_gain_avg[i * map_channels + c];
                     const float span = range.max[c] - range.min[c];
                     const float code = span > 0.f ? std::clamp((avg - range.min[c]) / span, 0.f, 1.f) : 0.f;
-                    if (eight_bit) gain8[i * map_channels + c] = static_cast<uint8_t>(std::lround(code * 255.f));
-                    else gain16[i * map_channels + c] = static_cast<uint16_t>(std::lround(code * 65535.f));
+                    if (eight_bit) gain8[i * map_channels + c] = round_nonneg<uint8_t>(code * 255.f);
+                    else gain16[i * map_channels + c] = round_nonneg<uint16_t>(code * 65535.f);
                 }
             }
         });
@@ -963,18 +1022,19 @@ int encode_jxl_with_gain_map_streaming(
                     const size_t strip_row = size_t(dy) * w;
                     for (unsigned x = 0; x < w; ++x) {
                         const size_t i = global_row + x;
-                        const size_t gi = i * 4;
+                        const size_t gi = i * base_channels;
                         const size_t si = (strip_row + x) * 4;
+                        const bool active = omit_alpha || base[gi + 3] != 0;
                         for (unsigned c = 0; c < map_channels; ++c) {
                             float avg = 0.f;
-                            if (base[gi + 3]) {
+                            if (active) {
                                 avg = rgb_map ? log_gain_rgb_at(hdr_strip.data() + si, base.data() + gi, c)
                                               : log_gain_mono_at(hdr_strip.data() + si, base.data() + gi);
                             }
                             const float span = range.max[c] - range.min[c];
                             const float code = span > 0.f ? std::clamp((avg - range.min[c]) / span, 0.f, 1.f) : 0.f;
-                            if (eight_bit) gain8[i * map_channels + c] = static_cast<uint8_t>(std::lround(code * 255.f));
-                            else gain16[i * map_channels + c] = static_cast<uint16_t>(std::lround(code * 65535.f));
+                            if (eight_bit) gain8[i * map_channels + c] = round_nonneg<uint8_t>(code * 255.f);
+                            else gain16[i * map_channels + c] = round_nonneg<uint16_t>(code * 65535.f);
                         }
                     }
                 }
@@ -982,6 +1042,15 @@ int encode_jxl_with_gain_map_streaming(
         }
         std::vector<float>().swap(hdr_strip);
         if (release_source) release_source();
+    }
+
+    if (orientation != 1) {
+        if (!one_pass) {
+            unsigned bw = w, bh = h;
+            orient_image(base, bw, bh, orientation, base_channels);
+        }
+        if (eight_bit) orient_image(gain8, map_w, map_h, orientation, map_channels);
+        else orient_image(gain16, map_w, map_h, orientation, map_channels);
     }
 
     const float gm_distance = quality.gain_map.distance >= 0.f ? quality.gain_map.distance
@@ -1024,7 +1093,14 @@ int encode_jxl_with_gain_map_streaming(
 
     StillSourceColor base_color;
     const StillSourceColor* base_color_ptr = nullptr;
-    if (range.opaque && !quality.remove_alpha) {
+    if (omit_alpha) {
+        base_color.channels = 3;
+        base_color.bits = sizeof(Sample) * 8;
+        base_color.primaries = gamut == UHDR_CG_BT_2100 ? 9 : gamut == UHDR_CG_DISPLAY_P3 ? 12 : 1;
+        base_color.transfer = JXL_TRANSFER_FUNCTION_SRGB;
+        base_color.intensity_target = kSdrWhiteNits;
+        base_color_ptr = &base_color;
+    } else if (range.opaque) {
         for (size_t i = 0; i < pixels; ++i) {
             base[i*3+0] = base[i*4+0];
             base[i*3+1] = base[i*4+1];
@@ -1039,7 +1115,7 @@ int encode_jxl_with_gain_map_streaming(
         base_color.intensity_target = kSdrWhiteNits;
         base_color_ptr = &base_color;
     }
-    return encode_jxl_pixels(w, h, JxlPixels(base), gamut, path, quality, base_type,
+    return encode_jxl_pixels(out_w, out_h, JxlPixels(base), gamut, path, quality, base_type,
         JXL_TRANSFER_FUNCTION_SRGB, kSdrWhiteNits, base_color_ptr, &box);
 }
 } // namespace
@@ -1056,8 +1132,9 @@ int encode_jxl_gain_map_streaming(
     unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
     StillEncodeQuality quality,
     const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
-    const std::function<void()>& release_source) {
+    const std::function<void()>& release_source,
+    bool source_opaque, unsigned orientation) {
     if (!path || !read_strip || !fits_working_image(w, h)) return -60;
-    if (quality.source_bits > 8) return encode_jxl_with_gain_map_streaming<uint16_t>(w, h, gamut, path, quality, read_strip, release_source);
-    return encode_jxl_with_gain_map_streaming<uint8_t>(w, h, gamut, path, quality, read_strip, release_source);
+    if (quality.source_bits > 8) return encode_jxl_with_gain_map_streaming<uint16_t>(w, h, gamut, path, quality, read_strip, release_source, source_opaque, orientation);
+    return encode_jxl_with_gain_map_streaming<uint8_t>(w, h, gamut, path, quality, read_strip, release_source, source_opaque, orientation);
 }

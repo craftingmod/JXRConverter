@@ -91,21 +91,44 @@ void orient_image(std::vector<Sample>& pixels, unsigned& width, unsigned& height
     const unsigned w=width,h=height;
     if(orientation>=5)std::swap(width,height);
     std::vector<Sample> oriented(pixels.size());
-    hdr_parallel_pixels(h,hdr_pixel_jobs(size_t(w)*h),[&](size_t begin,size_t end,unsigned) {
-        for(unsigned y=begin;y<end;++y)for(unsigned x=0;x<w;++x) {
-            unsigned dx=x,dy=y;
-            switch(orientation) {
-            case 2:dx=w-1-x;break;
-            case 3:dx=w-1-x;dy=h-1-y;break;
-            case 4:dy=h-1-y;break;
-            case 5:dx=y;dy=x;break;
-            case 6:dx=h-1-y;dy=x;break;
-            case 7:dx=h-1-y;dy=w-1-x;break;
-            case 8:dx=y;dy=w-1-x;break;
+    if (orientation >= 5) {
+        constexpr unsigned kTile = 32u;
+        const unsigned tile_rows = (h + kTile - 1u) / kTile;
+        hdr_parallel_pixels(tile_rows, hdr_pixel_jobs(size_t(w) * h), [&](size_t begin, size_t end, unsigned) {
+            for (unsigned ty = unsigned(begin); ty < end; ++ty) {
+                const unsigned y0 = ty * kTile;
+                const unsigned y1 = std::min(y0 + kTile, h);
+                for (unsigned x0 = 0; x0 < w; x0 += kTile) {
+                    const unsigned x1 = std::min(x0 + kTile, w);
+                    for (unsigned y = y0; y < y1; ++y) {
+                        for (unsigned x = x0; x < x1; ++x) {
+                            unsigned dx = x, dy = y;
+                            switch (orientation) {
+                            case 5: dx = y; dy = x; break;
+                            case 6: dx = h - 1 - y; dy = x; break;
+                            case 7: dx = h - 1 - y; dy = w - 1 - x; break;
+                            case 8: dx = y; dy = w - 1 - x; break;
+                            }
+                            std::copy_n(pixels.data() + (size_t(y) * w + x) * samples_per_pixel, samples_per_pixel,
+                                        oriented.data() + (size_t(dy) * width + dx) * samples_per_pixel);
+                        }
+                    }
+                }
             }
-            std::copy_n(pixels.data()+(size_t(y)*w+x)*samples_per_pixel,samples_per_pixel,
-                        oriented.data()+(size_t(dy)*width+dx)*samples_per_pixel);
-        }
-    });
+        });
+    } else {
+        hdr_parallel_pixels(h,hdr_pixel_jobs(size_t(w)*h),[&](size_t begin,size_t end,unsigned) {
+            for(unsigned y=begin;y<end;++y)for(unsigned x=0;x<w;++x) {
+                unsigned dx=x,dy=y;
+                switch(orientation) {
+                case 2:dx=w-1-x;break;
+                case 3:dx=w-1-x;dy=h-1-y;break;
+                case 4:dy=h-1-y;break;
+                }
+                std::copy_n(pixels.data()+(size_t(y)*w+x)*samples_per_pixel,samples_per_pixel,
+                            oriented.data()+(size_t(dy)*width+dx)*samples_per_pixel);
+            }
+        });
+    }
     pixels.swap(oriented);
 }
