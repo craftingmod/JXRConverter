@@ -68,6 +68,14 @@ struct RawControls {
     bool auto_exposure = false; // Meter scene-linear pixels before the camera look; exposure adds compensation.
     bool auto_exposure_protect_highlights = true; // Limit automatic brightening using RGB highlights.
 };
+enum class FlipMode : uint8_t { none, horizontal, vertical, both };
+struct CropRect {
+    unsigned x = 0;
+    unsigned y = 0;
+    unsigned width = 0;
+    unsigned height = 0;
+    bool active() const { return width > 0 || height > 0; }
+};
 struct Options {
     Mode mode = Mode::preserve;
     Target target = Target::avif;
@@ -96,6 +104,9 @@ struct Options {
     unsigned post_max_width = 0; // Post-tone-map max width in display orientation (0 = unlimited).
     unsigned post_max_height = 0; // Post-tone-map max height in display orientation (0 = unlimited).
     uint64_t post_max_resolution = 0; // Post-tone-map max pixel count width*height (0 = unlimited).
+    CropRect crop; // Process mode: crop in EXIF-normalized coordinates before rotate/flip/resize.
+    unsigned rotate_degrees = 0; // Process mode: clockwise rotation (0, 90, 180, or 270).
+    FlipMode flip = FlipMode::none; // Process mode: flip applied after crop and rotate.
     unsigned threads = 0; // Per-conversion codec budget; 0 uses automatic defaults.
     bool jpeg_transcoding = false; // Eligible SDR JPEG coefficients to JXL, without exposure/resizing.
     TransparencyBackground transparency_background = TransparencyBackground::black; // Background for JPEG; remove_alpha choices flatten every format in linear light.

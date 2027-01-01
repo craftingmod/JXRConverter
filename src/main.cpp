@@ -70,6 +70,9 @@ SDR tone curve:
   --sdr-color-mapping max-rgb|luminance|per-channel|ictcp  Default: luminance
 Pixel processing:
   --exposure -3..3              Non-RAW linear-light exposure in stops
+  --crop WxH+X+Y                Crop in EXIF-normalized pixels (before rotate/flip/resize)
+  --rotate 0|90|180|270         Rotate clockwise in degrees (after crop)
+  --flip horizontal|vertical|both  Flip pixels (aliases: h|v|both; after rotate)
   --max-edge PIXELS|WxH         Limit edge(s) without upscaling or changing color (0 = unlimited)
   --max-resolution PIXELS|NMP   Limit total pixels (e.g. 2000000 or 12MP; 0 = unlimited)
   --post-max-edge PIXELS|WxH    Limit edge(s) after tone mapping, keeping cached float32 pixels (0 = unlimited)
@@ -179,6 +182,7 @@ bool requires_process_mode(const jxrc::Options& o) {
     if(o.image_gamma!=jxrc::SdrVideoGamma::automatic)return true;
     if(o.gain_map.explicitly_set()||o.quality.downsize_gainmap)return true;
     if(o.srgb_clamp||o.exposure!=0.f||o.sdr_tone_map||!o.extended_bt2020)return true;
+    if(o.crop.active()||o.rotate_degrees!=0||o.flip!=jxrc::FlipMode::none)return true;
     if(o.max_edge||o.max_width||o.max_height||o.max_resolution||
        o.post_max_edge||o.post_max_width||o.post_max_height||o.post_max_resolution)return true;
     const jxrc::RawControls d{};
@@ -322,6 +326,16 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--no-convert-gamut")o.convert_gamut=false;
         else if(arg=="--no-extended-bt2020")o.extended_bt2020=false;
         else if(arg=="--exposure")o.exposure=number(value());
+        else if(arg=="--crop"){parse_crop_spec(value(),o.crop.x,o.crop.y,o.crop.width,o.crop.height);}
+        else if(arg=="--rotate"){
+            const int deg=integer(value());
+            if(deg!=0&&deg!=90&&deg!=180&&deg!=270)throw std::invalid_argument("--rotate must be 0, 90, 180, or 270");
+            o.rotate_degrees=static_cast<unsigned>(deg);
+        }
+        else if(arg=="--flip")o.flip=choice<jxrc::FlipMode>(value(),{
+            {"horizontal",jxrc::FlipMode::horizontal},{"h",jxrc::FlipMode::horizontal},
+            {"vertical",jxrc::FlipMode::vertical},{"v",jxrc::FlipMode::vertical},
+            {"both",jxrc::FlipMode::both}});
         else if(arg=="--max-edge"){parse_max_edge_spec(value(),o.max_edge,o.max_width,o.max_height);}
         else if(arg=="--max-resolution"){o.max_resolution=parse_max_resolution_spec(value());}
         else if(arg=="--post-max-edge"){parse_max_edge_spec(value(),o.post_max_edge,o.post_max_width,o.post_max_height);}

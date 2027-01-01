@@ -137,3 +137,34 @@ inline uint64_t parse_max_resolution_spec(const std::string& spec) {
     }
     return static_cast<uint64_t>(std::stoull(spec));
 }
+
+inline unsigned parse_crop_coord(const std::string& s, const char* label) {
+    if (s.empty() || s[0] == '-' || s[0] == '+')
+        throw std::invalid_argument(std::string("Invalid ") + label + ": " + s);
+    for (unsigned char c : s) {
+        if (c < '0' || c > '9')
+            throw std::invalid_argument(std::string("Invalid ") + label + ": " + s);
+    }
+    const unsigned long long v = std::stoull(s);
+    if (v > 65535ull)
+        throw std::invalid_argument(std::string(label) + " must be between 0 and 65535");
+    return static_cast<unsigned>(v);
+}
+
+inline void parse_crop_spec(const std::string& spec, unsigned& x, unsigned& y, unsigned& w, unsigned& h) {
+    if (spec.empty()) throw std::invalid_argument("--crop cannot be empty");
+    const size_t x_pos = spec.find_first_of("xX");
+    const size_t plus1 = spec.find('+');
+    const size_t plus2 = (plus1 == std::string::npos) ? std::string::npos : spec.find('+', plus1 + 1);
+    if (x_pos == std::string::npos || plus1 == std::string::npos || plus2 == std::string::npos ||
+        x_pos >= plus1 || spec.find('+', plus2 + 1) != std::string::npos ||
+        spec.find_first_of("xX", x_pos + 1) != std::string::npos) {
+        throw std::invalid_argument("Invalid --crop format (expected WxH+X+Y): " + spec);
+    }
+    w = parse_crop_coord(spec.substr(0, x_pos), "crop width");
+    h = parse_crop_coord(spec.substr(x_pos + 1, plus1 - x_pos - 1), "crop height");
+    x = parse_crop_coord(spec.substr(plus1 + 1, plus2 - plus1 - 1), "crop x");
+    y = parse_crop_coord(spec.substr(plus2 + 1), "crop y");
+    if (!w || !h)
+        throw std::invalid_argument("Crop width and height must be positive");
+}

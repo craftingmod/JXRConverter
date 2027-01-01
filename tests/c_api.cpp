@@ -190,7 +190,7 @@ int main() {
         };
         check_resize("{\"target\":\"png\",\"mode\":\"process\",\"maxEdge\":\"2x0\"}", 2, 2);
         check_resize("{\"target\":\"png\",\"mode\":\"process\",\"maxEdge\":\"0x2\"}", 2, 2);
-        check_resize("{\"target\":\"png\",\"mode\":\"process\",\"maxEdge\":\"0x0\"}", 4, 4);
+        check_resize("{\"target\":\"png\",\"mode\":\"process\",\"maxEdge\":\"0x0\"}", 16, 16);
         check_resize("{\"target\":\"png\",\"mode\":\"process\",\"maxResolution\":4}", 2, 2);
         check_resize("{\"target\":\"png\",\"mode\":\"process\",\"maxResolution\":\"0.000004MP\"}", 2, 2);
         check_resize("{\"target\":\"png\",\"mode\":\"process\",\"maxEdge\":\"3x4\",\"maxResolution\":4}", 2, 2);
@@ -201,6 +201,38 @@ int main() {
             "{\"target\":\"png\",\"mode\":\"process\",\"maxEdge\":\"-1x10\"}",
             "{\"target\":\"png\",\"mode\":\"process\",\"maxResolution\":\"abcMP\"}",
             "{\"target\":\"png\",\"mode\":\"process\",\"maxResolution\":-5}"
+        }) {
+            jxrc_buffer_result_t bad{};
+            const auto rc = jxrc_convert_bytes(bmp_bytes.data(), bmp_bytes.size(), bad_json, nullptr, &bad);
+            assert(rc == JXRC_ERR_INVALID_ARG);
+            jxrc_free_result(&bad);
+        }
+    }
+
+    // 4c. Geometry transforms (crop -> rotate -> flip -> resize)
+    {
+        auto check_geom = [&](const char* opts_json, int exp_w, int exp_h) {
+            jxrc_buffer_result_t res{};
+            const auto rc = jxrc_convert_bytes(bmp_bytes.data(), bmp_bytes.size(), opts_json, nullptr, &res);
+            assert(rc == JXRC_OK);
+            assert(res.meta_json != nullptr);
+            const std::string meta(res.meta_json);
+            const std::string needle_w = "\"width\":" + std::to_string(exp_w);
+            const std::string needle_h = "\"height\":" + std::to_string(exp_h);
+            assert(meta.find(needle_w) != std::string::npos);
+            assert(meta.find(needle_h) != std::string::npos);
+            jxrc_free_result(&res);
+        };
+        check_geom("{\"target\":\"png\",\"mode\":\"process\",\"crop\":\"8x6+2+1\"}", 8, 6);
+        check_geom("{\"target\":\"png\",\"mode\":\"process\",\"crop\":{\"left\":2,\"top\":1,\"width\":8,\"height\":6},\"rotate\":90,\"flip\":\"horizontal\"}", 6, 8);
+        check_geom("{\"target\":\"png\",\"mode\":\"process\",\"crop\":\"8x6+2+1\",\"rotate\":270,\"flip\":\"both\",\"maxEdge\":4}", 3, 4);
+
+        for (const char* bad_json : {
+            "{\"target\":\"png\",\"mode\":\"preserve\",\"rotate\":90}",
+            "{\"target\":\"png\",\"mode\":\"process\",\"rotate\":45}",
+            "{\"target\":\"png\",\"mode\":\"process\",\"flip\":\"diag\"}",
+            "{\"target\":\"png\",\"mode\":\"process\",\"crop\":\"8x6\"}",
+            "{\"target\":\"png\",\"mode\":\"process\",\"crop\":\"10x10+10+0\"}"
         }) {
             jxrc_buffer_result_t bad{};
             const auto rc = jxrc_convert_bytes(bmp_bytes.data(), bmp_bytes.size(), bad_json, nullptr, &bad);

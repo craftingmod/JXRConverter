@@ -544,6 +544,31 @@ jxrc::Options parse_options_json(const char* options_json) {
             }
         } else if (k == "exposure") {
             o.exposure = static_cast<float>(v.as_double("exposure"));
+        } else if (k == "crop") {
+            if (v.is_string()) {
+                parse_crop_spec(v.as_string("crop"), o.crop.x, o.crop.y, o.crop.width, o.crop.height);
+            } else {
+                const auto& co = v.as_object("crop");
+                for (const auto& [ck, cv] : co) {
+                    if (ck == "x" || ck == "left") o.crop.x = cv.as_uint("crop.x");
+                    else if (ck == "y" || ck == "top") o.crop.y = cv.as_uint("crop.y");
+                    else if (ck == "width" || ck == "w") o.crop.width = cv.as_uint("crop.width");
+                    else if (ck == "height" || ck == "h") o.crop.height = cv.as_uint("crop.height");
+                    else throw std::invalid_argument("Unknown crop option: " + ck);
+                }
+            }
+        } else if (k == "rotate" || k == "rotateDegrees" || k == "rotate_degrees") {
+            const int deg = v.as_int("rotate");
+            if (deg != 0 && deg != 90 && deg != 180 && deg != 270)
+                throw std::invalid_argument("rotate must be 0, 90, 180, or 270");
+            o.rotate_degrees = static_cast<unsigned>(deg);
+        } else if (k == "flip") {
+            const auto& s = v.as_string("flip");
+            if (s == "none") o.flip = jxrc::FlipMode::none;
+            else if (s == "horizontal" || s == "h") o.flip = jxrc::FlipMode::horizontal;
+            else if (s == "vertical" || s == "v") o.flip = jxrc::FlipMode::vertical;
+            else if (s == "both") o.flip = jxrc::FlipMode::both;
+            else throw std::invalid_argument("Unknown flip mode: " + s);
         } else if (k == "sdrToneMap" || k == "sdr_tone_map") {
             o.sdr_tone_map = v.as_bool("sdrToneMap");
         } else if (k == "sdrToneMapper" || k == "sdr_tone_mapper") {
