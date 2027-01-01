@@ -69,7 +69,7 @@ struct CompactGainCodes {
         return depth == 8 ? unsigned(u8[idx]) : unsigned(u16[idx]);
     }
     float at(size_t pixel, unsigned c) const {
-        if (external) return (*external)[pixel * 3 + c];
+        if (external) return (*external)[pixel * channels + (channels == 1 ? 0 : c)];
         return raw(pixel, c) / maximum;
     }
 };
@@ -148,11 +148,12 @@ avifColorPrimaries gamut_to_cp(uhdr_color_gamut_t g) {
     return g==UHDR_CG_BT_2100?AVIF_COLOR_PRIMARIES_BT2020:
         g==UHDR_CG_DISPLAY_P3?AVIF_COLOR_PRIMARIES_SMPTE432:AVIF_COLOR_PRIMARIES_BT709;
 }
+template<class SdrSample>
 bool apply_gain_map_f32(std::vector<float>& linear,unsigned w,unsigned h,const avifGainMap* gain,
                         const CompactGainCodes& codes,unsigned gw,unsigned gh,bool native,unsigned gainMax,
                         float hdrWeight,float sdrWeight,const skcms_Matrix3x3& outputMatrix,
                         avifColorPrimaries outputCp,std::vector<float>& rgba,uhdr_color_gamut_t& gamut,
-                        std::vector<float>* sdr) {
+                        std::vector<SdrSample>* sdr) {
     const size_t count=size_t(w)*h;
     float lo[3],hi[3],gamma[3],baseOffset[3],altOffset[3];
     for(unsigned c=0;c<3;++c) {
@@ -177,7 +178,7 @@ bool apply_gain_map_f32(std::vector<float>& linear,unsigned w,unsigned h,const a
     const bool resample=!native&&!codes.empty();
     std::vector<GainCoordinate> columns(resample?w:0);
     if(resample)for(unsigned x=0;x<w;++x)columns[x]=gain_coordinate(x,gw,w);
-    std::vector<float> paired(sdr?count*4:0);std::atomic_bool valid{true};
+    std::vector<SdrSample> paired(sdr?count*4:0);std::atomic_bool valid{true};
     hdr_parallel_pixels(h,hdr_pixel_jobs(count),[&](size_t begin,size_t end,unsigned){
         for(unsigned y=unsigned(begin);y<end;++y) {
             const auto row=resample?gain_coordinate(y,gh,h):GainCoordinate{};
@@ -198,7 +199,14 @@ bool apply_gain_map_f32(std::vector<float>& linear,unsigned w,unsigned h,const a
                     convert(outputMatrix,out);out[3]=p[3];
                     for(unsigned c=0;c<4;++c)if(!std::isfinite(out[c]))valid=false;
                 };
-                if(sdr)apply(sdrWeight,paired.data()+at,sdrBoost);
+                if(sdr) {
+                    float sdr_px[4];
+                    apply(sdrWeight,sdr_px,sdrBoost);
+                    for(unsigned c=0;c<4;++c) {
+                        if constexpr(std::is_same_v<SdrSample,float>)paired[at+c]=sdr_px[c];
+                        else paired[at+c]=float_to_half(sdr_px[c]);
+                    }
+                }
                 float hdr[4];apply(hdrWeight,hdr,hdrBoost);std::copy_n(hdr,4,p);
             }
         }
@@ -207,22 +215,13 @@ bool apply_gain_map_f32(std::vector<float>& linear,unsigned w,unsigned h,const a
     rgba.swap(linear);if(sdr)sdr->swap(paired);
     gamut=outputCp==9?UHDR_CG_BT_2100:outputCp==12?UHDR_CG_DISPLAY_P3:UHDR_CG_BT_709;return true;
 }
-}
 
-bool decode_gain_map_f32(const avifGainMap* gain,std::vector<float>& codes,unsigned& width,unsigned& height) {
-    codes.clear();width=height=0;if(!gain||!dimensions(gain->image))return false;
-    Rgb rgb(gain->image);if(!rgb.decode(gain->image))return false;
-    width=gain->image->width;height=gain->image->height;const float maximum=float((1u<<rgb.value.depth)-1);
-    codes.resize(size_t(width)*height*3);
-    hdr_parallel_pixels(height,hdr_pixel_jobs(size_t(width)*height),[&](size_t begin,size_t end,unsigned){
-        for(unsigned y=unsigned(begin);y<end;++y)for(unsigned x=0;x<width;++x)for(unsigned c=0;c<3;++c)
-            codes[(size_t(y)*width+x)*3+c]=rgb.code(x,y,c)/maximum;
-    });return true;
-}
-
-bool reconstruct_gain_map_f32(const avifImage* image,std::vector<float>& rgba,uhdr_color_gamut_t& gamut,std::vector<float>* sdr,const std::vector<float>* gainCodes) {
+template<class SdrSample>
+bool reconstruct_gain_map_impl(avifImage* image,std::vector<float>& rgba,uhdr_color_gamut_t& gamut,
+                               std::vector<SdrSample>* sdr,const std::vector<float>* gainCodes,
+                               bool release_source_planes) {
     if(!dimensions(image)||!image->gainMap||!dimensions(image->gainMap->image))return false;
-    const auto* gain=image->gainMap;avifDiagnostics diag{};
+    auto* gain=image->gainMap;avifDiagnostics diag{};
     if(avifGainMapValidateMetadata(gain,&diag)!=AVIF_RESULT_OK)return false;
     const float baseHead=float(fraction(gain->baseHdrHeadroom)),altHead=float(fraction(gain->alternateHdrHeadroom));
     if(!std::isfinite(baseHead)||!std::isfinite(altHead))return false;
@@ -297,25 +296,36 @@ bool reconstruct_gain_map_f32(const avifImage* image,std::vector<float>& rgba,uh
         convert_base_rows(base,0,0,h);
     }
     if(iccSource&&!transform_linear_rgba(linear.data(),count,sourceProfile,mathProfile))return false;
+    if(release_source_planes)avifImageFreePlanes(image,AVIF_PLANES_ALL);
     CompactGainCodes codes;
     unsigned gw=gain->image->width,gh=gain->image->height;
     if(gainCodes) {
-        if(gainCodes->size()!=size_t(gw)*gh*3)return false;
+        const size_t map_pixels=size_t(gw)*gh;
+        if(gainCodes->size()==map_pixels)codes.channels=1;
+        else if(gainCodes->size()==map_pixels*3)codes.channels=3;
+        else return false;
         for(float code:*gainCodes)if(!std::isfinite(code)||code<0||code>1)return false;
         codes.width=gw;codes.height=gh;codes.external=gainCodes;
     } else if((hdrWeight!=0||(sdr&&sdrWeight!=0))&&!decode_gain_map_compact(gain,codes))return false;
+    if(release_source_planes&&gain->image)avifImageFreePlanes(gain->image,AVIF_PLANES_ALL);
     // Native-resolution integer maps have a finite set of exact code values.
     const bool native=!gainCodes&&!codes.empty()&&gw==w&&gh==h;const unsigned gainMax=(1u<<gain->image->depth)-1;
     return apply_gain_map_f32(linear,w,h,gain,codes,gw,gh,native,gainMax,hdrWeight,sdrWeight,outputMatrix,outputCp,rgba,gamut,sdr);
 }
 
-bool reconstruct_gain_map_linear_f32(std::vector<float>& base_linear,unsigned w,unsigned h,
-                                     uhdr_color_gamut_t base_gamut,const avifGainMap* gain,
-                                     const std::vector<float>& gain_codes,unsigned gw,unsigned gh,
-                                     std::vector<float>& rgba,uhdr_color_gamut_t& gamut,
-                                     std::vector<float>* sdr) {
+template<class SdrSample>
+bool reconstruct_gain_map_linear_impl(std::vector<float>& base_linear,unsigned w,unsigned h,
+                                      uhdr_color_gamut_t base_gamut,const avifGainMap* gain,
+                                      const std::vector<float>& gain_codes,unsigned gw,unsigned gh,
+                                      std::vector<float>& rgba,uhdr_color_gamut_t& gamut,
+                                      std::vector<SdrSample>* sdr) {
     if(!w||!h||!fits_working_image(w,h)||!gw||!gh||!fits_working_image(gw,gh))return false;
-    if(base_linear.size()!=size_t(w)*h*4||gain_codes.size()!=size_t(gw)*gh*3)return false;
+    const size_t map_pixels=size_t(gw)*gh;
+    unsigned code_channels=0;
+    if(gain_codes.size()==map_pixels)code_channels=1;
+    else if(gain_codes.size()==map_pixels*3)code_channels=3;
+    else return false;
+    if(base_linear.size()!=size_t(w)*h*4)return false;
     if(!valid_gain_map_metadata(gain))return false;
     for(float code:gain_codes)if(!std::isfinite(code)||code<0.f||code>1.f)return false;
     const float baseHead=float(fraction(gain->baseHdrHeadroom)),altHead=float(fraction(gain->alternateHdrHeadroom));
@@ -340,6 +350,46 @@ bool reconstruct_gain_map_linear_f32(std::vector<float>& base_linear,unsigned w,
         });
     }
     CompactGainCodes codes;
-    codes.width=gw;codes.height=gh;codes.external=&gain_codes;
+    codes.width=gw;codes.height=gh;codes.channels=code_channels;codes.external=&gain_codes;
     return apply_gain_map_f32(base_linear,w,h,gain,codes,gw,gh,false,0,hdrWeight,sdrWeight,outputMatrix,outputCp,rgba,gamut,sdr);
+}
+}
+
+bool decode_gain_map_f32(const avifGainMap* gain,std::vector<float>& codes,unsigned& width,unsigned& height) {
+    codes.clear();width=height=0;if(!gain||!dimensions(gain->image))return false;
+    Rgb rgb(gain->image);if(!rgb.decode(gain->image))return false;
+    width=gain->image->width;height=gain->image->height;const float maximum=float((1u<<rgb.value.depth)-1);
+    codes.resize(size_t(width)*height*3);
+    hdr_parallel_pixels(height,hdr_pixel_jobs(size_t(width)*height),[&](size_t begin,size_t end,unsigned){
+        for(unsigned y=unsigned(begin);y<end;++y)for(unsigned x=0;x<width;++x)for(unsigned c=0;c<3;++c)
+            codes[(size_t(y)*width+x)*3+c]=rgb.code(x,y,c)/maximum;
+    });return true;
+}
+
+bool reconstruct_gain_map_f32(const avifImage* image,std::vector<float>& rgba,uhdr_color_gamut_t& gamut,std::vector<float>* sdr,const std::vector<float>* gainCodes) {
+    return reconstruct_gain_map_impl(const_cast<avifImage*>(image),rgba,gamut,sdr,gainCodes,false);
+}
+
+bool reconstruct_gain_map_f32(avifImage* image,std::vector<float>& rgba,uhdr_color_gamut_t& gamut,std::vector<float>* sdr,const std::vector<float>* gainCodes,bool release_source_planes) {
+    return reconstruct_gain_map_impl(image,rgba,gamut,sdr,gainCodes,release_source_planes);
+}
+
+bool reconstruct_gain_map_f32(avifImage* image,std::vector<float>& rgba,uhdr_color_gamut_t& gamut,std::vector<uint16_t>* sdr_f16,const std::vector<float>* gainCodes,bool release_source_planes) {
+    return reconstruct_gain_map_impl(image,rgba,gamut,sdr_f16,gainCodes,release_source_planes);
+}
+
+bool reconstruct_gain_map_linear_f32(std::vector<float>& base_linear,unsigned w,unsigned h,
+                                     uhdr_color_gamut_t base_gamut,const avifGainMap* gain,
+                                     const std::vector<float>& gain_codes,unsigned gw,unsigned gh,
+                                     std::vector<float>& rgba,uhdr_color_gamut_t& gamut,
+                                     std::vector<float>* sdr) {
+    return reconstruct_gain_map_linear_impl(base_linear,w,h,base_gamut,gain,gain_codes,gw,gh,rgba,gamut,sdr);
+}
+
+bool reconstruct_gain_map_linear_f32(std::vector<float>& base_linear,unsigned w,unsigned h,
+                                     uhdr_color_gamut_t base_gamut,const avifGainMap* gain,
+                                     const std::vector<float>& gain_codes,unsigned gw,unsigned gh,
+                                     std::vector<float>& rgba,uhdr_color_gamut_t& gamut,
+                                     std::vector<uint16_t>* sdr_f16) {
+    return reconstruct_gain_map_linear_impl(base_linear,w,h,base_gamut,gain,gain_codes,gw,gh,rgba,gamut,sdr_f16);
 }

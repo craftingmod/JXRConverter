@@ -796,10 +796,14 @@ std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_heif_avif(const ui
     const StillEncodeQuality exact(0);
     auto image=from_rgb(base.width,base.height,base.pixels.data(),base.bits>8,base.bits,base.primaries,base.transfer,exact);
     if(!image)throw std::runtime_error("Cannot pack HEIC source pixels");
+    std::vector<uint8_t>().swap(source.base.pixels);
     if(!base.icc.empty()&&avifImageSetProfileICC(image.get(),base.icc.data(),base.icc.size())!=AVIF_RESULT_OK)throw std::runtime_error("Cannot retain HEIC ICC");
     if(!base.exif.empty()&&avifImageSetMetadataExif(image.get(),base.exif.data(),base.exif.size())!=AVIF_RESULT_OK)throw std::runtime_error("Cannot retain HEIC EXIF");
-    if(!source.gain.pixels.empty()){
-        const auto& gain=source.gain;auto map=from_rgb(gain.width,gain.height,gain.pixels.data(),false,8,2,2,exact,true,true);
+    if(!source.gain.pixels.empty()||(source.gain.width&&source.gain.height)){
+        const auto& gain=source.gain;
+        Image map=!gain.pixels.empty()
+            ? from_rgb(gain.width,gain.height,gain.pixels.data(),false,8,2,2,exact,true,true)
+            : Image(avifImageCreate(gain.width,gain.height,8,AVIF_PIXEL_FORMAT_YUV400),avifImageDestroy);
         image->gainMap=avifGainMapCreate();if(!map||!image->gainMap)throw std::runtime_error("Cannot allocate HEIC gain map");
         image->gainMap->image=map.release();uhdr_gainmap_metadata_t metadata{};
         if(source.gain_metadata.has_values) {

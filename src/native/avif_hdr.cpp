@@ -208,13 +208,13 @@ bool scale_avif_to_max_edge(avifImage* image, unsigned max_edge) {
 
 // Reconstruct in F32 for every source gamut/depth, including ICC-tagged bases.
 // Half is a presentation conversion at the boundary, never a working raster.
-template<class Sample>
-bool apply_iso_gain_map(const avifImage* image,std::vector<Sample>& out,int* has_gain,
-                        int* transfer,uhdr_color_gamut_t* gamut,std::vector<float>* sdr=nullptr,const std::vector<float>* gainCodes=nullptr) {
+template<class Sample, class SdrSample = float>
+bool apply_iso_gain_map(avifImage* image,std::vector<Sample>& out,int* has_gain,
+                        int* transfer,uhdr_color_gamut_t* gamut,std::vector<SdrSample>* sdr=nullptr,const std::vector<float>* gainCodes=nullptr,bool release_source_planes=false) {
     std::vector<float> scratch;
     auto& pixels=[&]() -> std::vector<float>& {if constexpr(std::is_same_v<Sample,float>)return out;else return scratch;}();
     uhdr_color_gamut_t cg;
-    if(!reconstruct_gain_map_f32(image,pixels,cg,sdr,gainCodes))return false;
+    if(!reconstruct_gain_map_f32(image,pixels,cg,sdr,gainCodes,release_source_planes))return false;
     if constexpr(!std::is_same_v<Sample,float>) {
         out.resize(pixels.size());std::transform(pixels.begin(),pixels.end(),out.begin(),[](float v){return store_working<Sample>(sanitize_working<Sample>(v));});
     }
@@ -231,9 +231,9 @@ bool apply_iso_gain_map(const avifImage* image,std::vector<Sample>& out,int* has
  * @param out_cg libultrahdr gamut matching out_rgba (required for accurate encode).
  * @return 0 OK, non-zero on failure. Sets out_has_gainmap if libavif reports a gain map.
  */
-template<class Sample>
+template<class Sample, class SdrSample = float>
 int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned& w,unsigned& h,
-                        int* out_has_gainmap,int* out_transfer,uhdr_color_gamut_t* out_cg,unsigned max_edge,std::vector<float>* sdr=nullptr,const std::vector<float>* gainCodes=nullptr) {
+                        int* out_has_gainmap,int* out_transfer,uhdr_color_gamut_t* out_cg,unsigned max_edge,std::vector<SdrSample>* sdr=nullptr,const std::vector<float>* gainCodes=nullptr,bool release_source_planes=false) {
     avifResult r=AVIF_RESULT_OK;
     if (!image || image->width == 0 || image->height == 0) {
         return -6;
@@ -275,7 +275,7 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
     w = image->width;
     h = image->height;
 
-    if (apply_iso_gain_map(image, out_rgba, out_has_gainmap, out_transfer, out_cg,sdr,gainCodes)) {
+    if (apply_iso_gain_map(image, out_rgba, out_has_gainmap, out_transfer, out_cg, sdr, gainCodes, release_source_planes)) {
         return 0;
     }
     // An advertised HDR rendition must not silently become an SDR base when
@@ -470,11 +470,11 @@ int linearize_avif_image(avifImage* image,std::vector<Sample>& out_rgba,unsigned
     return 0;
 }
 
-template<class Sample>
+template<class Sample, class SdrSample = float>
 int decode_avif_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rgba,
                               unsigned& w, unsigned& h, int* out_has_gainmap,
                               int* out_transfer /* 16=PQ, 18=HLG, else other */,
-                              uhdr_color_gamut_t* out_cg, unsigned max_edge, std::vector<uint8_t>* out_exif = nullptr,std::vector<float>* sdr=nullptr,bool base_only=false,
+                              uhdr_color_gamut_t* out_cg, unsigned max_edge, std::vector<uint8_t>* out_exif = nullptr,std::vector<SdrSample>* sdr=nullptr,bool base_only=false,
                               const AnimationFrameReader* frames=nullptr,const std::function<bool()>& cancelled={}) {
     if (out_exif) out_exif->clear();
     if (out_has_gainmap) *out_has_gainmap = 0;
@@ -531,7 +531,7 @@ int decode_avif_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_r
             avifGainMapDestroy(dec->image->gainMap);
             dec->image->gainMap=nullptr;
         }
-        const int result=linearize_avif_image(dec->image,out_rgba,w,h,out_has_gainmap,out_transfer,out_cg,max_edge,sdr);
+        const int result=linearize_avif_image(dec->image,out_rgba,w,h,out_has_gainmap,out_transfer,out_cg,max_edge,sdr,nullptr,!frames);
         if(result!=0)return result;
         if constexpr (!std::is_same_v<Sample,float>) {
             if(max_edge&&std::max(w,h)>max_edge)scale_rgba_f16_max_edge(out_rgba,w,h,max_edge);
@@ -565,7 +565,7 @@ int decode_avif_animation(const uint8_t* data,size_t size,const AnimationFrameRe
         orient_image(image.floating_pixels,image.width,image.height,orientation);
         frames(std::move(frame));
     };
-    return decode_avif_impl(data,size,rgba,w,h,nullptr,nullptr,&gamut,0,&exif,nullptr,false,&oriented,cancelled);
+    return decode_avif_impl(data,size,rgba,w,h,nullptr,nullptr,&gamut,0,&exif,static_cast<std::vector<float>*>(nullptr),false,&oriented,cancelled);
 }
 
 int decode_avif_to_linear_f16(const uint8_t* data,size_t size,std::vector<uint16_t>& rgba,unsigned& w,unsigned& h,
@@ -578,16 +578,24 @@ int decode_avif_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>
     return decode_avif_impl(data,size,rgba,w,h,gain,transfer,gamut,edge,exif,sdr);
 }
 
-template<class Sample>
+int decode_avif_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,
+    int* gain,int* transfer,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<uint16_t>* sdr_f16,unsigned edge) {
+    return decode_avif_impl(data,size,rgba,w,h,gain,transfer,gamut,edge,exif,sdr_f16);
+}
+
+template<class Sample, class SdrSample = float>
 int decode_heif_linear(const uint8_t* data,size_t size,std::vector<Sample>& rgba,unsigned& w,unsigned& h,
-    uhdr_color_gamut_t* gamut,unsigned edge,std::vector<uint8_t>* exif,std::vector<float>* sdr=nullptr) {
+    uhdr_color_gamut_t* gamut,unsigned edge,std::vector<uint8_t>* exif,std::vector<SdrSample>* sdr=nullptr) {
     std::vector<float> gainCodes;auto image=decode_heif_avif(data,size,std::is_same_v<Sample,float>?0:edge,nullptr,nullptr,&gainCodes);
     if(exif){exif->clear();if(image->exif.size)exif->assign(image->exif.data,image->exif.data+image->exif.size);}
     int gain=0,transfer=0;
-    return linearize_avif_image(image.get(),rgba,w,h,&gain,&transfer,gamut,edge,sdr,gainCodes.empty()?nullptr:&gainCodes);
+    return linearize_avif_image(image.get(),rgba,w,h,&gain,&transfer,gamut,edge,sdr,gainCodes.empty()?nullptr:&gainCodes,true);
 }
 int decode_heif_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<float>* sdr,unsigned edge) {
     return decode_heif_linear(data,size,rgba,w,h,gamut,edge,exif,sdr);
+}
+int decode_heif_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif,std::vector<uint16_t>* sdr_f16,unsigned edge) {
+    return decode_heif_linear(data,size,rgba,w,h,gamut,edge,exif,sdr_f16);
 }
 int decode_heif_to_linear_f16(const uint8_t* data,size_t size,std::vector<uint16_t>& rgba,unsigned& w,unsigned& h,uhdr_color_gamut_t* gamut,unsigned edge) {
     return decode_heif_linear(data,size,rgba,w,h,gamut,edge,nullptr);
@@ -627,7 +635,7 @@ void cicp_rgb_to_linear(const uint8_t* codes,size_t count,unsigned bits,unsigned
 int decode_gain_map_base_f32(const uint8_t* data,size_t size,int kind,std::vector<float>& rgba,unsigned& w,unsigned& h,
                             uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif) {
     int gain=0,transfer=0;
-    if(kind==1)return decode_avif_impl(data,size,rgba,w,h,&gain,&transfer,gamut,0,exif,nullptr,true);
+    if(kind==1)return decode_avif_impl(data,size,rgba,w,h,&gain,&transfer,gamut,0,exif,static_cast<std::vector<float>*>(nullptr),true);
     if(kind==3)return decode_jxl_base_to_linear_f32(data,size,rgba,w,h,gamut,exif);
     auto image=kind==0?decode_jpeg_gain_map(data,size):decode_heif_avif(data,size,0);
     if(!image)return -6;

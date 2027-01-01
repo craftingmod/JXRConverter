@@ -360,7 +360,7 @@ bool decode_jxl_gain_map_codestream(const uint8_t* cs, size_t cs_size, std::vect
 
 // Decode to straight-alpha linear RGBA (1.0 = 203-nit SDR white).
 // max_edge_hint is opportunistic. The caller still scales any full-sized result.
-template<class Sample>
+template<class Sample, class SdrSample = float>
 int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rgba,
                              unsigned& w, unsigned& h, uhdr_color_gamut_t* out_cg,
                              bool* out_force_hdr = nullptr, int* out_transfer_cicp = nullptr,
@@ -368,7 +368,7 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
                              bool export_bt2020 = false, std::vector<uint8_t>* out_exif = nullptr, int* out_source_depth = nullptr,
                              const AnimationFrameReader* frames = nullptr,
                              const std::function<bool()>& cancelled = {},
-                             std::vector<float>* out_sdr = nullptr,
+                             std::vector<SdrSample>* out_sdr = nullptr,
                              bool ignore_gain_map = false, unsigned max_edge_hint = 0) {
     if (out_source_depth) *out_source_depth = 0;
     if (out_exif) out_exif->clear();
@@ -577,7 +577,7 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
         if(out_cg)*out_cg=output_gamut;
 
         const float intensity = info.intensity_target;
-        std::vector<float> sdr_linear;
+        std::vector<SdrSample> sdr_linear;
         if (apply_gain) {
             std::vector<float> gain_codes;
             unsigned gw = 0, gh = 0, gbits = 0;
@@ -590,7 +590,7 @@ int decode_jxl_impl(const uint8_t* data, size_t len, std::vector<Sample>& out_rg
             avifGainMap gm{};
             populate_avif_gain_map_metadata(parsed_gain, &gm, base_cp);
             std::vector<float> hdr_linear;
-            std::vector<float>* sdr_ptr = nullptr;
+            std::vector<SdrSample>* sdr_ptr = nullptr;
             if constexpr (std::is_same_v<Sample, float>) {
                 if (out_sdr) sdr_ptr = &sdr_linear;
             }
@@ -757,6 +757,11 @@ int decode_jxl_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>&
     return decode_jxl_impl(data,size,rgba,w,h,gamut,hdr,transfer,false,0,bt2020,exif,nullptr,nullptr,{},sdr,false,max_edge_hint);
 }
 
+int decode_jxl_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,
+    uhdr_color_gamut_t* gamut,bool* hdr,int* transfer,bool bt2020,std::vector<uint8_t>* exif,std::vector<uint16_t>* sdr_f16,unsigned max_edge_hint) {
+    return decode_jxl_impl(data,size,rgba,w,h,gamut,hdr,transfer,false,0,bt2020,exif,nullptr,nullptr,{},sdr_f16,false,max_edge_hint);
+}
+
 bool has_jxl_gain_map(const uint8_t* data,size_t size) {
     ParsedJxlGainMap parsed{};
     return parse_jxl_gain_map(data,size,parsed);
@@ -764,7 +769,7 @@ bool has_jxl_gain_map(const uint8_t* data,size_t size) {
 
 int decode_jxl_base_to_linear_f32(const uint8_t* data,size_t size,std::vector<float>& rgba,unsigned& w,unsigned& h,
                                   uhdr_color_gamut_t* gamut,std::vector<uint8_t>* exif) {
-    return decode_jxl_impl(data,size,rgba,w,h,gamut,nullptr,nullptr,false,0,false,exif,nullptr,nullptr,{},nullptr,true);
+    return decode_jxl_impl(data,size,rgba,w,h,gamut,nullptr,nullptr,false,0,false,exif,nullptr,nullptr,{},static_cast<std::vector<float>*>(nullptr),true);
 }
 
 bool decode_jxl_gain_map_for_export(const uint8_t* data,size_t size,avifGainMap* dst,

@@ -300,7 +300,8 @@ int encode_avif_f16(unsigned w, unsigned h, uint16_t* rgba, uhdr_color_gamut_t g
 
 // Quantize once, after transfer conversion, directly to the requested AV1 depth.
 int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t gamut,
-                    int mode,const char* path,StillEncodeQuality quality,const float* sdr_base) {
+                    int mode,const char* path,StillEncodeQuality quality,const float* sdr_base,
+                    const uint16_t* sdr_base_f16,std::vector<uint16_t>* mutable_sdr_base_f16) {
     if(!rgba||!path||!w||!h||!fits_working_image(w,h)||mode<0||mode>3)return -70;
     const size_t pixels=size_t(w)*h;
     const bool pq=mode==1,gain_map=mode==2,hlg=mode==3;
@@ -315,37 +316,86 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
         image->transferCharacteristics=static_cast<avifTransferCharacteristics>(still_gamma::cicp(quality.image_gamma));
         if(!set_sdr_profile(image.get(),gamut,UHDR_CT_SRGB,quality.image_gamma))return -77;
     }
-    std::vector<uint16_t> encoded(depth>8?pixels*4:0),hdr_codes(gain_map?pixels*4:0);
-    std::vector<uint8_t> encoded8(depth==8?pixels*4:0);
+    std::vector<uint16_t> encoded,hdr_codes;
+    std::vector<uint8_t> encoded8;
     std::array<float,8> peaks{};std::array<double,8> averages{};
     const unsigned jobs=hdr_pixel_jobs(pixels);
-    hdr_parallel_pixels(pixels,jobs,[&](size_t begin,size_t end,unsigned job){
-        float peak=0.f;double sum=0;
-        for(size_t i=begin;i<end;++i) {
-            float luminance=0,raw_peak=0.f,code_peak=0.f;
-            float hlg_rgb[3]={rgba[i*4],rgba[i*4+1],rgba[i*4+2]};
-            if(hlg)linear_to_hlg_rgb(hlg_rgb[0],hlg_rgb[1],hlg_rgb[2],gamut);
-            for(unsigned c=0;c<3;++c) {
-                float v=rgba[i*4+c];if(!std::isfinite(v))v=0;
-                if(collect)raw_peak=std::max(raw_peak,v);
-                v=std::clamp(v,0.f,kMaxLinear);
-                peak=std::max(peak,v);luminance=std::max(luminance,v);
-                const float base=gain_map&&sdr_base?sdr_base[i*4+c]:v;
-                const float code=hlg?hlg_rgb[c]:pq?linear_to_pq_code(v):still_gamma::encode(base,quality.image_gamma);
-                if(collect)code_peak=std::max(code_peak,code);
-                const unsigned packed=static_cast<unsigned>(std::lround(code*maximum));
-                if(depth==8)encoded8[i*4+c]=static_cast<uint8_t>(packed);else encoded[i*4+c]=static_cast<uint16_t>(packed);
-                if(gain_map)hdr_codes[i*4+c]=static_cast<uint16_t>(std::lround(linear_to_pq_code(v)*65535.f));
-            }
-            if(collect)statistics[job].observe(raw_peak,code_peak);
-            sum+=luminance;
-            const float alpha=std::isfinite(rgba[i*4+3])?std::clamp(rgba[i*4+3],0.f,1.f):0.f;
-            const unsigned packedAlpha=static_cast<unsigned>(std::lround(alpha*maximum));
-            if(depth==8)encoded8[i*4+3]=static_cast<uint8_t>(packedAlpha);else encoded[i*4+3]=static_cast<uint16_t>(packedAlpha);
-            if(gain_map)hdr_codes[i*4+3]=static_cast<uint16_t>(std::lround(alpha*65535.f));
+    if(gain_map) {
+        // Two-pass staging: pack SDR base (in-place when reusing mutable F16) and free
+        // sdr_base before allocating hdr_codes, then pack PQ HDR and free linear.
+        bool inplace_base=false;
+        if(depth>8&&mutable_sdr_base_f16&&mutable_sdr_base_f16->size()==pixels*4) {
+            encoded.swap(*mutable_sdr_base_f16);
+            inplace_base=true;
+        } else if(depth>8) {
+            encoded.resize(pixels*4);
+        } else {
+            encoded8.resize(pixels*4);
         }
-        peaks[job]=peak;averages[job]=sum;
-    });
+        hdr_parallel_pixels(pixels,jobs,[&](size_t begin,size_t end,unsigned){
+            for(size_t i=begin;i<end;++i) {
+                for(unsigned c=0;c<3;++c) {
+                    float base;
+                    if(inplace_base)base=half_to_float(encoded[i*4+c]);
+                    else if(sdr_base_f16)base=half_to_float(sdr_base_f16[i*4+c]);
+                    else if(sdr_base)base=sdr_base[i*4+c];
+                    else base=rgba[i*4+c];
+                    if(!std::isfinite(base))base=0;
+                    base=std::clamp(base,0.f,kMaxLinear);
+                    const float code=still_gamma::encode(base,quality.image_gamma);
+                    const unsigned packed=static_cast<unsigned>(std::lround(code*maximum));
+                    if(depth==8)encoded8[i*4+c]=static_cast<uint8_t>(packed);else encoded[i*4+c]=static_cast<uint16_t>(packed);
+                }
+                const float alpha=std::isfinite(rgba[i*4+3])?std::clamp(rgba[i*4+3],0.f,1.f):0.f;
+                const unsigned packedAlpha=static_cast<unsigned>(std::lround(alpha*maximum));
+                if(depth==8)encoded8[i*4+3]=static_cast<uint8_t>(packedAlpha);else encoded[i*4+3]=static_cast<uint16_t>(packedAlpha);
+            }
+        });
+        if(quality.release_sdr_base)quality.release_sdr_base();
+        hdr_codes.resize(pixels*4);
+        hdr_parallel_pixels(pixels,jobs,[&](size_t begin,size_t end,unsigned job){
+            float peak=0.f;double sum=0;
+            for(size_t i=begin;i<end;++i) {
+                float luminance=0;
+                for(unsigned c=0;c<3;++c) {
+                    float v=rgba[i*4+c];if(!std::isfinite(v))v=0;
+                    v=std::clamp(v,0.f,kMaxLinear);
+                    peak=std::max(peak,v);luminance=std::max(luminance,v);
+                    hdr_codes[i*4+c]=static_cast<uint16_t>(std::lround(linear_to_pq_code(v)*65535.f));
+                }
+                sum+=luminance;
+                const float alpha=std::isfinite(rgba[i*4+3])?std::clamp(rgba[i*4+3],0.f,1.f):0.f;
+                hdr_codes[i*4+3]=static_cast<uint16_t>(std::lround(alpha*65535.f));
+            }
+            peaks[job]=peak;averages[job]=sum;
+        });
+    } else {
+        if(depth>8)encoded.resize(pixels*4);else encoded8.resize(pixels*4);
+        hdr_parallel_pixels(pixels,jobs,[&](size_t begin,size_t end,unsigned job){
+            float peak=0.f;double sum=0;
+            for(size_t i=begin;i<end;++i) {
+                float luminance=0,raw_peak=0.f,code_peak=0.f;
+                float hlg_rgb[3]={rgba[i*4],rgba[i*4+1],rgba[i*4+2]};
+                if(hlg)linear_to_hlg_rgb(hlg_rgb[0],hlg_rgb[1],hlg_rgb[2],gamut);
+                for(unsigned c=0;c<3;++c) {
+                    float v=rgba[i*4+c];if(!std::isfinite(v))v=0;
+                    if(collect)raw_peak=std::max(raw_peak,v);
+                    v=std::clamp(v,0.f,kMaxLinear);
+                    peak=std::max(peak,v);luminance=std::max(luminance,v);
+                    const float code=hlg?hlg_rgb[c]:pq?linear_to_pq_code(v):still_gamma::encode(v,quality.image_gamma);
+                    if(collect)code_peak=std::max(code_peak,code);
+                    const unsigned packed=static_cast<unsigned>(std::lround(code*maximum));
+                    if(depth==8)encoded8[i*4+c]=static_cast<uint8_t>(packed);else encoded[i*4+c]=static_cast<uint16_t>(packed);
+                }
+                if(collect)statistics[job].observe(raw_peak,code_peak);
+                sum+=luminance;
+                const float alpha=std::isfinite(rgba[i*4+3])?std::clamp(rgba[i*4+3],0.f,1.f):0.f;
+                const unsigned packedAlpha=static_cast<unsigned>(std::lround(alpha*maximum));
+                if(depth==8)encoded8[i*4+3]=static_cast<uint8_t>(packedAlpha);else encoded[i*4+3]=static_cast<uint16_t>(packedAlpha);
+            }
+            peaks[job]=peak;averages[job]=sum;
+        });
+    }
     if(collect)analysis->record_pq(statistics);
     // Gain-map computation only reads the packed base and HDR codes. Retire
     // the float pair before libavif allocates its full-resolution scratch.

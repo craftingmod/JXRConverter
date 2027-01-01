@@ -1459,26 +1459,40 @@ int decode_jxr_memory(const uint8_t* data,size_t size,std::vector<uint16_t>& rgb
 }
 
 int encode_still_export_f32(const float* src,unsigned w,unsigned h,int gamut,int mode,
-                            const char* path,StillEncodeQuality quality,const float* sdr_base) {
+                            const char* path,StillEncodeQuality quality,const float* sdr_base,
+                            const uint16_t* sdr_base_f16,std::vector<uint16_t>* mutable_sdr_base_f16) {
     if(!src||!path||!w||!h||mode<0||mode>kExportJxlPq||!fits_working_image(w,h))return -50;
     const auto cg=export_gamut(gamut);const size_t pixels=size_t(w)*h;
     const float background=quality.transparency_background_white?1.f:0.f;
     if(mode==kExportJxl||mode==kExportJxlHdr||mode==kExportJxlPq)
         return encode_jxl_f32(w,h,src,cg,mode!=kExportJxl,path,quality,mode==kExportJxlPq);
     if(mode>=kExportAvif&&mode<=kExportAvifGainMap)
-        return encode_avif_f32(w,h,src,cg,mode-kExportAvif,path,quality,sdr_base);
+        return encode_avif_f32(w,h,src,cg,mode-kExportAvif,path,quality,sdr_base,sdr_base_f16,mutable_sdr_base_f16);
     if(mode==kExportJpeg)return encode_srgb_jpeg(w,h,src,path,cg,quality);
     // Ultra HDR's public codec accepts linear half, not float32. Narrow only at
     // this external boundary; its JPEG base is necessarily 8-bit.
-    std::vector<uint16_t> half(pixels*4);std::vector<uint8_t> base(sdr_base?pixels*4:0);
+    // Stage base conversion first so sdr_base is freed before allocating half.
+    std::vector<uint8_t> base;
+    if(sdr_base||sdr_base_f16) {
+        base.resize(pixels*4);
+        for(size_t i=0;i<pixels;++i) {
+            const float alpha=std::isfinite(src[i*4+3])?std::clamp(src[i*4+3],0.f,1.f):0.f;
+            for(unsigned c=0;c<3;++c) {
+                const float s=sdr_base_f16?half_to_float(sdr_base_f16[i*4+c]):sdr_base[i*4+c];
+                base[i*4+c]=linear_to_srgb_u8((alpha>0.f?s*alpha:0.f)+background*(1.f-alpha));
+            }
+            base[i*4+3]=255;
+        }
+        if(quality.release_sdr_base)quality.release_sdr_base();
+    }
+    std::vector<uint16_t> half(pixels*4);
     for(size_t i=0;i<pixels;++i) {
         const float alpha=std::isfinite(src[i*4+3])?std::clamp(src[i*4+3],0.f,1.f):0.f;
         for(unsigned c=0;c<3;++c) {
             float v=(alpha>0.f?src[i*4+c]*alpha:0.f)+background*(1.f-alpha);if(!std::isfinite(v))v=0.f;
             half[i*4+c]=float_to_half(std::clamp(v,0.f,kMaxLinear));
-            if(sdr_base)base[i*4+c]=linear_to_srgb_u8((alpha>0.f?sdr_base[i*4+c]*alpha:0.f)+background*(1.f-alpha));
         }
-        half[i*4+3]=float_to_half(1.f);if(sdr_base)base[i*4+3]=255;
+        half[i*4+3]=float_to_half(1.f);
     }
     if (quality.release_input) quality.release_input();
     return encode_linear_rgba_f16_to_uhdr(w,h,half.data(),path,cg,0.f,true,base.empty()?nullptr:base.data(),quality);

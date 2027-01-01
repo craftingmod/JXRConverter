@@ -114,5 +114,30 @@ inline void rematrix(std::vector<float>& rgba,uhdr_color_gamut_t from,uhdr_color
         }
     });
 }
+
+inline void rematrix(std::vector<uint16_t>& rgba_f16,uhdr_color_gamut_t from,uhdr_color_gamut_t to,bool clamp) {
+    if(rgba_f16.empty() || (from==to && !clamp))return;
+    const size_t count=rgba_f16.size()/4;
+    hdr_parallel_pixels(count,hdr_pixel_jobs(count),[&](size_t begin,size_t end,unsigned) {
+        for(size_t i=begin*4;i<end*4;i+=4) {
+            float r=half_to_float(rgba_f16[i]),g=half_to_float(rgba_f16[i+1]),b=half_to_float(rgba_f16[i+2]);
+            if(from==UHDR_CG_BT_2100)linear_bt2020_to_bt709(r,g,b);
+            else if(from==UHDR_CG_DISPLAY_P3)linear_p3_to_bt709(r,g,b);
+            if(to==UHDR_CG_BT_2100)linear_bt709_to_bt2020(r,g,b);
+            else if(to==UHDR_CG_DISPLAY_P3) {
+                const float nr=.822461969f*r+.177538031f*g;
+                const float ng=.033194199f*r+.966805801f*g;
+                b=.017082631f*r+.072397441f*g+.910519929f*b;
+                r=nr;g=ng;
+            }
+            if(clamp) {
+                if(!std::isfinite(r)||r<0.f)r=0.f;
+                if(!std::isfinite(g)||g<0.f)g=0.f;
+                if(!std::isfinite(b)||b<0.f)b=0.f;
+            }
+            rgba_f16[i]=float_to_half(r);rgba_f16[i+1]=float_to_half(g);rgba_f16[i+2]=float_to_half(b);
+        }
+    });
+}
 }
 }

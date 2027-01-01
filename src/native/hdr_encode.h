@@ -43,6 +43,7 @@ struct StillEncodeQuality {
     RenderAnalysis* analysis = nullptr; // Optional metadata cache for the borrowed F32 render.
     // Synchronous encoders can retire one-shot input once all pixel reads finish.
     std::function<void()> release_input;
+    std::function<void()> release_sdr_base;
     // Borrowed TIFF EXIF for this synchronous encode; never owns image pixels.
     const uint8_t* exif = nullptr;
     size_t exif_size = 0;
@@ -429,7 +430,8 @@ int pack_linear_f16_for_direct(std::vector<uint16_t>& rgba, unsigned w, unsigned
 int encode_jxl_f16(unsigned w, unsigned h, uint16_t* rgba, uhdr_color_gamut_t cg,
                    bool hdr, const char* path, StillEncodeQuality quality = 1, bool pq = false);
 int encode_jxl_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t gamut,
-                        const char* path, StillEncodeQuality quality, const float* sdr_base);
+                        const char* path, StillEncodeQuality quality, const float* sdr_base,
+                        const uint16_t* sdr_base_f16 = nullptr, std::vector<uint16_t>* mutable_sdr_base_f16 = nullptr);
 
 /** Straight-alpha linear F32 → JXL: SDR uint8/uint16; PQ/HLG uint16; linear HDR float32 or requested half. */
 int encode_jxl_f32(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t cg,
@@ -468,4 +470,4 @@ int encode_png_source(unsigned,unsigned,const void*,bool,const StillSourceColor&
 int encode_webp_source(unsigned,unsigned,const void*,bool,const StillSourceColor&,const char*,StillEncodeQuality);
 
 // F32 AVIF modes: 0 SDR, 1 PQ, 2 gain map, 3 HLG (1000-nit reference display).
-int encode_avif_f32(unsigned,unsigned,const float*,uhdr_color_gamut_t,int,const char*,StillEncodeQuality,const float* sdr_base = nullptr);
+int encode_avif_f32(unsigned,unsigned,const float*,uhdr_color_gamut_t,int,const char*,StillEncodeQuality,const float* sdr_base = nullptr,const uint16_t* sdr_base_f16 = nullptr,std::vector<uint16_t>* mutable_sdr_base_f16 = nullptr);

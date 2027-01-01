@@ -513,8 +513,8 @@ void decode_apple_map(heif_image_handle* handle,unsigned edge,float boost,bool k
         table[i]={code,uint8_t(std::lround(255*code))};
     }
     source.gain.width=w;source.gain.height=h;source.gain.bits=8;
-    source.gain.pixels.resize(size_t(w)*h*4);
-    if(keep_codes)source.gain_codes.resize(size_t(w)*h*3);
+    if(keep_codes)source.gain_codes.resize(size_t(w)*h);
+    else source.gain.pixels.resize(size_t(w)*h*4);
     for(unsigned y=0;y<h;++y) {
         const auto* row=luma+size_t(y)*stride;
         for(unsigned x=0;x<w;++x) {
@@ -522,9 +522,12 @@ void decode_apple_map(heif_image_handle* handle,unsigned edge,float boost,bool k
             if(sixteen)std::memcpy(&index,row+size_t(x)*2,2);
             const auto value=table[std::min<unsigned>(index,maximum)];
             const size_t i=size_t(y)*w+x;
-            std::fill_n(source.gain.pixels.data()+i*4,3,value.encoded);
-            source.gain.pixels[i*4+3]=255;
-            if(keep_codes)std::fill_n(source.gain_codes.data()+i*3,3,value.linear);
+            if(keep_codes) {
+                source.gain_codes[i]=value.linear;
+            } else {
+                std::fill_n(source.gain.pixels.data()+i*4,3,value.encoded);
+                source.gain.pixels[i*4+3]=255;
+            }
         }
     }
     source.max_boost=source.display_ratio=boost;
@@ -541,8 +544,8 @@ void decode_hdrgm_map(heif_image_handle* handle,unsigned edge,const HeifGainMeta
     check(luma&&stride>0&&bits>=8&&bits<=16,"Invalid HEIC gain-map luma");
     const unsigned maximum=(1u<<bits)-1;
     source.gain.width=w;source.gain.height=h;source.gain.bits=8;
-    source.gain.pixels.resize(size_t(w)*h*4);
-    if(keep_codes)source.gain_codes.resize(size_t(w)*h*3);
+    if(keep_codes)source.gain_codes.resize(size_t(w)*h);
+    else source.gain.pixels.resize(size_t(w)*h*4);
     for(unsigned y=0;y<h;++y) {
         const auto* row=luma+size_t(y)*stride;
         for(unsigned x=0;x<w;++x) {
@@ -550,11 +553,14 @@ void decode_hdrgm_map(heif_image_handle* handle,unsigned edge,const HeifGainMeta
             if(sixteen)std::memcpy(&index,row+size_t(x)*2,2);
             const unsigned clamped=std::min<unsigned>(index,maximum);
             const float code=float(clamped)/float(maximum);
-            const uint8_t encoded=uint8_t(std::lround(255.0*code));
             const size_t i=size_t(y)*w+x;
-            std::fill_n(source.gain.pixels.data()+i*4,3,encoded);
-            source.gain.pixels[i*4+3]=255;
-            if(keep_codes)std::fill_n(source.gain_codes.data()+i*3,3,code);
+            if(keep_codes) {
+                source.gain_codes[i]=code;
+            } else {
+                const uint8_t encoded=uint8_t(std::lround(255.0*code));
+                std::fill_n(source.gain.pixels.data()+i*4,3,encoded);
+                source.gain.pixels[i*4+3]=255;
+            }
         }
     }
     source.gain_metadata=metadata;

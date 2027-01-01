@@ -526,6 +526,7 @@ struct GainMapRange {
     std::array<float, 3> min{};
     std::array<float, 3> max{};
     float peak = 1.f;
+    bool opaque = true;
 };
 
 static float bounded_linear(float value, float maximum) {
@@ -534,7 +535,8 @@ static float bounded_linear(float value, float maximum) {
 
 template<class Sample>
 int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t gamut,
-                            const char* path, StillEncodeQuality quality, const float* sdr_base) {
+                            const char* path, StillEncodeQuality quality, const float* sdr_base,
+                            const uint16_t* sdr_base_f16, std::vector<uint16_t>* mutable_sdr_base_f16) {
     constexpr float sample_max = std::numeric_limits<Sample>::max();
     constexpr auto base_type = sizeof(Sample) == 1 ? JXL_TYPE_UINT8 : JXL_TYPE_UINT16;
     const size_t pixels = size_t(w) * h;
@@ -544,7 +546,15 @@ int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_col
     const float yr = gamut == UHDR_CG_DISPLAY_P3 ? 0.2289746f : gamut == UHDR_CG_BT_2100 ? 0.2627f : 0.2126f;
     const float yb = gamut == UHDR_CG_DISPLAY_P3 ? 0.0792869f : gamut == UHDR_CG_BT_2100 ? 0.0593f : 0.0722f;
     const float yg = 1.f - yr - yb;
-    std::vector<Sample> base(pixels * 4);
+    std::vector<Sample> base;
+    bool inplace_base = false;
+    if constexpr (std::is_same_v<Sample, uint16_t>) {
+        if (mutable_sdr_base_f16 && mutable_sdr_base_f16->size() == pixels * 4) {
+            base.swap(*mutable_sdr_base_f16);
+            inplace_base = true;
+        }
+    }
+    if (!inplace_base) base.resize(pixels * 4);
     std::array<GainMapRange, 8> ranges{};
     // Compute gain against the actual quantized SDR base in the same primaries.
     const auto log_gain_rgb = [&](size_t i, unsigned c) {
@@ -565,10 +575,17 @@ int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_col
         auto& range = ranges[job];
         for (size_t i = begin; i < end; ++i) {
             const float alpha = bounded_linear(rgba[i*4+3], 1.f);
-            base[i*4+3] = static_cast<Sample>(std::lround(alpha * sample_max));
+            const Sample packed_alpha = static_cast<Sample>(std::lround(alpha * sample_max));
+            if (packed_alpha != sample_max) range.opaque = false;
+            float sdr_rgb[3];
             for (unsigned c = 0; c < 3; ++c) {
-                const float value = (sdr_base ? sdr_base : rgba)[i*4+c];
-                base[i*4+c] = static_cast<Sample>(std::lround(srgb_oetf(value) * sample_max));
+                if (inplace_base) sdr_rgb[c] = half_to_float(base[i*4+c]);
+                else if (sdr_base_f16) sdr_rgb[c] = half_to_float(sdr_base_f16[i*4+c]);
+                else sdr_rgb[c] = (sdr_base ? sdr_base : rgba)[i*4+c];
+            }
+            base[i*4+3] = packed_alpha;
+            for (unsigned c = 0; c < 3; ++c) {
+                base[i*4+c] = static_cast<Sample>(std::lround(srgb_oetf(sdr_rgb[c]) * sample_max));
                 if (!base[i*4+3]) continue;
                 range.peak = std::max(range.peak, bounded_linear(rgba[i*4+c], kMaxLinear));
                 if (rgb_map) {
@@ -584,6 +601,8 @@ int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_col
             }
         }
     });
+    // SDR base is completely quantized into `base`; release it before allocating gain8/gain16.
+    if (quality.release_sdr_base) quality.release_sdr_base();
     auto range = ranges[0];
     for (unsigned job = 1; job < jobs; ++job) {
         for (unsigned c = 0; c < map_channels; ++c) {
@@ -591,6 +610,7 @@ int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_col
             range.max[c] = std::max(range.max[c], ranges[job].max[c]);
         }
         range.peak = std::max(range.peak, ranges[job].peak);
+        range.opaque = range.opaque && ranges[job].opaque;
     }
     if (!rgb_map) {
         range.min[1] = range.min[2] = range.min[0];
@@ -704,14 +724,32 @@ int encode_jxl_with_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_col
     if (stream_size < 2 || stream_size > UINT32_MAX ||
         box[header_size] != 0xff || box[header_size+1] != 0x0a) return -68;
 
+    StillSourceColor base_color;
+    const StillSourceColor* base_color_ptr = nullptr;
+    if (range.opaque && !quality.remove_alpha) {
+        for (size_t i = 0; i < pixels; ++i) {
+            base[i*3+0] = base[i*4+0];
+            base[i*3+1] = base[i*4+1];
+            base[i*3+2] = base[i*4+2];
+        }
+        base.resize(pixels * 3);
+        base.shrink_to_fit();
+        base_color.channels = 3;
+        base_color.bits = sizeof(Sample) * 8;
+        base_color.primaries = gamut == UHDR_CG_BT_2100 ? 9 : gamut == UHDR_CG_DISPLAY_P3 ? 12 : 1;
+        base_color.transfer = JXL_TRANSFER_FUNCTION_SRGB;
+        base_color.intensity_target = kSdrWhiteNits;
+        base_color_ptr = &base_color;
+    }
     return encode_jxl_pixels(w, h, JxlPixels(base), gamut, path, quality, base_type,
-        JXL_TRANSFER_FUNCTION_SRGB, kSdrWhiteNits, nullptr, &box);
+        JXL_TRANSFER_FUNCTION_SRGB, kSdrWhiteNits, base_color_ptr, &box);
 }
 } // namespace
 
 int encode_jxl_gain_map(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t gamut,
-                        const char* path, StillEncodeQuality quality, const float* sdr_base) {
+                        const char* path, StillEncodeQuality quality, const float* sdr_base,
+                        const uint16_t* sdr_base_f16, std::vector<uint16_t>* mutable_sdr_base_f16) {
     if (!rgba || !path || !fits_working_image(w,h)) return -60;
-    if (quality.source_bits > 8) return encode_jxl_with_gain_map<uint16_t>(w, h, rgba, gamut, path, quality, sdr_base);
-    return encode_jxl_with_gain_map<uint8_t>(w, h, rgba, gamut, path, quality, sdr_base);
+    if (quality.source_bits > 8) return encode_jxl_with_gain_map<uint16_t>(w, h, rgba, gamut, path, quality, sdr_base, sdr_base_f16, mutable_sdr_base_f16);
+    return encode_jxl_with_gain_map<uint8_t>(w, h, rgba, gamut, path, quality, sdr_base, sdr_base_f16, mutable_sdr_base_f16);
 }
