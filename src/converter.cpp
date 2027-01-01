@@ -1198,6 +1198,133 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             require(!policy.strict,"Cannot preserve the custom source gamut when rendering pixels. Use auto or select an output gamut");
             result.color_fallback=!policy.force_render;
         }
+        bool streamed=false;
+        const bool single_use_hint = decoded ? !keep_decoded : !cache.reuse_render;
+        const bool can_stream_jxl_gm = !frame && !cache.ready && single_use_hint &&
+            o.target == Target::jxl_gainmap && full_gainmap &&
+            (format == 0 || format == 1 || format == 7) &&
+            !o.sdr_tone_map && !limits.active() && !post_limits.active();
+        if(can_stream_jxl_gm) {
+            const int orient = (format == 7) ? 1 : source_orientation(bytes.data(), bytes.size(), format, nullptr);
+            if(orient == 1) {
+                std::unique_ptr<avifImage, decltype(&avifImageDestroy)> owned_image(nullptr, avifImageDestroy);
+                std::unique_ptr<avifDecoder, decltype(&avifDecoderDestroy)> owned_decoder(nullptr, avifDecoderDestroy);
+                avifImage* stream_img = nullptr;
+                std::vector<float> gain_codes;
+                std::vector<uint8_t> stream_exif;
+                bool opened = false;
+                if(format == 7) {
+                    owned_image = decode_heif_avif(bytes.data(), bytes.size(), 0, nullptr, nullptr, &gain_codes);
+                    stream_img = owned_image.get();
+                    if(stream_img) {
+                        if(o.keep_exif && stream_img->exif.size)
+                            stream_exif.assign(stream_img->exif.data, stream_img->exif.data + stream_img->exif.size);
+                        opened = true;
+                    }
+                } else if(format == 0) {
+                    owned_image = decode_jpeg_gain_map(bytes.data(), bytes.size(), 0);
+                    stream_img = owned_image.get();
+                    if(stream_img) {
+                        if(o.keep_exif && stream_img->exif.size) {
+                            stream_exif.assign(stream_img->exif.data, stream_img->exif.data + stream_img->exif.size);
+                            normalize_exif(stream_exif);
+                        }
+                        opened = true;
+                    }
+                } else if(format == 1) {
+                    owned_decoder.reset(avifDecoderCreate());
+                    if(owned_decoder) {
+                        auto* dec = owned_decoder.get();
+                        dec->imageSizeLimit = AVIF_DEFAULT_IMAGE_SIZE_LIMIT;
+                        dec->imageDimensionLimit = 0;
+                        dec->ignoreExif = o.keep_exif ? AVIF_FALSE : AVIF_TRUE;
+                        dec->ignoreXMP = AVIF_TRUE;
+                        dec->imageContentToDecode = AVIF_IMAGE_CONTENT_ALL;
+                        dec->maxThreads = 1;
+                        if(avifDecoderSetIOMemory(dec, bytes.data(), bytes.size()) == AVIF_RESULT_OK) {
+                            auto parsed = avifDecoderParse(dec);
+                            if(parsed != AVIF_RESULT_OK && o.keep_exif) {
+                                dec->ignoreExif = AVIF_TRUE;
+                                parsed = avifDecoderParse(dec);
+                            }
+                            if(parsed == AVIF_RESULT_OK && avifDecoderNextImage(dec) == AVIF_RESULT_OK && dec->image) {
+                                stream_img = dec->image;
+                                if(o.keep_exif && stream_img->exif.data && stream_img->exif.size <= 1024 * 1024) {
+                                    size_t offset = 0;
+                                    if(avifGetExifTiffHeaderOffset(stream_img->exif.data, stream_img->exif.size, &offset) == AVIF_RESULT_OK &&
+                                       offset < stream_img->exif.size) {
+                                        stream_exif.assign(stream_img->exif.data + offset, stream_img->exif.data + stream_img->exif.size);
+                                        normalize_exif(stream_exif);
+                                    }
+                                }
+                                opened = true;
+                            }
+                        }
+                    }
+                }
+                if(opened && stream_img) {
+                    GainMapStripReconstructor recon;
+                    if(recon.init(stream_img, gain_codes.empty() ? nullptr : &gain_codes, true)) {
+                        const unsigned sw = recon.width();
+                        const unsigned sh = recon.height();
+                        const uhdr_color_gamut_t src_gamut = recon.gamut();
+                        const uhdr_color_gamut_t out_gamut = policy.destination.value_or(src_gamut);
+                        q.source_bits = 32;
+                        q.analysis = nullptr;
+                        std::vector<uint8_t> output_exif;
+                        if(o.keep_exif) {
+                            output_exif = std::move(stream_exif);
+                            prepare_export_exif(output_exif, sw, sh);
+                            q.exif = output_exif.data();
+                            q.exif_size = output_exif.size();
+                        } else {
+                            q.exif = nullptr;
+                            q.exif_size = 0;
+                        }
+                        const bool do_exposure = o.exposure != 0.f;
+                        const float exp_mult = do_exposure ? std::exp2(o.exposure) : 1.f;
+                        const bool do_rematrix = policy.destination.has_value();
+                        const bool do_flatten = remove_alpha(o);
+                        const float bg = white_background(o) ? 1.f : 0.f;
+                        const auto process_strip = [&](std::vector<float>& strip) {
+                            if(do_exposure) {
+                                for(size_t i = 0; i < strip.size(); ++i) if(i % 4 != 3) strip[i] *= exp_mult;
+                            }
+                            if(do_rematrix) {
+                                output_color::rematrix(strip, src_gamut, *policy.destination, policy.clamp);
+                            }
+                            if(do_flatten) {
+                                for(size_t i = 0; i < strip.size(); i += 4) {
+                                    const float a = std::isfinite(strip[i + 3]) ? std::clamp(strip[i + 3], 0.f, 1.f) : 0.f;
+                                    for(unsigned c = 0; c < 3; ++c) strip[i + c] = (a > 0.f ? strip[i + c] * a : 0.f) + bg * (1.f - a);
+                                    strip[i + 3] = 1.f;
+                                }
+                            }
+                        };
+                        const auto read_strip = [&](unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip) {
+                            if(!recon.reconstruct_strip(y0, rows, hdr_strip, sdr_strip)) return false;
+                            process_strip(hdr_strip);
+                            if(sdr_strip) process_strip(*sdr_strip);
+                            return true;
+                        };
+                        const auto release_source = [&] {
+                            owned_image.reset();
+                            owned_decoder.reset();
+                            std::vector<float>().swap(gain_codes);
+                        };
+                        const int rc = encode_jxl_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source);
+                        require(rc == 0, "Image encode failed (codec " + std::to_string(rc) + ")");
+                        result.width = sw;
+                        result.height = sh;
+                        result.gainmap = true;
+                        result.transfer = 0;
+                        result.encoding = "gainmap";
+                        streamed = true;
+                    }
+                }
+            }
+        }
+        if(!streamed) {
         auto& linear=cache.linear;auto& sdr_base=cache.sdr_base;auto& exif=cache.exif;
         auto& w=cache.w;auto& h=cache.h;auto& gamut=cache.gamut;
         // Only gain-map encoders consume the paired SDR rendition. A later
@@ -1491,6 +1618,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         result.width=out_w;result.height=out_h;result.gainmap=gain_output;
         result.transfer=hlg_target(o.target)?18:o.target==Target::avif_pq||o.target==Target::jxl_pq||o.target==Target::png_hdr?16:0;
         result.encoding=result.gainmap?"gainmap":result.transfer==18?"hlg":result.transfer==16?"pq":(linear_jxl(o.target)||cache.scrgb)?"linear":"sdr";
+        }
     }
     if(memory_output) {
         require(!memory_output->empty(),"Encoder produced no output");

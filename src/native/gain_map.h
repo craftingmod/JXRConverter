@@ -42,3 +42,25 @@ bool reconstruct_gain_map_linear_f32(std::vector<float>& base_linear,unsigned w,
 // Decode a JPEG Ultra HDR base and map into the same integer source container
 // used by HEIF and AVIF. No HDR reconstruction or F16 conversion occurs here.
 std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_jpeg_gain_map(const uint8_t*,size_t,unsigned max_edge=0);
+
+// Reusable strip-by-strip gain-map reconstructor. Keeps the source avifImage
+// unexpanded and reconstructs only the requested horizontal strip in F32.
+class GainMapStripReconstructor {
+public:
+    GainMapStripReconstructor();
+    ~GainMapStripReconstructor();
+    GainMapStripReconstructor(GainMapStripReconstructor&&) noexcept;
+    GainMapStripReconstructor& operator=(GainMapStripReconstructor&&) noexcept;
+    GainMapStripReconstructor(const GainMapStripReconstructor&) = delete;
+    GainMapStripReconstructor& operator=(const GainMapStripReconstructor&) = delete;
+
+    bool init(avifImage* image, const std::vector<float>* gain_codes = nullptr, bool release_gain_planes = false);
+    unsigned width() const;
+    unsigned height() const;
+    uhdr_color_gamut_t gamut() const;
+    bool reconstruct_strip(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
