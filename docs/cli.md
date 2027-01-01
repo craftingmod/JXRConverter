@@ -148,9 +148,10 @@ In `process` mode, operations run in a fixed order (regardless of flag order):
 
 1. **EXIF orientation** (normalizes rotated camera photos)
 2. **`--crop`** → **`--rotate`** → **`--flip`**
-3. **Resize** (`--max-edge` / `--max-resolution`)
-4. **Exposure / tone mapping**
-5. **Post-resize** (`--post-max-edge` / `--post-max-resolution`, optional)
+3. **`--exposure`** → **`--saturation`** (linear-light HDR space; gain-map targets reconstruct and rebuild the map when modified)
+4. **Resize** (`--max-edge` / `--max-resolution`)
+5. **Tone mapping** (`--sdr-tone-map`)
+6. **Post-resize** (`--post-max-edge` / `--post-max-resolution`, optional)
 
 *Tip: Use `--max-*` for faster processing (resizes before tone mapping). Use `--post-max-*` if you want tone mapping applied at full resolution before shrinking.*
 
@@ -160,6 +161,7 @@ In `process` mode, operations run in a fixed order (regardless of flag order):
 - `--crop WxH+X+Y` crops a rectangle in EXIF-normalized pixel coordinates before rotating, flipping, or resizing.
 - `--rotate 0|90|180|270` rotates the image clockwise in degrees after cropping.
 - `--flip horizontal|vertical|both` (aliases: `h`, `v`, `both`) flips pixels in place after rotating.
+- `--saturation 0..4` scales linear-light, luminance-preserving saturation (default `1`, `0` for grayscale). Negative results from boosting above `1` are clamped at zero while preserving HDR headroom. For gain-map inputs, `--saturation` promotes `--gain-map-reconstruction auto` to `full` so the SDR base and gain map stay consistent.
 
 ```sh
 # Crop an HDR JXR, rotate 90 degrees clockwise, flip horizontally, and export PQ JXL.

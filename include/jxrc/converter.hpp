@@ -82,6 +82,7 @@ struct Options {
     Quality quality;
     RawControls raw;
     float exposure = 0; // Non-RAW process-mode linear-light exposure, in stops. RAW uses raw.exposure.
+    float saturation = 1; // Process-mode linear-light luminance-preserving saturation multiplier (0..4, 1 = unchanged).
     bool sdr_tone_map = false; // Map HDR highlights into SDR outputs and gain-map bases.
     SdrToneMapper sdr_tone_mapper = SdrToneMapper::skiv_custom; // SKIV with the manual SDR shoulder/range.
     SdrColorMapping sdr_color_mapping = SdrColorMapping::luminance;

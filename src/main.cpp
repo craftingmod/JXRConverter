@@ -70,6 +70,7 @@ SDR tone curve:
   --sdr-color-mapping max-rgb|luminance|per-channel|ictcp  Default: luminance
 Pixel processing:
   --exposure -3..3              Non-RAW linear-light exposure in stops
+  --saturation 0..4             Linear-light luminance-preserving saturation (default: 1; 0 = grayscale)
   --crop WxH+X+Y                Crop in EXIF-normalized pixels (before rotate/flip/resize)
   --rotate 0|90|180|270         Rotate clockwise in degrees (after crop)
   --flip horizontal|vertical|both  Flip pixels (aliases: h|v|both; after rotate)
@@ -181,7 +182,7 @@ bool requires_process_mode(const jxrc::Options& o) {
         return true;
     if(o.image_gamma!=jxrc::SdrVideoGamma::automatic)return true;
     if(o.gain_map.explicitly_set()||o.quality.downsize_gainmap)return true;
-    if(o.srgb_clamp||o.exposure!=0.f||o.sdr_tone_map||!o.extended_bt2020)return true;
+    if(o.srgb_clamp||o.exposure!=0.f||o.saturation!=1.f||o.sdr_tone_map||!o.extended_bt2020)return true;
     if(o.crop.active()||o.rotate_degrees!=0||o.flip!=jxrc::FlipMode::none)return true;
     if(o.max_edge||o.max_width||o.max_height||o.max_resolution||
        o.post_max_edge||o.post_max_width||o.post_max_height||o.post_max_resolution)return true;
@@ -326,6 +327,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--no-convert-gamut")o.convert_gamut=false;
         else if(arg=="--no-extended-bt2020")o.extended_bt2020=false;
         else if(arg=="--exposure")o.exposure=number(value());
+        else if(arg=="--saturation")o.saturation=number(value());
         else if(arg=="--crop"){parse_crop_spec(value(),o.crop.x,o.crop.y,o.crop.width,o.crop.height);}
         else if(arg=="--rotate"){
             const int deg=integer(value());

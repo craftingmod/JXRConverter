@@ -202,7 +202,7 @@ void validate(const Options& o) {
     if(o.mode==Mode::preserve&&o.quality.downsize_gainmap)
         throw std::invalid_argument("--downsize-gainmap cannot be used with --mode preserve; use --mode process");
     range(o.threads,0,65535,"threads");
-    range(o.exposure,-3,3,"exposure");range(o.max_edge,0,65535,"max edge");
+    range(o.exposure,-3,3,"exposure");range(o.saturation,0,4,"saturation");range(o.max_edge,0,65535,"max edge");
     range(o.max_width,0,65535,"max width");range(o.max_height,0,65535,"max height");
     range(o.post_max_edge,0,65535,"post max edge");
     range(o.post_max_width,0,65535,"post max width");range(o.post_max_height,0,65535,"post max height");
@@ -218,6 +218,7 @@ void validate(const Options& o) {
         range(o.crop.y,0,65535,"crop y");
     }
     const bool has_geometry=o.crop.active()||o.rotate_degrees!=0||o.flip!=FlipMode::none;
+    const bool has_saturation=o.saturation!=1.f;
     const bool has_resize=resize_limits_for(o).active()||post_resize_limits_for(o).active();
     range(o.sdr_threshold_abl_stops,0,4,"Threshold ABL stops");
     if(std::fmod(o.sdr_threshold_abl_stops,.5f)!=0.f)
@@ -229,14 +230,14 @@ void validate(const Options& o) {
     const auto& r=o.raw;range(static_cast<int>(r.hdr_mode),0,2,"RAW HDR mode");range(r.exposure,-3,3,"RAW exposure");range(r.white_balance,0,8,"white balance");range(r.kelvin,2000,12000,"kelvin");
     range(r.highlight_stops,0,3,"highlight stops");range(r.shoulder,0,1,"shoulder");range(r.target_nits,1000,10000,"target nits");
     range(r.shadows,-1,1,"shadows");range(r.midtones,-1,1,"midtones");range(r.highlights,-1,1,"highlights");
-    if(o.jpeg_transcoding&&((o.target!=Target::jxl&&o.target!=Target::jxl_gainmap&&o.target!=Target::jpeg&&o.target!=Target::jpeg_gainmap)||o.exposure||has_resize||has_geometry||o.srgb_clamp))throw std::invalid_argument("JPEG transcoding requires JXL or JPEG output without exposure, resizing, geometry transforms or sRGB clamping");
+    if(o.jpeg_transcoding&&((o.target!=Target::jxl&&o.target!=Target::jxl_gainmap&&o.target!=Target::jpeg&&o.target!=Target::jpeg_gainmap)||o.exposure||has_saturation||has_resize||has_geometry||o.srgb_clamp))throw std::invalid_argument("JPEG transcoding requires JXL or JPEG output without exposure, saturation, resizing, geometry transforms or sRGB clamping");
     if(o.jpeg_transcoding&&(o.target==Target::jxl||o.target==Target::jxl_gainmap)) {
         if(o.mode!=Mode::preserve)throw std::invalid_argument("JPEG transcoding to JXL requires --mode preserve");
         if(!o.keep_exif)throw std::invalid_argument("JPEG transcoding to JXL requires --keep-exif");
     }
     if(o.mode==Mode::preserve) {
         const RawControls d;
-        if(o.srgb_clamp||o.exposure||has_resize||has_geometry||o.sdr_tone_map||r.hdr_mode!=RawHdrMode::source||r.exposure||r.auto_exposure||r.white_balance||r.kelvin!=d.kelvin||r.highlight_stops||r.shoulder!=d.shoulder||r.target_nits!=d.target_nits||r.shadows||r.midtones||r.highlights||!r.camera_look||r.linear_hdr||!o.extended_bt2020)
+        if(o.srgb_clamp||o.exposure||has_saturation||has_resize||has_geometry||o.sdr_tone_map||r.hdr_mode!=RawHdrMode::source||r.exposure||r.auto_exposure||r.white_balance||r.kelvin!=d.kelvin||r.highlight_stops||r.shoulder!=d.shoulder||r.target_nits!=d.target_nits||r.shadows||r.midtones||r.highlights||!r.camera_look||r.linear_hdr||!o.extended_bt2020)
             throw std::invalid_argument("Pixel and RAW controls require --mode process");
         if(o.target==Target::jxl_gainmap&&!o.jpeg_transcoding)throw std::invalid_argument("JXL gain-map output requires Process pixels mode");
         if(output_color::display_hdr(o.target))
@@ -327,24 +328,63 @@ bool prepare_animation_rgb8(RegularImage& raster,unsigned primaries,bool opaque_
 bool has_geometry_transform(const Options& o) {
     return o.crop.active() || o.rotate_degrees != 0 || o.flip != FlipMode::none;
 }
+void gamut_luma_weights(uhdr_color_gamut_t gamut, float& lr, float& lg, float& lb) {
+    if (gamut == UHDR_CG_BT_2100) {
+        lr = 0.2627f; lg = 0.6780f; lb = 0.0593f;
+    } else if (gamut == UHDR_CG_DISPLAY_P3) {
+        lr = 0.2289746f; lg = 0.6917385f; lb = 0.0792869f;
+    } else {
+        lr = 0.2126f; lg = 0.7152f; lb = 0.0722f;
+    }
+}
+void apply_saturation_f32(std::vector<float>& pixels, uhdr_color_gamut_t gamut, float s) {
+    if (pixels.empty() || s == 1.f) return;
+    float lr = 0.f, lg = 0.f, lb = 0.f;
+    gamut_luma_weights(gamut, lr, lg, lb);
+    hdr_parallel_pixels(pixels.size() / 4, hdr_pixel_jobs(pixels.size() / 4), [&](size_t begin, size_t end, unsigned) {
+        for (size_t px = begin; px < end; ++px) {
+            const size_t i = px * 4;
+            const float r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+            const float y = lr * r + lg * g + lb * b;
+            pixels[i]     = std::max(0.f, y + (r - y) * s);
+            pixels[i + 1] = std::max(0.f, y + (g - y) * s);
+            pixels[i + 2] = std::max(0.f, y + (b - y) * s);
+        }
+    });
+}
+void apply_saturation_f16(std::vector<uint16_t>& pixels, uhdr_color_gamut_t gamut, float s) {
+    if (pixels.empty() || s == 1.f) return;
+    float lr = 0.f, lg = 0.f, lb = 0.f;
+    gamut_luma_weights(gamut, lr, lg, lb);
+    hdr_parallel_pixels(pixels.size() / 4, hdr_pixel_jobs(pixels.size() / 4), [&](size_t begin, size_t end, unsigned) {
+        for (size_t px = begin; px < end; ++px) {
+            const size_t i = px * 4;
+            const float r = half_to_float(pixels[i]), g = half_to_float(pixels[i + 1]), b = half_to_float(pixels[i + 2]);
+            const float y = lr * r + lg * g + lb * b;
+            pixels[i]     = float_to_half(std::max(0.f, y + (r - y) * s));
+            pixels[i + 1] = float_to_half(std::max(0.f, y + (g - y) * s));
+            pixels[i + 2] = float_to_half(std::max(0.f, y + (b - y) * s));
+        }
+    });
+}
 auto processing_key(const Options& o,int format) {
     const auto& r=o.raw;
     const auto limits=resize_limits_for(o);
     const int raw_kind=format==5?(gain_target(o.target)?2:hdr_target(o.target)?1:0):0;
-    return std::make_tuple(o.gain_map_reconstruction==GainMapReconstruction::full_image,remove_alpha(o),remove_alpha(o)&&white_background(o),o.mode,format==5?0.f:o.exposure,limits.max_width,limits.max_height,limits.max_resolution,
+    return std::make_tuple(o.gain_map_reconstruction==GainMapReconstruction::full_image,remove_alpha(o),remove_alpha(o)&&white_background(o),o.mode,format==5?0.f:o.exposure,o.saturation,limits.max_width,limits.max_height,limits.max_resolution,
         o.crop.x,o.crop.y,o.crop.width,o.crop.height,o.rotate_degrees,o.flip,
         o.srgb_clamp,format==3&&o.extended_bt2020&&!o.srgb_clamp,(format==3||format==4)&&convert_gamut(o),raw_kind,
-        format==4 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !limits.active() && !has_geometry_transform(o) && (!convert_gamut(o) || o.mode==Mode::preserve),
+        format==4 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && o.saturation==1.f && !limits.active() && !has_geometry_transform(o) && (!convert_gamut(o) || o.mode==Mode::preserve),
         r.hdr_mode,r.exposure,r.white_balance,r.kelvin,r.highlight_stops,r.shoulder,r.target_nits,
         r.shadows,r.midtones,r.highlights,r.camera_look,r.linear_hdr,r.auto_exposure,r.auto_exposure_protect_highlights);
 }
 auto processing_key_without_resize(const Options& o,int format) {
     const auto& r=o.raw;
     const int raw_kind=format==5?(gain_target(o.target)?2:hdr_target(o.target)?1:0):0;
-    return std::make_tuple(o.gain_map_reconstruction==GainMapReconstruction::full_image,remove_alpha(o),remove_alpha(o)&&white_background(o),o.mode,format==5?0.f:o.exposure,
+    return std::make_tuple(o.gain_map_reconstruction==GainMapReconstruction::full_image,remove_alpha(o),remove_alpha(o)&&white_background(o),o.mode,format==5?0.f:o.exposure,o.saturation,
         o.crop.x,o.crop.y,o.crop.width,o.crop.height,o.rotate_degrees,o.flip,
         o.srgb_clamp,format==3&&o.extended_bt2020&&!o.srgb_clamp,(format==3||format==4)&&convert_gamut(o),raw_kind,
-        format==4 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !has_geometry_transform(o) && (!convert_gamut(o) || o.mode==Mode::preserve),
+        format==4 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && o.saturation==1.f && !has_geometry_transform(o) && (!convert_gamut(o) || o.mode==Mode::preserve),
         r.hdr_mode,r.exposure,r.white_balance,r.kelvin,r.highlight_stops,r.shoulder,r.target_nits,
         r.shadows,r.midtones,r.highlights,r.camera_look,r.linear_hdr,r.auto_exposure,r.auto_exposure_protect_highlights);
 }
@@ -998,9 +1038,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     auto limits=resize_limits_for(o);
     auto post_limits=post_resize_limits_for(o);
     const bool has_geometry=has_geometry_transform(o);
+    const bool has_saturation=o.saturation!=1.f;
     const bool requested_has_resize=limits.active()||post_limits.active();
     if(format==6 && !decoded && !cache.source.width) {
-        if(limits.active() && !o.exposure && !has_geometry && o.mode==Mode::process)
+        if(limits.active() && !o.exposure && !has_saturation && !has_geometry && o.mode==Mode::process)
             cache.source=inspect_regular(bytes.data(),bytes.size());
         else {
             load_regular();
@@ -1061,7 +1102,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     }
     if(gainmap && gain_target(o.target) && o.mode==Mode::process &&
        o.gain_map_reconstruction==GainMapReconstruction::automatic &&
-       (policy.force_render || limits.active() || post_limits.active() || has_geometry || o.sdr_tone_map))
+       (policy.force_render || limits.active() || post_limits.active() || has_geometry || has_saturation || o.sdr_tone_map))
         o.gain_map_reconstruction=GainMapReconstruction::full_image;
     q.gain_map_reconstruction=static_cast<int>(o.gain_map_reconstruction);
     const bool full_gainmap=gainmap&&o.gain_map_reconstruction==GainMapReconstruction::full_image;
@@ -1077,13 +1118,13 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             (o.jpeg_transcoding&&format==0&&o.target==Target::jxl_gainmap);
         // Off/Auto can edit the stored SDR base, but rebuilding a gain map
         // or producing an HDR target requires the complete reconstruction.
-        require(source_target&&(base_only||(!o.exposure&&!limits.active()&&!post_limits.active()&&!has_geometry&&!policy.force_render&&!o.sdr_tone_map)),
+        require(source_target&&(base_only||(!o.exposure&&!has_saturation&&!limits.active()&&!post_limits.active()&&!has_geometry&&!policy.force_render&&!o.sdr_tone_map)),
             "Select Full gain-map reconstruction for HDR output or pixel processing that retains the gain map");
     }
     Result result;
     // Match each source to the shared canvas independently. HDR elsewhere in
     // an SDR animation does not require linearizing a compatible SDR raster.
-    if(direct_frame&&!o.exposure&&!has_geometry&&!tonal_edits&&!source_hdr&&!gainmap&&(format==0||format==6)) {
+    if(direct_frame&&!o.exposure&&!has_saturation&&!has_geometry&&!tonal_edits&&!source_hdr&&!gainmap&&(format==0||format==6)) {
         load_regular();
         const int orient=int(regular->orientation);
         const auto w=orient>=5?regular->height:regular->width;
@@ -1108,7 +1149,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         }
     }
     bool direct_sdr=false;
-    if(!frame && o.mode==Mode::process && sdr_target && !o.exposure && !limits.active() && !post_limits.active() && !has_geometry && !policy.force_render && !tonal_edits) {
+    if(!frame && o.mode==Mode::process && sdr_target && !o.exposure && !has_saturation && !limits.active() && !post_limits.active() && !has_geometry && !policy.force_render && !tonal_edits) {
         if(format==6&&!source_hdr) {
             load_regular();
             direct_sdr=!regular->hdr()&&regular->floating_pixels.empty()&&
@@ -1118,10 +1159,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     if(direct_sdr && format==1 && o.target==Target::avif && cache.source.bits>q.avif_depth())direct_sdr=false;
     // Off/Auto export the stored base to SDR/source targets, retaining an
     // existing map in JPEG/AVIF. Full renders HDR before encoding any target.
-    const bool direct_gainmap=gainmap && !full_gainmap && !o.exposure && !limits.active() && !post_limits.active() && !has_geometry && !policy.force_render &&
+    const bool direct_gainmap=gainmap && !full_gainmap && !o.exposure && !has_saturation && !limits.active() && !post_limits.active() && !has_geometry && !policy.force_render &&
         !(base_only&&tonal_edits);
     const bool direct_jxl=format==3 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) &&
-        !o.exposure && !limits.active() && !post_limits.active() && !has_geometry && !policy.force_render && (!convert_gamut(o) || o.mode==Mode::preserve) && cache.source.scrgb;
+        !o.exposure && !has_saturation && !limits.active() && !post_limits.active() && !has_geometry && !policy.force_render && (!convert_gamut(o) || o.mode==Mode::preserve) && cache.source.scrgb;
     if(o.mode==Mode::preserve && linear_jxl(o.target))require(format==4||direct_jxl,"Preserved linear HDR JXL requires a scRGB JXR source");
     if(o.target==Target::webp && o.mode==Mode::preserve && source_hdr && !base_only)
         throw std::runtime_error("WebP is SDR; use Process pixels mode for HDR input");
@@ -1310,6 +1351,9 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                             if(do_exposure) {
                                 for(size_t i = 0; i < strip.size(); ++i) if(i % 4 != 3) strip[i] *= exp_mult;
                             }
+                            if(has_saturation) {
+                                apply_saturation_f32(strip, src_gamut, o.saturation);
+                            }
                             if(do_rematrix) {
                                 output_color::rematrix(strip, src_gamut, *policy.destination, policy.clamp);
                             }
@@ -1369,7 +1413,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             // Use decoder-side max_edge fast paths only for pure symmetric max-edge limits;
             // asymmetric WxH and max-resolution resize once in linear light after orientation.
             const unsigned pure_max_edge=!has_geometry&&limits.is_pure_max_edge()?limits.max_width:0;
-            const unsigned resize_edge=o.exposure||gainmap?0:pure_max_edge;
+            const unsigned resize_edge=o.exposure||has_saturation||gainmap?0:pure_max_edge;
             if(base_only)rc=decode_gain_map_base_f32(bytes.data(),bytes.size(),format,linear,w,h,&gamut,o.keep_exif?&exif:nullptr);
             else if(resize_edge && !regular && (format==0||format==6)) {
                 auto metadata=decode_raster_for_resize(bytes.data(),bytes.size(),format==0,resize_edge,linear,w,h,gamut);
@@ -1388,7 +1432,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             else if(format==7)rc=decode_heif_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,o.keep_exif?&exif:nullptr,paired_base,resize_edge);
             else if(format==3)rc=decode_jxl_to_linear_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,&hdr,&transfer,(cache.source.scrgb?convert_gamut(o):(o.extended_bt2020&&!o.srgb_clamp)),o.keep_exif?&exif:nullptr,paired_base,resize_edge);
             else if(format==4) {
-                if(!policy.force_render && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !limits.active() && !has_geometry && (!convert_gamut(o) || o.mode==Mode::preserve))
+                if(!policy.force_render && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && !has_saturation && !limits.active() && !has_geometry && (!convert_gamut(o) || o.mode==Mode::preserve))
                     cache.scrgb=decode_jxr_scrgb(bytes.data(),bytes.size(),linear,w,h,cache.half_jxr);
                 require(o.mode!=Mode::preserve || cache.scrgb,"JXR source is not preservable scRGB; use --mode process");
                 if(!cache.scrgb)rc=decode_jxr_f32(bytes.data(),bytes.size(),linear,w,h,&gamut,convert_gamut(o),resize_edge);
@@ -1457,6 +1501,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 const float multiplier=std::exp2(o.exposure);
                 for(size_t i=0;i<linear.size();++i)if(i%4!=3)linear[i]*=multiplier;
                 for(size_t i=0;i<sdr_base.size();++i)if(i%4!=3)sdr_base[i]=float_to_half(half_to_float(sdr_base[i])*multiplier);
+            }
+            if(has_saturation) {
+                apply_saturation_f32(linear, gamut, o.saturation);
+                apply_saturation_f16(sdr_base, gamut, o.saturation);
             }
             if(limits.active() && (has_geometry || format!=5 || !limits.is_pure_max_edge())) {
                 const auto [nw,nh]=limits.fit(w,h);

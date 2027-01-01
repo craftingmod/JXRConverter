@@ -374,6 +374,15 @@ export class CorePipeline<TBytes extends Uint8Array = Uint8Array> {
     return this
   }
 
+  /**
+   * Adjust linear-light luminance-preserving saturation (0..4; 1 = unchanged, 0 = grayscale).
+   */
+  saturation(factor: number): this {
+    this.#opts.saturation = factor
+    this.#ensureProcessMode()
+    return this
+  }
+
   toneMap(opts: boolean | ToneMapOptions = true): this {
     if (opts === false) {
       this.#opts.sdrToneMap = false

@@ -393,6 +393,10 @@ class YuukaPipeline:
         """Adjust exposure in stops."""
         return self._derive({"exposure": stops}, requires_process=True)
 
+    def saturation(self, factor: float) -> YuukaPipeline:
+        """Adjust linear-light luminance-preserving saturation (0..4; 1 = unchanged, 0 = grayscale)."""
+        return self._derive({"saturation": factor}, requires_process=True)
+
     def tone_map(
         self,
         enabled: bool = True,

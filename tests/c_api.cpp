@@ -241,6 +241,36 @@ int main() {
         }
     }
 
+    // 4d. Saturation
+    {
+        {
+            jxrc_buffer_result_t res{};
+            const auto rc = jxrc_convert_bytes(bmp_bytes.data(), bmp_bytes.size(),
+                "{\"target\":\"png\",\"mode\":\"process\",\"saturation\":0.5}", nullptr, &res);
+            assert(rc == JXRC_OK);
+            assert(res.size > 0);
+            jxrc_free_result(&res);
+        }
+        {
+            jxrc_buffer_result_t res{};
+            const auto rc = jxrc_convert_bytes(bmp_bytes.data(), bmp_bytes.size(),
+                "{\"target\":\"png\",\"mode\":\"process\",\"saturation\":0}", nullptr, &res);
+            assert(rc == JXRC_OK);
+            assert(res.size > 0);
+            jxrc_free_result(&res);
+        }
+        for (const char* bad_json : {
+            "{\"target\":\"png\",\"mode\":\"preserve\",\"saturation\":1.5}",
+            "{\"target\":\"png\",\"mode\":\"process\",\"saturation\":-0.1}",
+            "{\"target\":\"png\",\"mode\":\"process\",\"saturation\":5.0}"
+        }) {
+            jxrc_buffer_result_t bad{};
+            const auto rc = jxrc_convert_bytes(bmp_bytes.data(), bmp_bytes.size(), bad_json, nullptr, &bad);
+            assert(rc == JXRC_ERR_INVALID_ARG);
+            jxrc_free_result(&bad);
+        }
+    }
+
     // 5. Invalid argument & pre-cancelled token
     {
         jxrc_buffer_result_t bad{};

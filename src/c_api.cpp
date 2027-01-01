@@ -544,6 +544,8 @@ jxrc::Options parse_options_json(const char* options_json) {
             }
         } else if (k == "exposure") {
             o.exposure = static_cast<float>(v.as_double("exposure"));
+        } else if (k == "saturation") {
+            o.saturation = static_cast<float>(v.as_double("saturation"));
         } else if (k == "crop") {
             if (v.is_string()) {
                 parse_crop_spec(v.as_string("crop"), o.crop.x, o.crop.y, o.crop.width, o.crop.height);
