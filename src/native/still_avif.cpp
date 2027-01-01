@@ -71,19 +71,137 @@ bool prepare_color_metadata(avifImage* image,const avifRGBImage& rgb,RenderAnaly
     return true;
 }
 
+struct AvifGridPlan {
+    uint32_t cols = 1, rows = 1;
+    uint32_t tile_w = 0, tile_h = 0;
+    uint32_t gm_tile_w = 0, gm_tile_h = 0;
+};
+
+bool align_grid_tile(uint32_t dim, uint32_t cells, avifPixelFormat fmt, bool vertical, uint32_t& out_tile) {
+    if (cells == 1) {
+        out_tile = dim;
+        return true;
+    }
+    const bool need_even = vertical ? (fmt == AVIF_PIXEL_FORMAT_YUV420)
+                                    : (fmt == AVIF_PIXEL_FORMAT_YUV420 || fmt == AVIF_PIXEL_FORMAT_YUV422);
+    if (need_even && (dim % 2 != 0)) return false;
+    const uint32_t balanced = (dim + cells - 1u) / cells;
+    const uint32_t min_tile = std::max(balanced, 64u);
+    const uint32_t t64 = ((min_tile + 63u) / 64u) * 64u;
+    if (uint64_t(cells - 1u) * t64 < dim) {
+        out_tile = t64;
+        return true;
+    }
+    const uint32_t step = need_even ? 2u : 1u;
+    const uint32_t aligned = ((min_tile + step - 1u) / step) * step;
+    if (uint64_t(cells - 1u) * aligned < dim) {
+        out_tile = aligned;
+        return true;
+    }
+    return false;
+}
+
+AvifGridPlan plan_avif_grid(const avifImage* image) {
+    constexpr uint32_t kGridThreshold = 4096;
+    constexpr uint32_t kTargetTile = 2048;
+    AvifGridPlan plan;
+    if (image->width <= kGridThreshold && image->height <= kGridThreshold) return plan;
+    const uint32_t cols = std::clamp((image->width + kTargetTile - 1u) / kTargetTile, 1u, 256u);
+    const uint32_t rows = std::clamp((image->height + kTargetTile - 1u) / kTargetTile, 1u, 256u);
+    if (cols == 1 && rows == 1) return plan;
+    uint32_t tile_w = 0, tile_h = 0, gm_tile_w = 0, gm_tile_h = 0;
+    if (!align_grid_tile(image->width, cols, image->yuvFormat, false, tile_w) ||
+        !align_grid_tile(image->height, rows, image->yuvFormat, true, tile_h)) {
+        return plan;
+    }
+    if (image->gainMap && image->gainMap->image) {
+        const avifImage* gm = image->gainMap->image;
+        if (!align_grid_tile(gm->width, cols, gm->yuvFormat, false, gm_tile_w) ||
+            !align_grid_tile(gm->height, rows, gm->yuvFormat, true, gm_tile_h)) {
+            return plan;
+        }
+    }
+    plan.cols = cols;
+    plan.rows = rows;
+    plan.tile_w = tile_w;
+    plan.tile_h = tile_h;
+    plan.gm_tile_w = gm_tile_w;
+    plan.gm_tile_h = gm_tile_h;
+    return plan;
+}
+
 int write_avif(avifImage* image, const char* path, StillEncodeQuality quality) {
     if(quality.remove_alpha)avifImageFreePlanes(image,AVIF_PLANES_A);
     if (quality.exif_size && avifImageSetMetadataExif(image, quality.exif, quality.exif_size) != AVIF_RESULT_OK) return -78;
     Encoder encoder(avifEncoderCreate(), avifEncoderDestroy);
     if (!encoder) return -71;
 
+    const AvifGridPlan grid = plan_avif_grid(image);
+    const bool use_grid = grid.cols > 1 || grid.rows > 1;
+    const size_t tile_pixels = use_grid ? static_cast<size_t>(grid.tile_w) * grid.tile_h
+                                        : static_cast<size_t>(image->width) * image->height;
+
     encoder->codecChoice = AVIF_CODEC_CHOICE_AOM;
     encoder->quality = quality.avif();
     encoder->qualityAlpha = AVIF_QUALITY_LOSSLESS;
     encoder->qualityGainMap = quality.avif_gain_map_quality();
     encoder->speed = quality.avif_speed;
-    encoder->maxThreads = static_cast<int>(std::min(4u, hdr_pixel_jobs(static_cast<size_t>(image->width) * image->height)));
+    encoder->maxThreads = static_cast<int>(hdr_pixel_jobs(tile_pixels));
     encoder->autoTiling = AVIF_TRUE;
+
+    std::vector<avifImage> cells;
+    std::vector<avifGainMap> cell_gms;
+    std::vector<avifImage> cell_gm_imgs;
+    std::vector<const avifImage*> cell_ptrs;
+    if (use_grid) {
+        const size_t cell_count = static_cast<size_t>(grid.cols) * grid.rows;
+        const bool has_gain_map = image->gainMap && image->gainMap->image;
+        cells.assign(cell_count, avifImage{});
+        if (has_gain_map) {
+            cell_gms.assign(cell_count, avifGainMap{});
+            cell_gm_imgs.assign(cell_count, avifImage{});
+        }
+        cell_ptrs.resize(cell_count);
+        for (uint32_t r = 0; r < grid.rows; ++r) {
+            for (uint32_t c = 0; c < grid.cols; ++c) {
+                const size_t idx = static_cast<size_t>(r) * grid.cols + c;
+                const uint32_t x = c * grid.tile_w;
+                const uint32_t y = r * grid.tile_h;
+                const avifCropRect rect{
+                    x, y,
+                    std::min(grid.tile_w, image->width - x),
+                    std::min(grid.tile_h, image->height - y)
+                };
+                if (avifImageSetViewRect(&cells[idx], image, &rect) != AVIF_RESULT_OK) return -72;
+                if (has_gain_map) {
+                    const avifImage* gm = image->gainMap->image;
+                    const uint32_t gx = c * grid.gm_tile_w;
+                    const uint32_t gy = r * grid.gm_tile_h;
+                    const avifCropRect gm_rect{
+                        gx, gy,
+                        std::min(grid.gm_tile_w, gm->width - gx),
+                        std::min(grid.gm_tile_h, gm->height - gy)
+                    };
+                    if (avifImageSetViewRect(&cell_gm_imgs[idx], gm, &gm_rect) != AVIF_RESULT_OK) return -72;
+                    cell_gms[idx] = *image->gainMap;
+                    cell_gms[idx].image = &cell_gm_imgs[idx];
+                    cells[idx].gainMap = &cell_gms[idx];
+                }
+                cell_ptrs[idx] = &cells[idx];
+            }
+        }
+        // avifImageSetViewRect does not borrow icc/exif/xmp; libavif reads them from cell 0.
+        cells[0].icc = image->icc;
+        cells[0].exif = image->exif;
+        cells[0].xmp = image->xmp;
+    }
+
+    auto add_frame = [&](avifAddImageFlags flags) -> avifResult {
+        return use_grid
+            ? avifEncoderAddImageGrid(encoder.get(), grid.cols, grid.rows, cell_ptrs.data(), flags)
+            : avifEncoderAddImage(encoder.get(), image, 1, flags);
+    };
+
     EncodedBytes output;
     avifResult result = AVIF_RESULT_OK;
     if (quality.progressive && !image->gainMap) {
@@ -91,11 +209,16 @@ int write_avif(avifImage* image, const char* path, StillEncodeQuality quality) {
         const int base_quality = std::max(1, std::min(60, target_quality - 25));
         encoder->extraLayerCount = 1;
         encoder->quality = base_quality;
-        result = avifEncoderAddImage(encoder.get(), image, 1, AVIF_ADD_IMAGE_FLAG_NONE);
+        result = add_frame(AVIF_ADD_IMAGE_FLAG_NONE);
         if (result == AVIF_RESULT_OK) {
             encoder->quality = target_quality;
-            result = avifEncoderAddImage(encoder.get(), image, 1, AVIF_ADD_IMAGE_FLAG_NONE);
+            result = add_frame(AVIF_ADD_IMAGE_FLAG_NONE);
         }
+        if (result == AVIF_RESULT_OK) {
+            result = avifEncoderFinish(encoder.get(), &output.data);
+        }
+    } else if (use_grid) {
+        result = add_frame(AVIF_ADD_IMAGE_FLAG_SINGLE);
         if (result == AVIF_RESULT_OK) {
             result = avifEncoderFinish(encoder.get(), &output.data);
         }
