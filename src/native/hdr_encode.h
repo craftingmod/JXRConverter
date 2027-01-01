@@ -437,6 +437,16 @@ int encode_jxl_gain_map_streaming(
     StillEncodeQuality quality,
     const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
     const std::function<void()>& release_source = {});
+int encode_jpeg_gain_map_streaming(
+    unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
+    StillEncodeQuality quality,
+    const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
+    const std::function<void()>& release_source = {});
+int encode_avif_gain_map_streaming(
+    unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
+    StillEncodeQuality quality,
+    const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
+    const std::function<void()>& release_source = {});
 
 /** Straight-alpha linear F32 → JXL: SDR uint8/uint16; PQ/HLG uint16; linear HDR float32 or requested half. */
 int encode_jxl_f32(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t cg,

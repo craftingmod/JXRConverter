@@ -1200,11 +1200,11 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         }
         bool streamed=false;
         const bool single_use_hint = decoded ? !keep_decoded : !cache.reuse_render;
-        const bool can_stream_jxl_gm = !frame && !cache.ready && single_use_hint &&
-            o.target == Target::jxl_gainmap && full_gainmap &&
+        const bool can_stream_gm = !frame && !cache.ready && single_use_hint &&
+            gain_target(o.target) && full_gainmap &&
             (format == 0 || format == 1 || format == 7) &&
             !o.sdr_tone_map && !limits.active() && !post_limits.active();
-        if(can_stream_jxl_gm) {
+        if(can_stream_gm) {
             const int orient = (format == 7) ? 1 : source_orientation(bytes.data(), bytes.size(), format, nullptr);
             if(orient == 1) {
                 std::unique_ptr<avifImage, decltype(&avifImageDestroy)> owned_image(nullptr, avifImageDestroy);
@@ -1312,7 +1312,11 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                             owned_decoder.reset();
                             std::vector<float>().swap(gain_codes);
                         };
-                        const int rc = encode_jxl_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source);
+                        const int rc = o.target == Target::jxl_gainmap
+                            ? encode_jxl_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source)
+                            : o.target == Target::jpeg_gainmap
+                                ? encode_jpeg_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source)
+                                : encode_avif_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source);
                         require(rc == 0, "Image encode failed (codec " + std::to_string(rc) + ")");
                         result.width = sw;
                         result.height = sh;

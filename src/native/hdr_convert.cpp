@@ -1592,3 +1592,302 @@ bool decode_jxr_scrgb(const uint8_t* data,size_t size,std::vector<float>& rgba,u
     half=native==1;
     return untagged && native!=0;
 }
+
+namespace {
+int encode_gain_map_jpeg(unsigned w, unsigned h, const uint8_t* pixels, bool rgb, int jpeg_quality, JpegMemory& out) {
+    jpeg_compress_struct cinfo{};
+    JpegErr jerr{};
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = jpeg_err_exit;
+    if (setjmp(jerr.jump)) {
+        jpeg_destroy_compress(&cinfo);
+        return -42;
+    }
+    jpeg_create_compress(&cinfo);
+    jpeg_mem_dest(&cinfo, &out.data, &out.size);
+    cinfo.image_width = w;
+    cinfo.image_height = h;
+    cinfo.input_components = rgb ? 3 : 1;
+    cinfo.in_color_space = rgb ? JCS_RGB : JCS_GRAYSCALE;
+    jpeg_set_defaults(&cinfo);
+    jpeg_set_quality(&cinfo, std::clamp(jpeg_quality, 1, 100), TRUE);
+    cinfo.optimize_coding = TRUE;
+    if (rgb) {
+        cinfo.comp_info[0].h_samp_factor = 1;
+        cinfo.comp_info[0].v_samp_factor = 1;
+        cinfo.comp_info[1].h_samp_factor = 1;
+        cinfo.comp_info[1].v_samp_factor = 1;
+        cinfo.comp_info[2].h_samp_factor = 1;
+        cinfo.comp_info[2].v_samp_factor = 1;
+    }
+    jpeg_start_compress(&cinfo, TRUE);
+    const size_t stride = size_t(w) * (rgb ? 3u : 1u);
+    while (cinfo.next_scanline < cinfo.image_height) {
+        JSAMPROW row = const_cast<uint8_t*>(pixels + size_t(cinfo.next_scanline) * stride);
+        jpeg_write_scanlines(&cinfo, &row, 1);
+    }
+    jpeg_finish_compress(&cinfo);
+    jpeg_destroy_compress(&cinfo);
+    return 0;
+}
+} // namespace
+
+int encode_jpeg_gain_map_streaming(
+    unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
+    StillEncodeQuality quality,
+    const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
+    const std::function<void()>& release_source) {
+    if (!path || !read_strip || !fits_working_image(w, h)) return -50;
+    constexpr float kGainOffset = 1.f / 64.f;
+    const size_t pixels = size_t(w) * h;
+    const bool rgb_map = quality.gain_map_rgb();
+    const unsigned map_channels = rgb_map ? 3u : 1u;
+    const float yr = gamut == UHDR_CG_DISPLAY_P3 ? 0.2289746f : gamut == UHDR_CG_BT_2100 ? 0.2627f : 0.2126f;
+    const float yb = gamut == UHDR_CG_DISPLAY_P3 ? 0.0792869f : gamut == UHDR_CG_BT_2100 ? 0.0593f : 0.0722f;
+    const float yg = 1.f - yr - yb;
+    const float background = quality.transparency_background_white ? 1.f : 0.f;
+
+    const unsigned scale = quality.jpeg_gain_map_scale();
+    const unsigned map_w = 1 + (w - 1) / scale;
+    const unsigned map_h = 1 + (h - 1) / scale;
+    const size_t map_pixels = size_t(map_w) * map_h;
+    const unsigned align = (scale % 2 == 0) ? scale : scale * 2;
+    const unsigned strip_rows = std::max(align, (256u / align) * align);
+
+    struct Range {
+        std::array<float, 3> min{};
+        std::array<float, 3> max{};
+        float peak = 1.f;
+    };
+    std::array<Range, 8> ranges{};
+    std::vector<uint8_t> base(pixels * 4);
+    std::vector<float> hdr_strip, sdr_strip;
+
+    auto srgb_lut = []() {
+        std::array<float, 256> t{};
+        for (unsigned i = 0; i < 256; ++i) t[i] = srgb_eotf(i / 255.f);
+        return t;
+    }();
+    auto composite_rgb = [&](const float* px, float out[3]) {
+        const float a = std::isfinite(px[3]) ? std::clamp(px[3], 0.f, 1.f) : 0.f;
+        for (unsigned c = 0; c < 3; ++c) {
+            float v = (a > 0.f ? px[c] * a : 0.f) + background * (1.f - a);
+            out[c] = std::isfinite(v) ? std::clamp(v, 0.f, kMaxLinear) : 0.f;
+        }
+    };
+    auto log_gain_rgb = [&](const float alt_rgb[3], const uint8_t* base_px, unsigned c) {
+        return std::log2((alt_rgb[c] + kGainOffset) / (srgb_lut[base_px[c]] + kGainOffset));
+    };
+    auto log_gain_mono = [&](const float alt_rgb[3], const uint8_t* base_px) {
+        const float alt = yr * alt_rgb[0] + yg * alt_rgb[1] + yb * alt_rgb[2];
+        const float sdr = yr * srgb_lut[base_px[0]] + yg * srgb_lut[base_px[1]] + yb * srgb_lut[base_px[2]];
+        return std::log2((alt + kGainOffset) / (sdr + kGainOffset));
+    };
+
+    const bool one_pass = (scale >= 2);
+    std::vector<float> log_gain_avg;
+    if (one_pass) log_gain_avg.assign(map_pixels * map_channels, 0.f);
+
+    for (unsigned y0 = 0; y0 < h; y0 += strip_rows) {
+        const unsigned rows = std::min(strip_rows, h - y0);
+        if (!read_strip(y0, rows, hdr_strip, &sdr_strip)) return -52;
+        const size_t strip_pixels = size_t(w) * rows;
+        const unsigned strip_jobs = hdr_pixel_jobs(strip_pixels);
+        if (one_pass) {
+            const unsigned my0 = y0 / scale;
+            const unsigned my1 = std::min(map_h, (y0 + rows + scale - 1) / scale);
+            const unsigned map_rows = my1 - my0;
+            hdr_parallel_pixels(map_rows, strip_jobs, [&](size_t begin, size_t end, unsigned job) {
+                auto& range = ranges[job];
+                for (unsigned dmy = unsigned(begin); dmy < end; ++dmy) {
+                    const unsigned my = my0 + dmy;
+                    const unsigned sy = my * scale;
+                    const unsigned sy_end = std::min(sy + scale, y0 + rows);
+                    for (unsigned mx = 0; mx < map_w; ++mx) {
+                        const unsigned sx = mx * scale;
+                        const unsigned sx_end = std::min(sx + scale, w);
+                        std::array<float, 3> sum{};
+                        unsigned count = 0;
+                        for (unsigned row = sy; row < sy_end; ++row) {
+                            const unsigned dy = row - y0;
+                            const size_t global_row = size_t(row) * w;
+                            const size_t strip_row = size_t(dy) * w;
+                            for (unsigned col = sx; col < sx_end; ++col) {
+                                const size_t gi = (global_row + col) * 4;
+                                const size_t si = (strip_row + col) * 4;
+                                float alt_rgb[3], sdr_rgb[3];
+                                composite_rgb(hdr_strip.data() + si, alt_rgb);
+                                composite_rgb(sdr_strip.data() + si, sdr_rgb);
+                                uint8_t* base_px = base.data() + gi;
+                                for (unsigned c = 0; c < 3; ++c) {
+                                    base_px[c] = linear_to_srgb_u8(sdr_rgb[c]);
+                                    range.peak = std::max(range.peak, alt_rgb[c]);
+                                }
+                                base_px[3] = 255;
+                                if (rgb_map) {
+                                    for (unsigned c = 0; c < 3; ++c) {
+                                        const float gain = log_gain_rgb(alt_rgb, base_px, c);
+                                        range.min[c] = std::min(range.min[c], gain);
+                                        range.max[c] = std::max(range.max[c], gain);
+                                        sum[c] += gain;
+                                    }
+                                } else {
+                                    const float gain = log_gain_mono(alt_rgb, base_px);
+                                    range.min[0] = std::min(range.min[0], gain);
+                                    range.max[0] = std::max(range.max[0], gain);
+                                    sum[0] += gain;
+                                }
+                                ++count;
+                            }
+                        }
+                        const size_t mi = (size_t(my) * map_w + mx) * map_channels;
+                        for (unsigned c = 0; c < map_channels; ++c) {
+                            log_gain_avg[mi + c] = count ? sum[c] / count : 0.f;
+                        }
+                    }
+                }
+            });
+        } else {
+            hdr_parallel_pixels(rows, strip_jobs, [&](size_t begin, size_t end, unsigned job) {
+                auto& range = ranges[job];
+                for (unsigned dy = unsigned(begin); dy < end; ++dy) {
+                    const size_t global_row = size_t(y0 + dy) * w;
+                    const size_t strip_row = size_t(dy) * w;
+                    for (unsigned x = 0; x < w; ++x) {
+                        const size_t gi = (global_row + x) * 4;
+                        const size_t si = (strip_row + x) * 4;
+                        float alt_rgb[3], sdr_rgb[3];
+                        composite_rgb(hdr_strip.data() + si, alt_rgb);
+                        composite_rgb(sdr_strip.data() + si, sdr_rgb);
+                        uint8_t* base_px = base.data() + gi;
+                        for (unsigned c = 0; c < 3; ++c) {
+                            base_px[c] = linear_to_srgb_u8(sdr_rgb[c]);
+                            range.peak = std::max(range.peak, alt_rgb[c]);
+                        }
+                        base_px[3] = 255;
+                        if (rgb_map) {
+                            for (unsigned c = 0; c < 3; ++c) {
+                                const float gain = log_gain_rgb(alt_rgb, base_px, c);
+                                range.min[c] = std::min(range.min[c], gain);
+                                range.max[c] = std::max(range.max[c], gain);
+                            }
+                        } else {
+                            const float gain = log_gain_mono(alt_rgb, base_px);
+                            range.min[0] = std::min(range.min[0], gain);
+                            range.max[0] = std::max(range.max[0], gain);
+                        }
+                    }
+                }
+            });
+        }
+    }
+
+    if (one_pass) {
+        std::vector<float>().swap(hdr_strip);
+        std::vector<float>().swap(sdr_strip);
+        if (release_source) release_source();
+    } else {
+        std::vector<float>().swap(sdr_strip);
+    }
+
+    auto range = ranges[0];
+    for (unsigned job = 1; job < 8; ++job) {
+        for (unsigned c = 0; c < map_channels; ++c) {
+            range.min[c] = std::min(range.min[c], ranges[job].min[c]);
+            range.max[c] = std::max(range.max[c], ranges[job].max[c]);
+        }
+        range.peak = std::max(range.peak, ranges[job].peak);
+    }
+    if (!rgb_map) {
+        range.min[1] = range.min[2] = range.min[0];
+        range.max[1] = range.max[2] = range.max[0];
+    }
+    constexpr float kDenom = 65536.f;
+    for (unsigned c = 0; c < 3; ++c) {
+        range.min[c] = std::floor(range.min[c] * kDenom) / kDenom;
+        range.max[c] = std::ceil(range.max[c] * kDenom) / kDenom;
+    }
+
+    std::vector<uint8_t> gain8(map_pixels * map_channels);
+    if (one_pass) {
+        hdr_parallel_pixels(map_pixels, hdr_pixel_jobs(map_pixels), [&](size_t begin, size_t end, unsigned) {
+            for (size_t i = begin; i < end; ++i) {
+                for (unsigned c = 0; c < map_channels; ++c) {
+                    const float avg = log_gain_avg[i * map_channels + c];
+                    const float span = range.max[c] - range.min[c];
+                    const float code = span > 0.f ? std::clamp((avg - range.min[c]) / span, 0.f, 1.f) : 0.f;
+                    gain8[i * map_channels + c] = static_cast<uint8_t>(std::lround(code * 255.f));
+                }
+            }
+        });
+        std::vector<float>().swap(log_gain_avg);
+    } else {
+        for (unsigned y0 = 0; y0 < h; y0 += strip_rows) {
+            const unsigned rows = std::min(strip_rows, h - y0);
+            if (!read_strip(y0, rows, hdr_strip, nullptr)) return -52;
+            const size_t strip_pixels = size_t(w) * rows;
+            hdr_parallel_pixels(rows, hdr_pixel_jobs(strip_pixels), [&](size_t begin, size_t end, unsigned) {
+                for (unsigned dy = unsigned(begin); dy < end; ++dy) {
+                    const size_t global_row = size_t(y0 + dy) * w;
+                    const size_t strip_row = size_t(dy) * w;
+                    for (unsigned x = 0; x < w; ++x) {
+                        const size_t i = global_row + x;
+                        const size_t gi = i * 4;
+                        const size_t si = (strip_row + x) * 4;
+                        float alt_rgb[3];
+                        composite_rgb(hdr_strip.data() + si, alt_rgb);
+                        for (unsigned c = 0; c < map_channels; ++c) {
+                            const float avg = rgb_map ? log_gain_rgb(alt_rgb, base.data() + gi, c)
+                                                      : log_gain_mono(alt_rgb, base.data() + gi);
+                            const float span = range.max[c] - range.min[c];
+                            const float code = span > 0.f ? std::clamp((avg - range.min[c]) / span, 0.f, 1.f) : 0.f;
+                            gain8[i * map_channels + c] = static_cast<uint8_t>(std::lround(code * 255.f));
+                        }
+                    }
+                }
+            });
+        }
+        std::vector<float>().swap(hdr_strip);
+        if (release_source) release_source();
+    }
+
+    JpegMemory base_jpeg, gain_jpeg;
+    const int base_rc = encode_srgb_jpeg(w, h, base.data(), nullptr, gamut, quality, &base_jpeg);
+    std::vector<uint8_t>().swap(base);
+    if (base_rc != 0) return base_rc;
+
+    const int gain_rc = encode_gain_map_jpeg(map_w, map_h, gain8.data(), rgb_map, quality.jpeg_gain_map_quality(), gain_jpeg);
+    std::vector<uint8_t>().swap(gain8);
+    if (gain_rc != 0) return gain_rc;
+
+    uhdr_gainmap_metadata_t metadata{};
+    for (unsigned c = 0; c < 3; ++c) {
+        metadata.min_content_boost[c] = std::exp2(range.min[c]);
+        metadata.max_content_boost[c] = std::exp2(range.max[c]);
+        metadata.gamma[c] = 1.f;
+        metadata.offset_sdr[c] = kGainOffset;
+        metadata.offset_hdr[c] = kGainOffset;
+    }
+    metadata.hdr_capacity_min = 1.f;
+    metadata.hdr_capacity_max = std::max(1.f, range.peak);
+    metadata.use_base_cg = 1;
+
+    uhdr_codec_private_t* enc = uhdr_create_encoder();
+    if (!enc) return -53;
+    struct EncOwner {
+        uhdr_codec_private_t* e;
+        ~EncOwner() { uhdr_release_encoder(e); }
+    } owner{enc};
+
+    uhdr_compressed_image_t b{base_jpeg.data, base_jpeg.size, base_jpeg.size, gamut, UHDR_CT_SRGB, UHDR_CR_FULL_RANGE};
+    uhdr_compressed_image_t g{gain_jpeg.data, gain_jpeg.size, gain_jpeg.size, gamut, UHDR_CT_LINEAR, UHDR_CR_FULL_RANGE};
+    if (uhdr_enc_set_compressed_image(enc, &b, UHDR_BASE_IMG).error_code != UHDR_CODEC_OK ||
+        uhdr_enc_set_gainmap_image(enc, &g, &metadata).error_code != UHDR_CODEC_OK) {
+        return -54;
+    }
+    if (uhdr_encode(enc).error_code != UHDR_CODEC_OK) return -55;
+    uhdr_compressed_image_t* stream = uhdr_get_encoded_stream(enc);
+    if (!stream || !stream->data || stream->data_sz == 0) return -56;
+    if (!write_file(path, stream->data, stream->data_sz)) return -57;
+    return 0;
+}
