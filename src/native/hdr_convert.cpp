@@ -1105,13 +1105,9 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
         return -2;
     }
 
-    if(quality.exif_size) {
-        std::vector<uint8_t> payload={'E','x','i','f',0,0};
-        payload.insert(payload.end(),quality.exif,quality.exif+quality.exif_size);
-        uhdr_mem_block_t metadata{};metadata.data=payload.data();metadata.data_sz=metadata.capacity=payload.size();
-        err=uhdr_enc_set_exif_data(enc,&metadata);
-        if(err.error_code!=UHDR_CODEC_OK)return -6;
-    }
+    // API-2 (pre-compressed SDR base via uhdr_enc_set_compressed_image) ignores
+    // uhdr_enc_set_exif_data() in libultrahdr and reads EXIF from the base JPEG.
+    // Pass EXIF only inside base_jpeg below to avoid both loss and duplication.
     // Quality: base + multi-channel gain map (libultrahdr default is 95/95).
     err = uhdr_enc_set_quality(enc, export_jpeg_quality(quality), UHDR_BASE_IMG);
     if (err.error_code != UHDR_CODEC_OK) {
@@ -1198,13 +1194,10 @@ int encode_linear_rgba_f16_to_uhdr(unsigned w, unsigned h, const uint16_t* rgba,
 
     // API-2: keep the raw SDR plane for gain-map computation and provide the
     // already encoded 4:4:4 rendition for assembly, avoiding internal 4:2:0 encode.
-    // EXIF is already attached via uhdr_enc_set_exif_data; omit it from the
-    // pre-compressed base JPEG so libultrahdr does not see duplicate EXIF.
-    StillEncodeQuality base_quality = quality;
-    base_quality.exif = nullptr;
-    base_quality.exif_size = 0;
+    // Keep EXIF in the pre-compressed base JPEG because libultrahdr's API-2 path
+    // ignores uhdr_enc_set_exif_data() and extracts EXIF from base_img.
     JpegMemory base_jpeg;
-    const int rc = encode_srgb_jpeg(w, h, sdr_base, nullptr, cg, base_quality, &base_jpeg);
+    const int rc = encode_srgb_jpeg(w, h, sdr_base, nullptr, cg, quality, &base_jpeg);
     if (rc != 0) {
         return rc;
     }
