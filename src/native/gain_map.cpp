@@ -5,6 +5,11 @@
 #include "linear_color_profile.h"
 #include <avif/internal.h>
 #include <jpeglib.h>
+#include <jxl/cms.h>
+#include <jxl/decode_cxx.h>
+#include <jxl/gain_map.h>
+#include <jxl/resizable_parallel_runner_cxx.h>
+#include <ultrahdr/gainmapmetadata.h>
 #include <ultrahdr/icc.h>
 #include <ultrahdr/jpegdecoderhelper.h>
 #include <algorithm>
@@ -559,6 +564,10 @@ struct GainMapStripReconstructor::Impl {
     mutable std::vector<uint8_t> jpeg_strip;
     mutable std::vector<uint8_t> jpeg_skip_row;
     bool jpeg_mode = false;
+    bool jxl_mode = false;
+    std::vector<uint8_t> jxl_base_u8;
+    std::vector<uint16_t> jxl_base_u16;
+    unsigned jxl_base_channels = 3;
     bool opaque = false;
     unsigned w = 0, h = 0, gw = 0, gh = 0;
     unsigned maximum = 255, gain_max = 255;
@@ -893,18 +902,356 @@ unsigned GainMapStripReconstructor::height() const { return impl_ ? impl_->h : 0
 bool GainMapStripReconstructor::is_opaque() const { return impl_ ? impl_->opaque : false; }
 uhdr_color_gamut_t GainMapStripReconstructor::gamut() const { return impl_ ? impl_->gamut : UHDR_CG_BT_709; }
 
+bool GainMapStripReconstructor::init_jxl(const uint8_t* data, size_t size, std::vector<uint8_t>* out_exif) {
+    impl_.reset();
+    if (!data || size < 12 || std::memcmp(data, "\0\0\0\x0cJXL \r\n\x87\n", 12)) return false;
+
+    // 1. Extract and parse jhgm box.
+    std::vector<uint8_t> box;
+    {
+        auto box_dec = JxlDecoderMake(nullptr);
+        if (!box_dec || JxlDecoderSetDecompressBoxes(box_dec.get(), JXL_TRUE) != JXL_DEC_SUCCESS ||
+            JxlDecoderSubscribeEvents(box_dec.get(), JXL_DEC_BOX | JXL_DEC_BOX_COMPLETE) != JXL_DEC_SUCCESS) {
+            return false;
+        }
+        JxlDecoderSetInput(box_dec.get(), data, size);
+        JxlDecoderCloseInput(box_dec.get());
+        bool collecting = false;
+        bool got_box = false;
+        for (;;) {
+            const auto st = JxlDecoderProcessInput(box_dec.get());
+            if (st == JXL_DEC_BOX) {
+                JxlBoxType type{};
+                if (JxlDecoderGetBoxType(box_dec.get(), type, JXL_TRUE) == JXL_DEC_SUCCESS && !std::memcmp(type, "jhgm", 4)) {
+                    box.resize(64u * 1024u);
+                    collecting = JxlDecoderSetBoxBuffer(box_dec.get(), box.data(), box.size()) == JXL_DEC_SUCCESS;
+                }
+            } else if (st == JXL_DEC_BOX_NEED_MORE_OUTPUT && collecting) {
+                const size_t used = box.size() - JxlDecoderReleaseBoxBuffer(box_dec.get());
+                if (box.size() >= 64u * 1024u * 1024u) return false;
+                box.resize(box.size() * 2u);
+                collecting = JxlDecoderSetBoxBuffer(box_dec.get(), box.data() + used, box.size() - used) == JXL_DEC_SUCCESS;
+                if (!collecting) return false;
+            } else if (st == JXL_DEC_BOX_COMPLETE && collecting) {
+                box.resize(box.size() - JxlDecoderReleaseBoxBuffer(box_dec.get()));
+                got_box = !box.empty();
+                break;
+            } else if (st == JXL_DEC_SUCCESS || st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT) {
+                break;
+            }
+        }
+        if (!got_box) return false;
+    }
+
+    JxlGainMapBundle bundle{};
+    size_t bytes_read = 0;
+    if (!JxlGainMapReadBundle(&bundle, box.data(), box.size(), &bytes_read) || bytes_read > box.size()) return false;
+    if (!bundle.gain_map || bundle.gain_map_size < 2 || !bundle.gain_map_metadata || !bundle.gain_map_metadata_size) return false;
+    std::vector<uint8_t> meta_bytes(bundle.gain_map_metadata, bundle.gain_map_metadata + bundle.gain_map_metadata_size);
+    ultrahdr::uhdr_gainmap_metadata_frac gm_meta{};
+    if (ultrahdr::uhdr_gainmap_metadata_frac::decodeGainmapMetadata(meta_bytes, &gm_meta).error_code != UHDR_CODEC_OK) return false;
+    if (!gm_meta.baseHdrHeadroomD || !gm_meta.alternateHdrHeadroomD) return false;
+    for (unsigned c = 0; c < 3; ++c) {
+        if (!gm_meta.gainMapMinD[c] || !gm_meta.gainMapMaxD[c] || !gm_meta.gainMapGammaD[c] ||
+            !gm_meta.gainMapGammaN[c] || !gm_meta.baseOffsetD[c] || !gm_meta.alternateOffsetD[c]) return false;
+    }
+
+    // 2. Decode base JXL into compact integer pixels (u8/u16, 3ch if opaque else 4ch).
+    auto s = std::make_unique<Impl>();
+    auto runner = JxlResizableParallelRunnerMake(nullptr);
+    auto dec = JxlDecoderMake(nullptr);
+    if (!dec || !runner) return false;
+    const auto* cms = JxlGetDefaultCms();
+    if (cms) JxlDecoderSetCms(dec.get(), *cms);
+    JxlDecoderSetUnpremultiplyAlpha(dec.get(), JXL_TRUE);
+    JxlDecoderSetParallelRunner(dec.get(), JxlResizableParallelRunner, runner.get());
+    if (JxlDecoderSubscribeEvents(dec.get(), JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS) return false;
+    JxlDecoderSetInput(dec.get(), data, size);
+    JxlDecoderCloseInput(dec.get());
+
+    JxlBasicInfo info{};
+    JxlColorEncoding color{};
+    bool structured = false, complete = false, sixteen = false;
+    std::vector<uint8_t> base_icc;
+    JxlPixelFormat fmt{};
+    for (;;) {
+        const auto st = JxlDecoderProcessInput(dec.get());
+        if (st == JXL_DEC_BASIC_INFO) {
+            if (JxlDecoderGetBasicInfo(dec.get(), &info) != JXL_DEC_SUCCESS ||
+                info.have_animation || info.exponent_bits_per_sample > 0 || info.bits_per_sample > 16 ||
+                !fits_working_image(info.xsize, info.ysize)) {
+                return false;
+            }
+            for (unsigned i = 0; i < info.num_extra_channels; ++i) {
+                JxlExtraChannelInfo extra{};
+                if (JxlDecoderGetExtraChannelInfo(dec.get(), i, &extra) != JXL_DEC_SUCCESS) return false;
+                if (extra.type == JXL_CHANNEL_BLACK) return false;
+            }
+            s->w = info.xsize;
+            s->h = info.ysize;
+            s->opaque = (info.alpha_bits == 0);
+            s->jxl_base_channels = s->opaque ? 3u : 4u;
+            sixteen = (info.bits_per_sample > 8);
+            s->maximum = sixteen ? 65535u : 255u;
+            fmt = {s->jxl_base_channels, sixteen ? JXL_TYPE_UINT16 : JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0};
+            JxlResizableParallelRunnerSetThreads(runner.get(),
+                std::min<size_t>(JxlResizableParallelRunnerSuggestThreads(s->w, s->h), hdr_pixel_jobs(size_t(s->w) * s->h)));
+        } else if (st == JXL_DEC_COLOR_ENCODING) {
+            structured = JxlDecoderGetColorAsEncodedProfile(dec.get(), JXL_COLOR_PROFILE_TARGET_ORIGINAL, &color) == JXL_DEC_SUCCESS;
+            if (!structured) {
+                size_t icc_sz = 0;
+                if (JxlDecoderGetICCProfileSize(dec.get(), JXL_COLOR_PROFILE_TARGET_ORIGINAL, &icc_sz) != JXL_DEC_SUCCESS ||
+                    !icc_sz || icc_sz > 16u * 1024u * 1024u) {
+                    return false;
+                }
+                base_icc.resize(icc_sz);
+                if (JxlDecoderGetColorAsICCProfile(dec.get(), JXL_COLOR_PROFILE_TARGET_ORIGINAL, base_icc.data(), base_icc.size()) != JXL_DEC_SUCCESS) {
+                    return false;
+                }
+                if (!info.uses_original_profile &&
+                    JxlDecoderSetOutputColorProfile(dec.get(), nullptr, base_icc.data(), base_icc.size()) != JXL_DEC_SUCCESS) {
+                    return false;
+                }
+            } else {
+                // Only fast-path standard SDR transfers; let float/PQ/HLG fall back to decode_jxl_impl.
+                if (color.transfer_function != JXL_TRANSFER_FUNCTION_SRGB &&
+                    color.transfer_function != JXL_TRANSFER_FUNCTION_709 &&
+                    color.transfer_function != JXL_TRANSFER_FUNCTION_LINEAR) {
+                    return false;
+                }
+                if (color.color_space == JXL_COLOR_SPACE_GRAY) return false;
+            }
+        } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
+            size_t count = 0;
+            if (JxlDecoderImageOutBufferSize(dec.get(), &fmt, &count) != JXL_DEC_SUCCESS) return false;
+            if (sixteen) {
+                s->jxl_base_u16.resize(count / 2);
+                if (JxlDecoderSetImageOutBuffer(dec.get(), &fmt, s->jxl_base_u16.data(), count) != JXL_DEC_SUCCESS) return false;
+            } else {
+                s->jxl_base_u8.resize(count);
+                if (JxlDecoderSetImageOutBuffer(dec.get(), &fmt, s->jxl_base_u8.data(), count) != JXL_DEC_SUCCESS) return false;
+            }
+        } else if (st == JXL_DEC_FULL_IMAGE) {
+            complete = true;
+            break;
+        } else if (st == JXL_DEC_SUCCESS || st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT) {
+            break;
+        }
+    }
+    if (!complete) return false;
+    dec.reset();
+    runner.reset();
+
+    if (out_exif) {
+        jxl_exif_orientation(data, size, out_exif);
+    }
+
+    avifColorPrimaries base_cp = AVIF_COLOR_PRIMARIES_BT709;
+    avifTransferCharacteristics base_tc = AVIF_TRANSFER_CHARACTERISTICS_SRGB;
+    if (structured) {
+        if (color.primaries == JXL_PRIMARIES_2100) base_cp = AVIF_COLOR_PRIMARIES_BT2020;
+        else if (color.primaries == JXL_PRIMARIES_P3) base_cp = AVIF_COLOR_PRIMARIES_SMPTE432;
+        else if (color.primaries == JXL_PRIMARIES_SRGB) base_cp = AVIF_COLOR_PRIMARIES_BT709;
+        else return false;
+        if (color.transfer_function == JXL_TRANSFER_FUNCTION_709) base_tc = AVIF_TRANSFER_CHARACTERISTICS_BT709;
+        else if (color.transfer_function == JXL_TRANSFER_FUNCTION_LINEAR) base_tc = AVIF_TRANSFER_CHARACTERISTICS_LINEAR;
+        else base_tc = AVIF_TRANSFER_CHARACTERISTICS_SRGB;
+    }
+
+    avifGainMap gm{};
+    gm.useBaseColorSpace = gm_meta.useBaseColorSpace ? AVIF_TRUE : AVIF_FALSE;
+    gm.baseHdrHeadroom = {gm_meta.baseHdrHeadroomN, gm_meta.baseHdrHeadroomD};
+    gm.alternateHdrHeadroom = {gm_meta.alternateHdrHeadroomN, gm_meta.alternateHdrHeadroomD};
+    for (unsigned c = 0; c < 3; ++c) {
+        gm.gainMapMin[c] = {gm_meta.gainMapMinN[c], gm_meta.gainMapMinD[c]};
+        gm.gainMapMax[c] = {gm_meta.gainMapMaxN[c], gm_meta.gainMapMaxD[c]};
+        gm.gainMapGamma[c] = {gm_meta.gainMapGammaN[c], gm_meta.gainMapGammaD[c]};
+        gm.baseOffset[c] = {gm_meta.baseOffsetN[c], gm_meta.baseOffsetD[c]};
+        gm.alternateOffset[c] = {gm_meta.alternateOffsetN[c], gm_meta.alternateOffsetD[c]};
+    }
+    gm.altColorPrimaries = base_cp;
+    if (bundle.has_color_encoding) {
+        const auto& ce = bundle.color_encoding;
+        if (ce.primaries == JXL_PRIMARIES_2100) gm.altColorPrimaries = AVIF_COLOR_PRIMARIES_BT2020;
+        else if (ce.primaries == JXL_PRIMARIES_P3) gm.altColorPrimaries = AVIF_COLOR_PRIMARIES_SMPTE432;
+        else if (ce.primaries == JXL_PRIMARIES_SRGB) gm.altColorPrimaries = AVIF_COLOR_PRIMARIES_BT709;
+    }
+    if (!valid_gain_map_metadata(&gm)) return false;
+
+    const float base_head = float(fraction(gm.baseHdrHeadroom));
+    const float alt_head = float(fraction(gm.alternateHdrHeadroom));
+    if (!std::isfinite(base_head) || !std::isfinite(alt_head)) return false;
+    s->hdr_weight = weight(std::max(base_head, alt_head), base_head, alt_head);
+    s->sdr_weight = weight(std::min(base_head, alt_head), base_head, alt_head);
+
+    const avifRWData base_icc_view{base_icc.data(), base_icc.size()};
+    const avifRWData empty = AVIF_DATA_EMPTY;
+    const bool math_base = gm.useBaseColorSpace || (gm.altColorPrimaries == 2 && !gm.altICC.size);
+    const auto math_cp = math_base ? base_cp : gm.altColorPrimaries;
+    const auto& math_icc = math_base ? base_icc_view : gm.altICC;
+    const auto rendition_cp = base_head >= alt_head ? base_cp : gm.altColorPrimaries;
+    const auto& rendition_icc = base_head >= alt_head ? base_icc_view : gm.altICC;
+    const auto output_cp = !rendition_icc.size && known(rendition_cp) ? rendition_cp : avifColorPrimaries(AVIF_COLOR_PRIMARIES_BT2020);
+    skcms_ICCProfile output_profile{};
+    if (!profile(math_cp, math_icc, s->math_profile) || !profile(output_cp, empty, output_profile)) return false;
+    if (!conversion(s->math_profile, output_profile, s->output_matrix)) return false;
+    s->output_identity = is_identity_matrix(s->output_matrix);
+    s->icc_source = !base_icc.empty();
+    if (s->icc_source) {
+        if (!skcms_Parse(base_icc.data(), base_icc.size(), &s->source_profile)) return false;
+        if (!sixteen) s->use_icc_lut = build_icc_trc_lut(s->source_profile, s->math_profile, s->icc_trc_lut, s->input_matrix);
+    } else if (!profile(base_cp, empty, s->source_profile) || !conversion(s->source_profile, s->math_profile, s->input_matrix)) {
+        return false;
+    }
+    s->input_identity = (!s->icc_source || s->use_icc_lut) && is_identity_matrix(s->input_matrix);
+    if (!s->icc_source) {
+        const auto eotf = avifTransferCharacteristicsGetGammaToLinearFunction(base_tc);
+        if (!eotf) return false;
+        s->transfer.resize(s->maximum + 1);
+        for (unsigned i = 0; i <= s->maximum; ++i) s->transfer[i] = eotf(i / float(s->maximum));
+    }
+
+    // 3. Decode nested jhgm gain-map codestream directly into CompactGainCodes.
+    if (s->hdr_weight != 0.f || s->sdr_weight != 0.f) {
+        auto gm_dec = JxlDecoderMake(nullptr);
+        if (!gm_dec || JxlDecoderSubscribeEvents(gm_dec.get(), JXL_DEC_BASIC_INFO | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS) return false;
+        JxlDecoderSetInput(gm_dec.get(), bundle.gain_map, bundle.gain_map_size);
+        JxlDecoderCloseInput(gm_dec.get());
+        JxlBasicInfo gm_info{};
+        JxlPixelFormat gm_fmt{};
+        bool gm_ok = false, gm_sixteen = false;
+        for (;;) {
+            const auto st = JxlDecoderProcessInput(gm_dec.get());
+            if (st == JXL_DEC_BASIC_INFO) {
+                if (JxlDecoderGetBasicInfo(gm_dec.get(), &gm_info) != JXL_DEC_SUCCESS ||
+                    !gm_info.xsize || !gm_info.ysize || !fits_working_image(gm_info.xsize, gm_info.ysize) ||
+                    gm_info.have_animation || gm_info.exponent_bits_per_sample > 0 || gm_info.bits_per_sample > 16 ||
+                    (gm_info.num_color_channels != 1 && gm_info.num_color_channels != 3)) {
+                    return false;
+                }
+                s->gw = gm_info.xsize;
+                s->gh = gm_info.ysize;
+                gm_sixteen = (gm_info.bits_per_sample > 8);
+                s->codes.width = s->gw;
+                s->codes.height = s->gh;
+                s->codes.channels = gm_info.num_color_channels;
+                s->codes.depth = gm_sixteen ? 16u : 8u;
+                s->gain_max = gm_sixteen ? 65535u : 255u;
+                s->codes.maximum = float(s->gain_max);
+                gm_fmt = {gm_info.num_color_channels, gm_sixteen ? JXL_TYPE_UINT16 : JXL_TYPE_UINT8, JXL_NATIVE_ENDIAN, 0};
+                const size_t n = size_t(s->gw) * s->gh * gm_info.num_color_channels;
+                if (gm_sixteen) s->codes.u16.resize(n);
+                else s->codes.u8.resize(n);
+            } else if (st == JXL_DEC_NEED_IMAGE_OUT_BUFFER) {
+                void* dst = gm_sixteen ? static_cast<void*>(s->codes.u16.data()) : static_cast<void*>(s->codes.u8.data());
+                const size_t bytes = (gm_sixteen ? s->codes.u16.size() * 2 : s->codes.u8.size());
+                if (JxlDecoderSetImageOutBuffer(gm_dec.get(), &gm_fmt, dst, bytes) != JXL_DEC_SUCCESS) return false;
+            } else if (st == JXL_DEC_FULL_IMAGE) {
+                gm_ok = true;
+                break;
+            } else if (st == JXL_DEC_ERROR || st == JXL_DEC_NEED_MORE_INPUT || st == JXL_DEC_SUCCESS) {
+                break;
+            }
+        }
+        if (!gm_ok) return false;
+    }
+
+    s->native = !s->codes.empty() && s->gw == s->w && s->gh == s->h;
+    s->resample = !s->native && !s->codes.empty();
+    for (unsigned c = 0; c < 3; ++c) {
+        s->lo[c] = float(fraction(gm.gainMapMin[c]));
+        s->hi[c] = float(fraction(gm.gainMapMax[c]));
+        s->gamma[c] = 1.f / float(fraction(gm.gainMapGamma[c]));
+        s->base_offset[c] = float(fraction(gm.baseOffset[c]));
+        s->alt_offset[c] = float(fraction(gm.alternateOffset[c]));
+        if (!std::isfinite(s->lo[c]) || !std::isfinite(s->hi[c]) || !std::isfinite(s->gamma[c]) ||
+            !std::isfinite(s->base_offset[c]) || !std::isfinite(s->alt_offset[c])) return false;
+    }
+    s->mono_gain = s->codes.channels == 1 &&
+                   s->lo[0] == s->lo[1] && s->lo[1] == s->lo[2] &&
+                   s->hi[0] == s->hi[1] && s->hi[1] == s->hi[2] &&
+                   s->gamma[0] == s->gamma[1] && s->gamma[1] == s->gamma[2];
+    auto build_boost = [&](unsigned c, float wgt, std::vector<float>& table) {
+        if (!s->native || wgt == 0.f) return;
+        table.resize(s->gain_max + 1);
+        for (unsigned i = 0; i <= s->gain_max; ++i) {
+            const float value = i / float(s->gain_max);
+            const float log_gain = s->lo[c] + (s->hi[c] - s->lo[c]) * std::pow(value, s->gamma[c]);
+            table[i] = std::exp2(log_gain * wgt);
+        }
+    };
+    for (unsigned c = 0; c < 3; ++c) {
+        build_boost(c, s->hdr_weight, s->hdr_boost[c]);
+        build_boost(c, s->sdr_weight, s->sdr_boost[c]);
+    }
+    if (s->resample) {
+        s->columns.resize(s->w);
+        for (unsigned x = 0; x < s->w; ++x) s->columns[x] = gain_coordinate(x, s->gw, s->w);
+    }
+    s->gamut = output_cp == 9 ? UHDR_CG_BT_2100 : output_cp == 12 ? UHDR_CG_DISPLAY_P3 : UHDR_CG_BT_709;
+    s->jxl_mode = true;
+    impl_ = std::move(s);
+    return true;
+}
+
 bool GainMapStripReconstructor::reconstruct_strip(unsigned y0, unsigned rows,
                                                   std::vector<float>& hdr_strip,
                                                   std::vector<float>* sdr_strip) const {
     if (!impl_ || !rows || y0 >= impl_->h || rows > impl_->h - y0) return false;
-    if (!impl_->jpeg_mode && !impl_->image) return false;
+    if (!impl_->jpeg_mode && !impl_->jxl_mode && !impl_->image) return false;
     const auto& s = *impl_;
     const size_t strip_pixels = size_t(s.w) * rows;
     hdr_strip.resize(strip_pixels * 4);
     if (sdr_strip) sdr_strip->resize(strip_pixels * 4);
 
     const unsigned jobs = hdr_pixel_jobs(strip_pixels);
-    if (s.jpeg_mode) {
+    if (s.jxl_mode) {
+        const unsigned ch = s.jxl_base_channels;
+        const bool sixteen = !s.jxl_base_u16.empty();
+        const float inv_max = 1.f / float(s.maximum);
+        hdr_parallel_pixels(rows, jobs, [&](size_t begin, size_t end, unsigned) {
+            for (unsigned dy = unsigned(begin); dy < end; ++dy) {
+                const size_t src_row = size_t(y0 + dy) * s.w * ch;
+                const size_t dst_row = size_t(dy) * s.w * 4;
+                for (unsigned x = 0; x < s.w; ++x) {
+                    const size_t si = src_row + size_t(x) * ch;
+                    auto* p = hdr_strip.data() + dst_row + size_t(x) * 4;
+                    if (sixteen) {
+                        const uint16_t* sp = s.jxl_base_u16.data() + si;
+                        if (s.icc_source) {
+                            p[0] = sp[0] * inv_max;
+                            p[1] = sp[1] * inv_max;
+                            p[2] = sp[2] * inv_max;
+                        } else {
+                            p[0] = s.transfer[sp[0]];
+                            p[1] = s.transfer[sp[1]];
+                            p[2] = s.transfer[sp[2]];
+                            if (!s.input_identity) convert(s.input_matrix, p);
+                        }
+                        p[3] = (ch == 4) ? sp[3] * inv_max : 1.f;
+                    } else {
+                        const uint8_t* sp = s.jxl_base_u8.data() + si;
+                        if (s.use_icc_lut) {
+                            p[0] = s.icc_trc_lut[0][sp[0]];
+                            p[1] = s.icc_trc_lut[1][sp[1]];
+                            p[2] = s.icc_trc_lut[2][sp[2]];
+                            if (!s.input_identity) convert(s.input_matrix, p);
+                        } else if (s.icc_source) {
+                            p[0] = sp[0] * inv_max;
+                            p[1] = sp[1] * inv_max;
+                            p[2] = sp[2] * inv_max;
+                        } else {
+                            p[0] = s.transfer[sp[0]];
+                            p[1] = s.transfer[sp[1]];
+                            p[2] = s.transfer[sp[2]];
+                            if (!s.input_identity) convert(s.input_matrix, p);
+                        }
+                        p[3] = (ch == 4) ? sp[3] * inv_max : 1.f;
+                    }
+                }
+            }
+        });
+    } else if (s.jpeg_mode) {
         s.jpeg_strip.resize(strip_pixels * 4);
         s.jpeg_skip_row.resize(size_t(s.w) * 4);
         if (!s.jpeg_stream->read_rows(y0, rows, s.w, s.jpeg_strip.data(), s.jpeg_skip_row.data())) {

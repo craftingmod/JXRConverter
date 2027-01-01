@@ -10,6 +10,7 @@
 #include "native/sdr_mapping.h"
 #include "native/output_color.h"
 #include "native/output_file.h"
+#include "native/avif_chroma.h"
 #include "native/staged_output.h"
 #include "working_pixels.h"
 #include "input_format.h"
@@ -1263,13 +1264,20 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         const bool single_use_hint = decoded ? !keep_decoded : !cache.reuse_render;
         const bool can_stream_gm = !frame && !cache.ready && single_use_hint &&
             gain_target(o.target) && full_gainmap &&
-            (format == 0 || format == 1 || format == 7) &&
+            (format == 0 || format == 1 || format == 3 || format == 7) &&
             !o.sdr_tone_map && !limits.active() && !post_limits.active() && !has_geometry;
         if(can_stream_gm) {
             const int orient = (format == 7) ? 1 : source_orientation(bytes.data(), bytes.size(), format, nullptr);
             const unsigned gm_scale = q.gain_map_scale();
+            const bool avif_orient_ok = [&]() {
+                if (o.target != Target::avif_gainmap || orient == 1) return true;
+                const auto fmt = avif_pixel_format(q.avif_chroma);
+                if (fmt == AVIF_PIXEL_FORMAT_YUV422 && orient >= 5) return false;
+                if (fmt == AVIF_PIXEL_FORMAT_YUV420 && ((cache.source.width & 1u) || (cache.source.height & 1u))) return false;
+                return true;
+            }();
             const bool allow_orient = (orient == 1) ||
-                (o.target == Target::jxl_gainmap && orient >= 2 && orient <= 8 &&
+                (orient >= 2 && orient <= 8 && avif_orient_ok &&
                  (gm_scale == 1 || (cache.source.width > 0 && cache.source.height > 0 &&
                                     cache.source.width % gm_scale == 0 && cache.source.height % gm_scale == 0)));
             if(allow_orient) {
@@ -1303,6 +1311,11 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                             }
                             opened = true;
                         }
+                    }
+                } else if(format == 3) {
+                    if(recon.init_jxl(bytes.data(), bytes.size(), o.keep_exif ? &stream_exif : nullptr)) {
+                        if(o.keep_exif && !stream_exif.empty()) normalize_exif(stream_exif);
+                        recon_ready = true;
                     }
                 } else if(format == 1) {
                     owned_decoder.reset(avifDecoderCreate());
@@ -1397,8 +1410,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                         const int rc = o.target == Target::jxl_gainmap
                             ? encode_jxl_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source, src_opaque, unsigned(orient))
                             : o.target == Target::jpeg_gainmap
-                                ? encode_jpeg_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source)
-                                : encode_avif_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source);
+                                ? encode_jpeg_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source, unsigned(orient))
+                                : encode_avif_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source, src_opaque, unsigned(orient));
                         require(rc == 0, "Image encode failed (codec " + std::to_string(rc) + ")");
                         result.width = out_w;
                         result.height = out_h;

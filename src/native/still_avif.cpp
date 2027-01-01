@@ -2,6 +2,7 @@
 #include "output_file.h"
 #include "avif_chroma.h"
 #include "image_size.h"
+#include "image_orientation.h"
 // Derived from LocalViewer; see NOTICE and COPYING. Android entry points removed.
 #include "codec_api.h"
 #include "render_analysis.h"
@@ -561,11 +562,92 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
     return write_avif(image.get(),path,quality);
 }
 
+namespace {
+template<class Sample>
+void transpose_plane(const uint8_t* src, uint32_t src_row_bytes, uint8_t* dst, uint32_t dst_row_bytes,
+                     unsigned w, unsigned h, unsigned orientation) {
+    const unsigned out_w = (orientation >= 5) ? h : w;
+    if (orientation >= 5) {
+        constexpr unsigned kTile = 32u;
+        const unsigned tile_rows = (h + kTile - 1u) / kTile;
+        hdr_parallel_pixels(tile_rows, hdr_pixel_jobs(size_t(w) * h), [&](size_t begin, size_t end, unsigned) {
+            for (unsigned ty = unsigned(begin); ty < end; ++ty) {
+                const unsigned y0 = ty * kTile;
+                const unsigned y1 = std::min(y0 + kTile, h);
+                for (unsigned x0 = 0; x0 < w; x0 += kTile) {
+                    const unsigned x1 = std::min(x0 + kTile, w);
+                    for (unsigned y = y0; y < y1; ++y) {
+                        const auto* srow = reinterpret_cast<const Sample*>(src + size_t(y) * src_row_bytes);
+                        for (unsigned x = x0; x < x1; ++x) {
+                            unsigned dx = x, dy = y;
+                            switch (orientation) {
+                            case 5: dx = y; dy = x; break;
+                            case 6: dx = h - 1 - y; dy = x; break;
+                            case 7: dx = h - 1 - y; dy = w - 1 - x; break;
+                            case 8: dx = y; dy = w - 1 - x; break;
+                            }
+                            reinterpret_cast<Sample*>(dst + size_t(dy) * dst_row_bytes)[dx] = srow[x];
+                        }
+                    }
+                }
+            }
+        });
+    } else {
+        hdr_parallel_pixels(h, hdr_pixel_jobs(size_t(w) * h), [&](size_t begin, size_t end, unsigned) {
+            for (unsigned y = unsigned(begin); y < end; ++y) {
+                const auto* srow = reinterpret_cast<const Sample*>(src + size_t(y) * src_row_bytes);
+                for (unsigned x = 0; x < w; ++x) {
+                    unsigned dx = x, dy = y;
+                    switch (orientation) {
+                    case 2: dx = out_w - 1 - x; break;
+                    case 3: dx = out_w - 1 - x; dy = h - 1 - y; break;
+                    case 4: dy = h - 1 - y; break;
+                    }
+                    reinterpret_cast<Sample*>(dst + size_t(dy) * dst_row_bytes)[dx] = srow[x];
+                }
+            }
+        });
+    }
+}
+
+Image orient_avif_image(Image& src, unsigned orientation) {
+    if (!src || orientation == 1) return std::move(src);
+    const unsigned out_w = (orientation >= 5) ? src->height : src->width;
+    const unsigned out_h = (orientation >= 5) ? src->width : src->height;
+    Image dst(avifImageCreate(out_w, out_h, src->depth, src->yuvFormat), avifImageDestroy);
+    if (!dst) return Image(nullptr, avifImageDestroy);
+    dst->colorPrimaries = src->colorPrimaries;
+    dst->transferCharacteristics = src->transferCharacteristics;
+    dst->matrixCoefficients = src->matrixCoefficients;
+    dst->yuvRange = src->yuvRange;
+    dst->alphaPremultiplied = src->alphaPremultiplied;
+    const int planes = src->alphaPlane ? AVIF_PLANES_ALL : AVIF_PLANES_YUV;
+    if (avifImageAllocatePlanes(dst.get(), planes) != AVIF_RESULT_OK) return Image(nullptr, avifImageDestroy);
+    const unsigned shift_x = (src->yuvFormat == AVIF_PIXEL_FORMAT_YUV420 || src->yuvFormat == AVIF_PIXEL_FORMAT_YUV422) ? 1u : 0u;
+    const unsigned shift_y = (src->yuvFormat == AVIF_PIXEL_FORMAT_YUV420) ? 1u : 0u;
+    const bool sixteen = src->depth > 8;
+    for (int p = 0; p < 3; ++p) {
+        if (!src->yuvPlanes[p] || !dst->yuvPlanes[p]) continue;
+        const unsigned pw = (p == 0) ? src->width : (src->width + shift_x) >> shift_x;
+        const unsigned ph = (p == 0) ? src->height : (src->height + shift_y) >> shift_y;
+        if (sixteen) transpose_plane<uint16_t>(src->yuvPlanes[p], src->yuvRowBytes[p], dst->yuvPlanes[p], dst->yuvRowBytes[p], pw, ph, orientation);
+        else transpose_plane<uint8_t>(src->yuvPlanes[p], src->yuvRowBytes[p], dst->yuvPlanes[p], dst->yuvRowBytes[p], pw, ph, orientation);
+    }
+    if (src->alphaPlane && dst->alphaPlane) {
+        if (sixteen) transpose_plane<uint16_t>(src->alphaPlane, src->alphaRowBytes, dst->alphaPlane, dst->alphaRowBytes, src->width, src->height, orientation);
+        else transpose_plane<uint8_t>(src->alphaPlane, src->alphaRowBytes, dst->alphaPlane, dst->alphaRowBytes, src->width, src->height, orientation);
+    }
+    src.reset();
+    return dst;
+}
+} // namespace
+
 int encode_avif_gain_map_streaming(
     unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
     StillEncodeQuality quality,
     const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
-    const std::function<void()>& release_source) {
+    const std::function<void()>& release_source,
+    bool source_opaque, unsigned orientation) {
     if (!path || !read_strip || !w || !h || !fits_working_image(w, h)) return -70;
     constexpr float kGainOffset = 1.f / 64.f;
     const size_t pixels = size_t(w) * h;
@@ -585,7 +667,8 @@ int encode_avif_gain_map_streaming(
 
     auto image = make_image(w, h, depth, gamut, false, quality);
     if (!image) return -71;
-    if (avifImageAllocatePlanes(image.get(), quality.remove_alpha ? AVIF_PLANES_YUV : AVIF_PLANES_ALL) != AVIF_RESULT_OK) {
+    const bool omit_alpha = source_opaque || quality.remove_alpha;
+    if (avifImageAllocatePlanes(image.get(), omit_alpha ? AVIF_PLANES_YUV : AVIF_PLANES_ALL) != AVIF_RESULT_OK) {
         return -71;
     }
 
@@ -593,6 +676,12 @@ int encode_avif_gain_map_streaming(
     const unsigned strip_rows = std::max(align, (256u / align) * align);
     const bool one_pass = (scale >= 2);
     const float inv_max = 1.f / float(maximum);
+    std::vector<float> sdr_lin_lut(maximum + 1);
+    std::vector<float> sdr_log2_lut(maximum + 1);
+    for (unsigned i = 0; i <= maximum; ++i) {
+        sdr_lin_lut[i] = srgb_eotf(float(i) * inv_max);
+        sdr_log2_lut[i] = std::log2(sdr_lin_lut[i] + kGainOffset);
+    }
 
     struct Range {
         std::array<float, 3> min{};
@@ -613,17 +702,16 @@ int encode_avif_gain_map_streaming(
     auto quantize_sdr_val = [&](float v) -> unsigned {
         if (!std::isfinite(v)) v = 0.f;
         v = std::clamp(v, 0.f, kMaxLinear);
-        return static_cast<unsigned>(std::lround(still_gamma::encode(v, quality.image_gamma) * maximum));
+        return static_cast<unsigned>(still_gamma::encode(v, quality.image_gamma) * maximum + 0.5f);
     };
     auto log_gain_rgb = [&](const float alt_rgb[3], const unsigned base_code[3], unsigned c) {
-        const float sdr = srgb_eotf(base_code[c] * inv_max);
-        return std::log2((alt_rgb[c] + kGainOffset) / (sdr + kGainOffset));
+        return std::log2(alt_rgb[c] + kGainOffset) - sdr_log2_lut[base_code[c]];
     };
     auto log_gain_mono = [&](const float alt_rgb[3], const unsigned base_code[3]) {
         const float alt = yr * alt_rgb[0] + yg * alt_rgb[1] + yb * alt_rgb[2];
-        const float sdr = yr * srgb_eotf(base_code[0] * inv_max) +
-                          yg * srgb_eotf(base_code[1] * inv_max) +
-                          yb * srgb_eotf(base_code[2] * inv_max);
+        const float sdr = yr * sdr_lin_lut[base_code[0]] +
+                          yg * sdr_lin_lut[base_code[1]] +
+                          yb * sdr_lin_lut[base_code[2]];
         return std::log2((alt + kGainOffset) / (sdr + kGainOffset));
     };
 
@@ -655,7 +743,7 @@ int encode_avif_gain_map_streaming(
                                 const float* hdr_px = hdr_strip.data() + si;
                                 const float* sdr_px = sdr_strip.data() + si;
                                 const float alpha = std::isfinite(hdr_px[3]) ? std::clamp(hdr_px[3], 0.f, 1.f) : 0.f;
-                                const unsigned packed_alpha = static_cast<unsigned>(std::lround(alpha * maximum));
+                                const unsigned packed_alpha = static_cast<unsigned>(alpha * maximum + 0.5f);
                                 if (packed_alpha != maximum) range.opaque = false;
                                 unsigned base_code[3];
                                 float alt_rgb[3];
@@ -708,7 +796,7 @@ int encode_avif_gain_map_streaming(
                         const float* hdr_px = hdr_strip.data() + si;
                         const float* sdr_px = sdr_strip.data() + si;
                         const float alpha = std::isfinite(hdr_px[3]) ? std::clamp(hdr_px[3], 0.f, 1.f) : 0.f;
-                        const unsigned packed_alpha = static_cast<unsigned>(std::lround(alpha * maximum));
+                        const unsigned packed_alpha = static_cast<unsigned>(alpha * maximum + 0.5f);
                         if (packed_alpha != maximum) range.opaque = false;
                         unsigned base_code[3];
                         float alt_rgb[3];
@@ -789,7 +877,7 @@ int encode_avif_gain_map_streaming(
                     const float avg = log_gain_avg[i * map_channels + c];
                     const float span = range.max[c] - range.min[c];
                     const float code = span > 0.f ? std::clamp((avg - range.min[c]) / span, 0.f, 1.f) : 0.f;
-                    const unsigned packed = static_cast<unsigned>(std::lround(code * map_max));
+                    const unsigned packed = static_cast<unsigned>(code * map_max + 0.5f);
                     if (map_depth == 8) gain8[i * map_channels + c] = static_cast<uint8_t>(packed);
                     else gain16[i * map_channels + c] = static_cast<uint16_t>(packed);
                 }
@@ -811,7 +899,7 @@ int encode_avif_gain_map_streaming(
                         const float* hdr_px = hdr_strip.data() + si;
                         const float* sdr_px = sdr_strip.data() + si;
                         const float alpha = std::isfinite(hdr_px[3]) ? std::clamp(hdr_px[3], 0.f, 1.f) : 0.f;
-                        const unsigned packed_alpha = static_cast<unsigned>(std::lround(alpha * maximum));
+                        const unsigned packed_alpha = static_cast<unsigned>(alpha * maximum + 0.5f);
                         float alt_rgb[3];
                         unsigned base_code[3];
                         for (unsigned c = 0; c < 3; ++c) {
@@ -825,7 +913,7 @@ int encode_avif_gain_map_streaming(
                                                                       : log_gain_mono(alt_rgb, base_code)) : 0.f;
                             const float span = range.max[c] - range.min[c];
                             const float code = span > 0.f ? std::clamp((avg - range.min[c]) / span, 0.f, 1.f) : 0.f;
-                            const unsigned packed = static_cast<unsigned>(std::lround(code * map_max));
+                            const unsigned packed = static_cast<unsigned>(code * map_max + 0.5f);
                             if (map_depth == 8) gain8[i * map_channels + c] = static_cast<uint8_t>(packed);
                             else gain16[i * map_channels + c] = static_cast<uint16_t>(packed);
                         }
@@ -838,8 +926,16 @@ int encode_avif_gain_map_streaming(
         if (release_source) release_source();
     }
 
-    if (range.opaque && !quality.remove_alpha) {
+    if (range.opaque && !omit_alpha) {
         avifImageFreePlanes(image.get(), AVIF_PLANES_A);
+    }
+
+    unsigned out_map_w = map_w, out_map_h = map_h;
+    if (orientation != 1) {
+        image = orient_avif_image(image, orientation);
+        if (!image) return -71;
+        if (map_depth == 8) orient_image(gain8, out_map_w, out_map_h, orientation, map_channels);
+        else orient_image(gain16, out_map_w, out_map_h, orientation, map_channels);
     }
 
     image->gainMap = avifGainMapCreate();
@@ -847,38 +943,30 @@ int encode_avif_gain_map_streaming(
     auto* map = image->gainMap;
     const avifPixelFormat map_fmt = rgb_map ? AVIF_PIXEL_FORMAT_YUV444 : AVIF_PIXEL_FORMAT_YUV400;
     const bool map_lossless = quality.avif_gain_map_quality() == 100;
-    map->image = avifImageCreate(map_w, map_h, map_depth, map_fmt);
+    map->image = avifImageCreate(out_map_w, out_map_h, map_depth, map_fmt);
     if (!map->image) return -71;
     map->image->matrixCoefficients = (map_lossless && rgb_map) ? AVIF_MATRIX_COEFFICIENTS_IDENTITY : AVIF_MATRIX_COEFFICIENTS_BT709;
     map->image->yuvRange = AVIF_RANGE_FULL;
     if (!rgb_map) {
         if (avifImageAllocatePlanes(map->image, AVIF_PLANES_YUV) != AVIF_RESULT_OK) return -71;
-        for (unsigned y = 0; y < map_h; ++y) {
+        for (unsigned y = 0; y < out_map_h; ++y) {
             if (map_depth == 8) {
                 std::memcpy(map->image->yuvPlanes[0] + size_t(y) * map->image->yuvRowBytes[0],
-                            gain8.data() + size_t(y) * map_w, map_w);
+                            gain8.data() + size_t(y) * out_map_w, out_map_w);
             } else {
                 std::memcpy(map->image->yuvPlanes[0] + size_t(y) * map->image->yuvRowBytes[0],
-                            gain16.data() + size_t(y) * map_w, size_t(map_w) * 2);
+                            gain16.data() + size_t(y) * out_map_w, size_t(out_map_w) * 2);
             }
         }
     } else {
-        std::vector<uint8_t> map_rgba8(map_depth == 8 ? map_pixels * 4 : 0);
-        std::vector<uint16_t> map_rgba16(map_depth > 8 ? map_pixels * 4 : 0);
-        for (size_t i = 0; i < map_pixels; ++i) {
-            if (map_depth == 8) {
-                map_rgba8[i * 4 + 0] = gain8[i * 3 + 0];
-                map_rgba8[i * 4 + 1] = gain8[i * 3 + 1];
-                map_rgba8[i * 4 + 2] = gain8[i * 3 + 2];
-                map_rgba8[i * 4 + 3] = 255;
-            } else {
-                map_rgba16[i * 4 + 0] = gain16[i * 3 + 0];
-                map_rgba16[i * 4 + 1] = gain16[i * 3 + 1];
-                map_rgba16[i * 4 + 2] = gain16[i * 3 + 2];
-                map_rgba16[i * 4 + 3] = 65535;
-            }
-        }
-        avifRGBImage map_rgb = rgb_view(map->image, map_depth == 8 ? map_rgba8.data() : reinterpret_cast<uint8_t*>(map_rgba16.data()), map_depth, map_depth == 8 ? 1 : 2);
+        avifRGBImage map_rgb{};
+        avifRGBImageSetDefaults(&map_rgb, map->image);
+        map_rgb.format = AVIF_RGB_FORMAT_RGB;
+        map_rgb.depth = map_depth;
+        const unsigned bytes_per_sample = map_depth > 8 ? 2u : 1u;
+        map_rgb.pixels = map_depth == 8 ? gain8.data() : reinterpret_cast<uint8_t*>(gain16.data());
+        map_rgb.rowBytes = out_map_w * 3u * bytes_per_sample;
+        map_rgb.alphaPremultiplied = AVIF_FALSE;
         if (avifImageRGBToYUV(map->image, &map_rgb) != AVIF_RESULT_OK) return -75;
     }
     std::vector<uint8_t>().swap(gain8);

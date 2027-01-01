@@ -542,6 +542,69 @@ void gain_map_f32_tests(const std::filesystem::path& dir) {
         for (size_t i = 0; i < sHdr.size(); ++i) maxDiff = std::max(maxDiff, std::abs(sHdr[i] - cHdr[i]));
         check(maxDiff < 0.08f, "Streamed vs cached oriented JPEG->JXL HDR mismatch");
     }
+
+    // Oriented JPEG gain-map -> JPEG/AVIF gain-map and JXL gain-map -> JPEG/AVIF/JXL gain-map streaming checks.
+    {
+        const unsigned W = 32, H = 24;
+        const std::vector<uint8_t> exif6 = {
+            'M','M',0,42,0,0,0,8, 0,1,
+            0x01,0x12,0x00,0x03,0x00,0x00,0x00,0x01,
+            0x00,0x06,0,0, 0,0,0,0
+        };
+        const auto jpg6 = dir / "orient6-multi-target.jpg";
+        StillEncodeQuality eq(1);
+        eq.exif = exif6.data(); eq.exif_size = exif6.size();
+        auto read_strip = [&](unsigned y0, unsigned rows, std::vector<float>& hdr, std::vector<float>* sdr) {
+            hdr.resize(size_t(W) * rows * 4);
+            if (sdr) sdr->resize(size_t(W) * rows * 4);
+            for (unsigned dy = 0; dy < rows; ++dy) for (unsigned x = 0; x < W; ++x) {
+                const float u = float(x) / float(W - 1), v = float(y0 + dy) / float(H - 1);
+                const size_t i = (size_t(dy) * W + x) * 4;
+                const float sr = 0.1f + 0.6f * u, sg = 0.15f + 0.5f * v, sb = 0.2f + 0.3f * (1.f - u);
+                if (sdr) { (*sdr)[i] = sr; (*sdr)[i+1] = sg; (*sdr)[i+2] = sb; (*sdr)[i+3] = 1.f; }
+                const float boost = (u > 0.5f && v > 0.5f) ? 3.5f : 1.f;
+                hdr[i] = sr * boost; hdr[i+1] = sg * boost; hdr[i+2] = sb * boost; hdr[i+3] = 1.f;
+            }
+            return true;
+        };
+        check(encode_jpeg_gain_map_streaming(W, H, UHDR_CG_DISPLAY_P3, jpg6.string().c_str(), eq, read_strip) == 0, "orient6 fixture");
+        for (auto target : {jxrc::Target::jpeg_gainmap, jxrc::Target::avif_gainmap}) {
+            jxrc::Options opt;
+            opt.mode = jxrc::Mode::process;
+            opt.gain_map_reconstruction = jxrc::GainMapReconstruction::full_image;
+            opt.target = target;
+            opt.quality.preset = jxrc::Preset::high;
+            opt.keep_exif = true; opt.overwrite = true;
+            const auto out = dir / ("orient6-out-" + std::to_string(int(target)));
+            const auto res = jxrc::convert(jpg6, out, opt);
+            check(res.gainmap && res.width == H && res.height == W, "Oriented JPEG->JPEG/AVIF dimensions mismatch");
+        }
+        const auto jxlSrc = dir / "jxl-stream-src.jxl";
+        {
+            jxrc::Options opt;
+            opt.mode = jxrc::Mode::process;
+            opt.gain_map_reconstruction = jxrc::GainMapReconstruction::full_image;
+            opt.target = jxrc::Target::jxl_gainmap;
+            opt.quality.preset = jxrc::Preset::high;
+            opt.keep_exif = true; opt.overwrite = true;
+            check(jxrc::convert(jpg6, jxlSrc, opt).gainmap, "Create JXL gain-map source");
+        }
+        const auto jxlBytes = read(jxlSrc);
+        GainMapStripReconstructor jxlRecon;
+        check(jxlRecon.init_jxl(jxlBytes.data(), jxlBytes.size()), "init_jxl failed");
+        check(jxlRecon.width() == H && jxlRecon.height() == W && jxlRecon.is_opaque(), "init_jxl dimensions/opaque mismatch");
+        for (auto target : {jxrc::Target::jpeg_gainmap, jxrc::Target::avif_gainmap, jxrc::Target::jxl_gainmap}) {
+            jxrc::Options opt;
+            opt.mode = jxrc::Mode::process;
+            opt.gain_map_reconstruction = jxrc::GainMapReconstruction::full_image;
+            opt.target = target;
+            opt.quality.preset = jxrc::Preset::high;
+            opt.keep_exif = true; opt.overwrite = true;
+            const auto out = dir / ("jxl-gm-out-" + std::to_string(int(target)));
+            const auto res = jxrc::convert(jxlSrc, out, opt);
+            check(res.gainmap && res.width == H && res.height == W, "JXL gain-map streaming conversion mismatch");
+        }
+    }
 }
 
 void gain_map_benchmark(const std::filesystem::path& dir) {

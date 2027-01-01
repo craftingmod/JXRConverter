@@ -313,7 +313,20 @@ inline float srgb_oetf(float l) {
     if (!std::isfinite(l) || l <= 0.f) return 0.f;
     if (l >= 1.f) return 1.f;
     if (l <= 0.0031308f) return l * 12.92f;
-    return 1.055f * std::pow(l, 1.f / 2.4f) - 0.055f;
+    static constexpr unsigned kSteps = 8192;
+    static const std::vector<float> lut = [] {
+        std::vector<float> table(kSteps + 1);
+        for (unsigned i = 0; i <= kSteps; ++i) {
+            const double u = double(i) / double(kSteps);
+            const double x = u * u;
+            table[i] = float(1.055 * std::pow(x, 1.0 / 2.4) - 0.055);
+        }
+        return table;
+    }();
+    const float pos = std::sqrt(l) * float(kSteps);
+    const unsigned idx = std::min(unsigned(pos), kSteps - 1);
+    const float frac = pos - float(idx);
+    return lut[idx] + (lut[idx + 1] - lut[idx]) * frac;
 }
 
 inline uint8_t linear_to_srgb_u8(float l) {
@@ -442,12 +455,14 @@ int encode_jpeg_gain_map_streaming(
     unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
     StillEncodeQuality quality,
     const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
-    const std::function<void()>& release_source = {});
+    const std::function<void()>& release_source = {},
+    unsigned orientation = 1);
 int encode_avif_gain_map_streaming(
     unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
     StillEncodeQuality quality,
     const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
-    const std::function<void()>& release_source = {});
+    const std::function<void()>& release_source = {},
+    bool source_opaque = false, unsigned orientation = 1);
 
 /** Straight-alpha linear F32 → JXL: SDR uint8/uint16; PQ/HLG uint16; linear HDR float32 or requested half. */
 int encode_jxl_f32(unsigned w, unsigned h, const float* rgba, uhdr_color_gamut_t cg,

@@ -891,7 +891,8 @@ std::vector<uint8_t> jpeg_exif_payload(const StillEncodeQuality& quality) {
 
 template<class Sample>
 int encode_srgb_jpeg(unsigned w, unsigned h, const Sample* rgba, const char* out_path,
-                        uhdr_color_gamut_t cg, StillEncodeQuality quality = 1, JpegMemory* memory = nullptr);
+                        uhdr_color_gamut_t cg, StillEncodeQuality quality = 1, JpegMemory* memory = nullptr,
+                        bool rgb_only = false);
 
 
 void jpeg_err_exit(j_common_ptr cinfo) {
@@ -1311,7 +1312,8 @@ void unpremultiply_u8(uint8_t* rgba, size_t pixels) {
 
 template<class Sample>
 int encode_srgb_jpeg(unsigned w, unsigned h, const Sample* rgba, const char* out_path,
-                        uhdr_color_gamut_t cg, StillEncodeQuality quality, JpegMemory* memory) {
+                        uhdr_color_gamut_t cg, StillEncodeQuality quality, JpegMemory* memory,
+                        bool rgb_only) {
     auto* mem_out = memory ? nullptr : active_memory_output();
     if (!rgba || (!out_path && !memory && !mem_out) || w == 0 || h == 0) return -40;
     // Construct non-trivial state before libjpeg's longjmp error boundary.
@@ -1320,6 +1322,7 @@ int encode_srgb_jpeg(unsigned w, unsigned h, const Sample* rgba, const char* out
     if (!icc || !icc->getData() || !icc->getLength()) return -43;
     if (icc->getLength() > 65533u) return -44;
     const auto len = static_cast<unsigned int>(icc->getLength());
+    const unsigned ch = (rgb_only && std::is_same_v<Sample, uint8_t>) ? 3u : 4u;
     std::vector<uint8_t> converted;
     if constexpr (std::is_same_v<Sample,float>) converted.resize(size_t(w) * 4);
     FILE* fp = (memory || mem_out) ? nullptr : open_output_file(out_path);
@@ -1340,8 +1343,8 @@ int encode_srgb_jpeg(unsigned w, unsigned h, const Sample* rgba, const char* out
     else jpeg_stdio_dest(&cinfo, fp);
     cinfo.image_width = w;
     cinfo.image_height = h;
-    cinfo.input_components = 4;
-    cinfo.in_color_space = JCS_EXT_RGBA;
+    cinfo.input_components = int(ch);
+    cinfo.in_color_space = ch == 3u ? JCS_RGB : JCS_EXT_RGBA;
     jpeg_set_defaults(&cinfo);
     jpeg_set_quality(&cinfo, export_jpeg_quality(quality), TRUE);
     cinfo.optimize_coding = TRUE;
@@ -1356,7 +1359,7 @@ int encode_srgb_jpeg(unsigned w, unsigned h, const Sample* rgba, const char* out
     if (!exif.empty()) jpeg_write_marker(&cinfo, JPEG_APP0 + 1, exif.data(), static_cast<unsigned>(exif.size()));
     jpeg_write_marker(&cinfo, JPEG_APP0 + 2, static_cast<const JOCTET*>(icc->getData()), len);
     while (cinfo.next_scanline < cinfo.image_height) {
-        const auto* src = rgba + size_t(cinfo.next_scanline) * w * 4;
+        const auto* src = rgba + size_t(cinfo.next_scanline) * w * ch;
         JSAMPROW row;
         if constexpr (std::is_same_v<Sample,float>) {
             const float background = quality.transparency_background_white ? 1.f : 0.f;
@@ -1632,13 +1635,30 @@ int encode_gain_map_jpeg(unsigned w, unsigned h, const uint8_t* pixels, bool rgb
 }
 } // namespace
 
+namespace {
+inline void map_jpeg_oriented_coord(unsigned x, unsigned y, unsigned w, unsigned h,
+                                    unsigned orientation, unsigned& dx, unsigned& dy) {
+    switch (orientation) {
+    case 2: dx = w - 1 - x; dy = y; break;
+    case 3: dx = w - 1 - x; dy = h - 1 - y; break;
+    case 4: dx = x; dy = h - 1 - y; break;
+    case 5: dx = y; dy = x; break;
+    case 6: dx = h - 1 - y; dy = x; break;
+    case 7: dx = h - 1 - y; dy = w - 1 - x; break;
+    case 8: dx = y; dy = w - 1 - x; break;
+    default: dx = x; dy = y; break;
+    }
+}
+} // namespace
+
 int encode_jpeg_gain_map_streaming(
     unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
     StillEncodeQuality quality,
     const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip, std::vector<float>* sdr_strip)>& read_strip,
-    const std::function<void()>& release_source) {
+    const std::function<void()>& release_source,
+    unsigned orientation) {
     if (!path || !read_strip || !fits_working_image(w, h)) return -50;
-    constexpr float kGainOffset = 1.f / 64.f;
+    static constexpr float kGainOffset = 1.f / 64.f;
     const size_t pixels = size_t(w) * h;
     const bool rgb_map = quality.gain_map_rgb();
     const unsigned map_channels = rgb_map ? 3u : 1u;
@@ -1653,6 +1673,8 @@ int encode_jpeg_gain_map_streaming(
     const size_t map_pixels = size_t(map_w) * map_h;
     const unsigned align = (scale % 2 == 0) ? scale : scale * 2;
     const unsigned strip_rows = std::max(align, (256u / align) * align);
+    const unsigned out_w = (orientation >= 5) ? h : w;
+    const unsigned out_h = (orientation >= 5) ? w : h;
 
     struct Range {
         std::array<float, 3> min{};
@@ -1660,12 +1682,17 @@ int encode_jpeg_gain_map_streaming(
         float peak = 1.f;
     };
     std::array<Range, 8> ranges{};
-    std::vector<uint8_t> base(pixels * 4);
+    std::vector<uint8_t> base(pixels * 3);
     std::vector<float> hdr_strip, sdr_strip;
 
-    auto srgb_lut = []() {
+    static const std::array<float, 256> srgb_lut = []() {
         std::array<float, 256> t{};
         for (unsigned i = 0; i < 256; ++i) t[i] = srgb_eotf(i / 255.f);
+        return t;
+    }();
+    static const std::array<float, 256> srgb_log2_lut = []() {
+        std::array<float, 256> t{};
+        for (unsigned i = 0; i < 256; ++i) t[i] = std::log2(srgb_lut[i] + kGainOffset);
         return t;
     }();
     auto composite_rgb = [&](const float* px, float out[3]) {
@@ -1676,7 +1703,7 @@ int encode_jpeg_gain_map_streaming(
         }
     };
     auto log_gain_rgb = [&](const float alt_rgb[3], const uint8_t* base_px, unsigned c) {
-        return std::log2((alt_rgb[c] + kGainOffset) / (srgb_lut[base_px[c]] + kGainOffset));
+        return std::log2(alt_rgb[c] + kGainOffset) - srgb_log2_lut[base_px[c]];
     };
     auto log_gain_mono = [&](const float alt_rgb[3], const uint8_t* base_px) {
         const float alt = yr * alt_rgb[0] + yg * alt_rgb[1] + yb * alt_rgb[2];
@@ -1685,6 +1712,7 @@ int encode_jpeg_gain_map_streaming(
     };
 
     const bool one_pass = (scale >= 2);
+    const bool direct_orient = one_pass && (orientation != 1);
     std::vector<float> log_gain_avg;
     if (one_pass) log_gain_avg.assign(map_pixels * map_channels, 0.f);
 
@@ -1710,10 +1738,11 @@ int encode_jpeg_gain_map_streaming(
                         unsigned count = 0;
                         for (unsigned row = sy; row < sy_end; ++row) {
                             const unsigned dy = row - y0;
-                            const size_t global_row = size_t(row) * w;
                             const size_t strip_row = size_t(dy) * w;
                             for (unsigned col = sx; col < sx_end; ++col) {
-                                const size_t gi = (global_row + col) * 4;
+                                unsigned bx = col, by = row;
+                                if (direct_orient) map_jpeg_oriented_coord(col, row, w, h, orientation, bx, by);
+                                const size_t gi = (size_t(by) * out_w + bx) * 3;
                                 const size_t si = (strip_row + col) * 4;
                                 float alt_rgb[3], sdr_rgb[3];
                                 composite_rgb(hdr_strip.data() + si, alt_rgb);
@@ -1723,7 +1752,6 @@ int encode_jpeg_gain_map_streaming(
                                     base_px[c] = linear_to_srgb_u8(sdr_rgb[c]);
                                     range.peak = std::max(range.peak, alt_rgb[c]);
                                 }
-                                base_px[3] = 255;
                                 if (rgb_map) {
                                     for (unsigned c = 0; c < 3; ++c) {
                                         const float gain = log_gain_rgb(alt_rgb, base_px, c);
@@ -1754,7 +1782,7 @@ int encode_jpeg_gain_map_streaming(
                     const size_t global_row = size_t(y0 + dy) * w;
                     const size_t strip_row = size_t(dy) * w;
                     for (unsigned x = 0; x < w; ++x) {
-                        const size_t gi = (global_row + x) * 4;
+                        const size_t gi = (global_row + x) * 3;
                         const size_t si = (strip_row + x) * 4;
                         float alt_rgb[3], sdr_rgb[3];
                         composite_rgb(hdr_strip.data() + si, alt_rgb);
@@ -1764,7 +1792,6 @@ int encode_jpeg_gain_map_streaming(
                             base_px[c] = linear_to_srgb_u8(sdr_rgb[c]);
                             range.peak = std::max(range.peak, alt_rgb[c]);
                         }
-                        base_px[3] = 255;
                         if (rgb_map) {
                             for (unsigned c = 0; c < 3; ++c) {
                                 const float gain = log_gain_rgb(alt_rgb, base_px, c);
@@ -1816,7 +1843,7 @@ int encode_jpeg_gain_map_streaming(
                     const float avg = log_gain_avg[i * map_channels + c];
                     const float span = range.max[c] - range.min[c];
                     const float code = span > 0.f ? std::clamp((avg - range.min[c]) / span, 0.f, 1.f) : 0.f;
-                    gain8[i * map_channels + c] = static_cast<uint8_t>(std::lround(code * 255.f));
+                    gain8[i * map_channels + c] = static_cast<uint8_t>(code * 255.f + 0.5f);
                 }
             }
         });
@@ -1832,7 +1859,7 @@ int encode_jpeg_gain_map_streaming(
                     const size_t strip_row = size_t(dy) * w;
                     for (unsigned x = 0; x < w; ++x) {
                         const size_t i = global_row + x;
-                        const size_t gi = i * 4;
+                        const size_t gi = i * 3;
                         const size_t si = (strip_row + x) * 4;
                         float alt_rgb[3];
                         composite_rgb(hdr_strip.data() + si, alt_rgb);
@@ -1841,7 +1868,7 @@ int encode_jpeg_gain_map_streaming(
                                                       : log_gain_mono(alt_rgb, base.data() + gi);
                             const float span = range.max[c] - range.min[c];
                             const float code = span > 0.f ? std::clamp((avg - range.min[c]) / span, 0.f, 1.f) : 0.f;
-                            gain8[i * map_channels + c] = static_cast<uint8_t>(std::lround(code * 255.f));
+                            gain8[i * map_channels + c] = static_cast<uint8_t>(code * 255.f + 0.5f);
                         }
                     }
                 }
@@ -1851,12 +1878,21 @@ int encode_jpeg_gain_map_streaming(
         if (release_source) release_source();
     }
 
+    unsigned out_map_w = map_w, out_map_h = map_h;
+    if (orientation != 1) {
+        if (!one_pass) {
+            unsigned bw = w, bh = h;
+            orient_image(base, bw, bh, orientation, 3);
+        }
+        orient_image(gain8, out_map_w, out_map_h, orientation, map_channels);
+    }
+
     JpegMemory base_jpeg, gain_jpeg;
-    const int base_rc = encode_srgb_jpeg(w, h, base.data(), nullptr, gamut, quality, &base_jpeg);
+    const int base_rc = encode_srgb_jpeg(out_w, out_h, base.data(), nullptr, gamut, quality, &base_jpeg, true);
     std::vector<uint8_t>().swap(base);
     if (base_rc != 0) return base_rc;
 
-    const int gain_rc = encode_gain_map_jpeg(map_w, map_h, gain8.data(), rgb_map, quality.jpeg_gain_map_quality(), gain_jpeg);
+    const int gain_rc = encode_gain_map_jpeg(out_map_w, out_map_h, gain8.data(), rgb_map, quality.jpeg_gain_map_quality(), gain_jpeg);
     std::vector<uint8_t>().swap(gain8);
     if (gain_rc != 0) return gain_rc;
 
