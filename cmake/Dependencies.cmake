@@ -94,6 +94,7 @@ set(UHDR_ENABLE_GLES OFF CACHE BOOL "" FORCE)
 set(UHDR_ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
 set(UHDR_WRITE_XMP ON CACHE BOOL "" FORCE)
 set(UHDR_WRITE_ISO ON CACHE BOOL "" FORCE)
+set(UHDR_MAX_DIMENSION 65500 CACHE STRING "" FORCE)
 if(EMSCRIPTEN)
     # Ultra HDR's Emscripten branch expects the SDK's default processor
     # name and probes a separate JPEG port. We already supply jpeg-static.
