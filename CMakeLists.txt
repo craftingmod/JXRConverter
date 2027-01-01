@@ -161,6 +161,34 @@ if(JXRC_BUILD_TESTS)
             "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-output.avif"
             --target avif --preset lossless --overwrite)
         set_tests_properties(cli_convert PROPERTIES FIXTURES_REQUIRED cli_input)
+        add_test(NAME cli_infer_target COMMAND jxrconvert
+            "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-inferred.avif"
+            --overwrite)
+        set_tests_properties(cli_infer_target PROPERTIES FIXTURES_REQUIRED cli_input)
+        add_test(NAME cli_format_alias COMMAND jxrconvert
+            "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-format.webp"
+            --format webp --overwrite)
+        set_tests_properties(cli_format_alias PROPERTIES FIXTURES_REQUIRED cli_input)
+        add_test(NAME cli_target_format_conflict COMMAND jxrconvert
+            "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-conflict.avif"
+            --target avif --format avif --overwrite)
+        set_tests_properties(cli_target_format_conflict PROPERTIES FIXTURES_REQUIRED cli_input WILL_FAIL TRUE)
+        add_test(NAME cli_infer_mode_resize COMMAND jxrconvert
+            "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-resize.jpg"
+            --max-edge 16 --overwrite)
+        set_tests_properties(cli_infer_mode_resize PROPERTIES FIXTURES_REQUIRED cli_input)
+        add_test(NAME cli_infer_mode_hdr_target COMMAND jxrconvert
+            "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-pq.avif"
+            --format avif-pq --overwrite)
+        set_tests_properties(cli_infer_mode_hdr_target PROPERTIES FIXTURES_REQUIRED cli_input)
+        add_test(NAME cli_explicit_preserve_rejects_resize COMMAND jxrconvert
+            "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-reject.jpg"
+            --mode preserve --max-edge 16 --overwrite)
+        set_tests_properties(cli_explicit_preserve_rejects_resize PROPERTIES FIXTURES_REQUIRED cli_input WILL_FAIL TRUE)
+        add_test(NAME cli_unknown_ext_reject COMMAND jxrconvert
+            "${CMAKE_CURRENT_BINARY_DIR}/cli-input.jpg" "${CMAKE_CURRENT_BINARY_DIR}/cli-unknown.xyz"
+            --overwrite)
+        set_tests_properties(cli_unknown_ext_reject PROPERTIES FIXTURES_REQUIRED cli_input WILL_FAIL TRUE)
         add_test(NAME cli_animation_fixture COMMAND jxrc_tests --animation-fixture cli-animation.gif)
         set_tests_properties(cli_animation_fixture PROPERTIES FIXTURES_SETUP animation_input)
         add_test(NAME cli_animated COMMAND jxrconvert cli-animation.gif cli-animation.avif --target avif --animated --overwrite)
@@ -170,6 +198,11 @@ if(JXRC_BUILD_TESTS)
             -o cli-batch-thumb.jpg --still 0 --target jpeg --mode process --post-max-edge 2
             -o cli-batch-last.png --still last --target png)
         set_tests_properties(cli_animated_batch PROPERTIES FIXTURES_REQUIRED animation_input)
+        add_test(NAME cli_animated_batch_convenience COMMAND jxrconvert cli-animation.gif --animated --overwrite
+            -o cli-batch-auto.avif
+            -o cli-batch-auto-small.jxl --max-edge 2
+            -o cli-batch-auto-thumb.jpg --still 0 --max-edge 2)
+        set_tests_properties(cli_animated_batch_convenience PROPERTIES FIXTURES_REQUIRED animation_input)
         add_test(NAME animation COMMAND jxrc_tests --animation cli-animation.avif)
         set_tests_properties(animation PROPERTIES FIXTURES_REQUIRED animation_output)
     endif()

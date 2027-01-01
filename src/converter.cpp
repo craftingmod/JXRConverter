@@ -320,6 +320,77 @@ auto processing_key(const Options& o,int format) {
         r.hdr_mode,r.exposure,r.white_balance,r.kelvin,r.highlight_stops,r.shoulder,r.target_nits,
         r.shadows,r.midtones,r.highlights,r.camera_look,r.linear_hdr,r.auto_exposure,r.auto_exposure_protect_highlights);
 }
+auto processing_key_without_resize(const Options& o,int format) {
+    const auto& r=o.raw;
+    const int raw_kind=format==5?(gain_target(o.target)?2:hdr_target(o.target)?1:0):0;
+    return std::make_tuple(o.gain_map_reconstruction==GainMapReconstruction::full_image,remove_alpha(o),remove_alpha(o)&&white_background(o),o.mode,format==5?0.f:o.exposure,o.srgb_clamp,format==3&&o.extended_bt2020&&!o.srgb_clamp,(format==3||format==4)&&convert_gamut(o),raw_kind,
+        format==4 && (linear_jxl(o.target) || (o.mode==Mode::preserve && o.target==Target::jxl)) && !o.exposure && (!convert_gamut(o) || o.mode==Mode::preserve),
+        r.hdr_mode,r.exposure,r.white_balance,r.kelvin,r.highlight_stops,r.shoulder,r.target_nits,
+        r.shadows,r.midtones,r.highlights,r.camera_look,r.linear_hdr,r.auto_exposure,r.auto_exposure_protect_highlights);
+}
+void promote_resize_to_post(Options& o) {
+    auto combine_u=[](unsigned a,unsigned b)->unsigned {
+        if(a&&b)return std::min(a,b);
+        return a?a:b;
+    };
+    auto combine_u64=[](uint64_t a,uint64_t b)->uint64_t {
+        if(a&&b)return std::min(a,b);
+        return a?a:b;
+    };
+    o.post_max_edge=combine_u(o.post_max_edge,o.max_edge);
+    o.post_max_width=combine_u(o.post_max_width,o.max_width);
+    o.post_max_height=combine_u(o.post_max_height,o.max_height);
+    o.post_max_resolution=combine_u64(o.post_max_resolution,o.max_resolution);
+    o.max_edge=0;
+    o.max_width=0;
+    o.max_height=0;
+    o.max_resolution=0;
+}
+void optimize_batch_resize(const std::vector<Options*>& items,int format) {
+    if(items.size()<2)return;
+    std::vector<bool> visited(items.size(),false);
+    for(size_t i=0;i<items.size();++i) {
+        if(visited[i])continue;
+        visited[i]=true;
+        const auto key=processing_key_without_resize(*items[i],format);
+        std::vector<Options*> group;
+        group.push_back(items[i]);
+        for(size_t j=i+1;j<items.size();++j) {
+            if(!visited[j]&&processing_key_without_resize(*items[j],format)==key) {
+                visited[j]=true;
+                group.push_back(items[j]);
+            }
+        }
+        if(group.size()<2)continue;
+        bool has_unresized=false;
+        bool all_pure=true;
+        unsigned max_e=0;
+        for(Options* opt:group) {
+            const auto lim=resize_limits_for(*opt);
+            if(!lim.active()) {
+                has_unresized=true;
+                all_pure=false;
+            } else if(lim.is_pure_max_edge()) {
+                max_e=std::max(max_e,lim.max_width);
+            } else {
+                all_pure=false;
+            }
+        }
+        if(has_unresized) {
+            for(Options* opt:group) {
+                if(resize_limits_for(*opt).active())promote_resize_to_post(*opt);
+            }
+        } else if(all_pure&&max_e>0) {
+            for(Options* opt:group) {
+                const auto lim=resize_limits_for(*opt);
+                if(lim.max_width<max_e) {
+                    promote_resize_to_post(*opt);
+                    opt->max_edge=max_e;
+                }
+            }
+        }
+    }
+}
 }
 ConversionSession::ConversionSession(const std::filesystem::path& input):impl_(new Impl) {impl_->input=input;}
 ConversionSession::ConversionSession(std::vector<uint8_t> input_bytes):impl_(new Impl) {
@@ -629,9 +700,22 @@ std::vector<BatchResult> ConversionSession::convert_batch(const std::vector<Batc
             if(item.kind==BatchOutputKind::still_frame&&item.frame_index>0)
                 throw std::runtime_error("Requested frame index "+std::to_string(item.frame_index)+" exceeds input frame count (1)");
         }
+        std::vector<Options> effective_options;
+        effective_options.reserve(outputs.size());
+        std::vector<Options*> process_opts;
+        for(const auto& item:outputs) {
+            effective_options.push_back(item.options);
+        }
+        for(size_t idx=0;idx<outputs.size();++idx) {
+            const auto& item=outputs[idx];
+            auto& opt=effective_options[idx];
+            const bool will_skip=!opt.overwrite&&std::filesystem::exists(std::filesystem::symlink_status(item.output));
+            if(!will_skip&&opt.mode==Mode::process)process_opts.push_back(&opt);
+        }
+        optimize_batch_resize(process_opts,impl_->format);
         for(size_t idx=0;idx<outputs.size();++idx) {
             set_render_reuse(idx+1<outputs.size());
-            const auto result=run(outputs[idx].output,outputs[idx].options,nullptr,cancelled);
+            const auto result=run(outputs[idx].output,effective_options[idx],nullptr,cancelled);
             results[idx].result=result;
             if(!result.skipped)results[idx].written.push_back(outputs[idx].output);
         }
@@ -676,6 +760,10 @@ std::vector<BatchResult> ConversionSession::convert_batch(const std::vector<Batc
             if(job.active&&job.jxl_bt2020==bt2020_group)group.push_back(&job);
         }
         if(group.empty())continue;
+        std::vector<Options*> group_opts;
+        group_opts.reserve(group.size());
+        for(auto* job:group)group_opts.push_back(&job->options);
+        optimize_batch_resize(group_opts,6);
 
         bool all_still=true;
         bool need_last=false;

@@ -2591,6 +2591,33 @@ static void animation_tests(const fs::path& dir,const fs::path& cli_output) {
         check(single_res.size()==2&&single_res[0].written.size()==1&&fs::exists(single_out),"Batch still 0 on still image failed");
         check(single_res[1].written.size()==1&&bytes(single_last)==bytes(single_out),"Batch still last on still image failed");
         fails([&]{still_session.convert_batch({{dir/"single_f1.png",still_png,jxrc::BatchOutputKind::still_frame,1}});});
+
+        // Batch max-edge -> post_max_edge internal optimization (order-independent).
+        {
+            const auto r_small=dir/"opt_anim_small.png",r_full=dir/"opt_anim_full.png";
+            jxrc::Options small_o=still_png;small_o.max_edge=2;
+            const auto anim_opt_res=batch_session.convert_batch({
+                {r_small,small_o,jxrc::BatchOutputKind::still_frame,0},
+                {r_full,still_png,jxrc::BatchOutputKind::still_frame,0},
+            });
+            check(anim_opt_res[0].result.width==2&&anim_opt_res[0].result.height==2,"Animated batch small-first resized dims");
+            check(anim_opt_res[1].result.width==3&&anim_opt_res[1].result.height==3,"Animated batch small-first full dims");
+            jxrc::Options post_o=still_png;post_o.post_max_edge=2;
+            const auto ref_small=dir/"opt_anim_ref_small.png";
+            batch_session.convert_batch({{ref_small,post_o,jxrc::BatchOutputKind::still_frame,0}});
+            check(bytes(r_small)==bytes(ref_small),"Animated batch max_edge promotion mismatch");
+
+            // Non-animated batch with small max_edge before unresized output.
+            const auto s_small=dir/"opt_still_small.png",s_full=dir/"opt_still_full.png",s_ref=dir/"opt_still_ref.png";
+            const auto still_opt_res=still_session.convert_batch({
+                {s_small,small_o,jxrc::BatchOutputKind::frames,0},
+                {s_full,still_png,jxrc::BatchOutputKind::frames,0},
+            });
+            check(still_opt_res[0].result.width==2&&still_opt_res[0].result.height==2,"Still batch small-first resized dims");
+            check(still_opt_res[1].result.width==3&&still_opt_res[1].result.height==3,"Still batch small-first full dims");
+            jxrc::convert(b_f0,s_ref,post_o);
+            check(bytes(s_small)==bytes(s_ref),"Still batch max_edge promotion mismatch");
+        }
     }
 }
 

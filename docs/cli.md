@@ -1,12 +1,12 @@
 ## CLI usage
 
 ```sh
-build/jxrconvert INPUT OUTPUT --target TARGET [OPTIONS]
+build/jxrconvert INPUT OUTPUT [OPTIONS]
 build/jxrconvert INPUT [SHARED OPTIONS] -o OUTPUT1 [OPTIONS] [-o OUTPUT2 [OPTIONS] ...]
 ```
 
 - Use [preservation mode](#preservation-mode) (default) to keep the source encoding and compatible metadata.
-- Use [process mode](#process-mode) to resize, adjust exposure, change the transfer function, or tone-map HDR to SDR.
+- Use [process mode](#process-mode) to resize, adjust exposure, change the transfer function, or tone-map HDR to SDR. When `--mode` is omitted, `--mode process` is selected automatically if explicit process-only options or targets are given; input-dependent failures still do not fall back automatically.
 - Use [multiple outputs](#multiple-outputs) (`-o` / `--output`) to export several files from one input while reusing cached float32 pixels.
 
 ```sh
@@ -22,7 +22,7 @@ Add `--overwrite` to replace an existing file only after conversion succeeds.
 
 ### Format specification
 
-| Output | `--target` values |
+| Output | `--target` / `--format` values |
 |---|---|
 | Standard formats | `jpeg`, `jxl`, `avif`, `png`, `webp` |
 | SDR base with an HDR gain map | `jpeg-gainmap`, `jxl-gainmap`, `avif-gainmap` |
@@ -30,7 +30,11 @@ Add `--overwrite` to replace an existing file only after conversion succeeds.
 | PQ HDR | `jxl-pq`, `avif-pq`, `png-hdr` (alias `png-pq`) |
 | HLG HDR | `jxl-hlg`, `avif-hlg`, `png-hlg` |
 
-Explicit PQ and HLG targets and still-image `jxl-gainmap` require `--mode process`.
+`--format` is an alias for `--target`; passing both in the same scope is rejected.
+When omitted, the standard target is inferred from the output extension (`.jpg`/`.jpeg`, `.jxl`, `.avif`, `.png`/`.apng`, `.webp`).
+Special variants (`-pq`, `-hlg`, `-gainmap`, `-linear`, `-scrgb`, `-hdr`) must be specified explicitly.
+
+Explicit PQ and HLG targets and still-image `jxl-gainmap` require process mode (selected automatically unless `--mode preserve` is explicitly passed).
 See [gain-map encoding](#gain-map-encoding) for option overrides and preset defaults.
 To keep an existing transfer function, use a compatible standard target in preservation mode.
 For example, `--target png` can retain PQ or HLG.
@@ -57,10 +61,10 @@ build/jxrconvert INPUT [SHARED OPTIONS] -o OUTPUT1 [OPTIONS] [-o OUTPUT2 [OPTION
 ```
 
 - **Shared defaults vs. per-output overrides**: Options placed before the first `-o` act as shared defaults for every output. Each `-o` starts from those shared defaults, so options after one `-o` override only that output and do not carry over to the next.
-- **Required target**: Every output must have a `--target` (either shared before the first `-o` or set after `-o`).
+- **Target selection & inference**: `--target` or `--format` can be shared before `-o`, overridden after `-o`, or omitted when the output extension maps to a standard format (do not pass both `--target` and `--format` in the same scope).
 - **No mixing with positional output**: When the argument after `INPUT` starts with `-`, the CLI enters multi-output mode. Do not mix a positional `OUTPUT` with `-o` or `--output`.
 - **Upfront validation**: All output options are validated before decoding or encoding begins.
-- **Render reuse**: The CLI automatically keeps the cached float32 pixels between outputs (`ConversionSession::convert_batch`). To generate multiple sizes without discarding the cache, use `--post-max-edge PIXELS|WxH` or `--post-max-resolution PIXELS|NMP` per output instead of `--max-edge` / `--max-resolution`.
+- **Render reuse**: The CLI automatically keeps the cached float32 pixels between outputs (`ConversionSession::convert_batch`). When a larger or unresized output exists in the same compatible group, smaller `--max-edge` outputs are automatically promoted to post-resize internally so the cache is reused regardless of argument order. `--post-max-edge PIXELS|WxH` and `--post-max-resolution PIXELS|NMP` remain available when you want explicit post-tone-map resizing.
 - **Single-pass animation accumulation**: For animated inputs, `convert_batch` decodes frames once per compatible decode configuration (non-JXL inputs always share one pass; JXL inputs share a pass unless `--extended-bt2020`/`--srgb-clamp`/`--convert-gamut` settings differ), feeds each decoded frame to all active outputs simultaneously, and reuses the per-frame float32 and tone-map caches across outputs. Keeping multiple animation encoders open simultaneously increases peak memory usage; if lower peak memory is preferred, run separate commands for each output instead.
 - **Single-frame extraction**: Use `--still FRAME|first|last` (0-based index, `first` for `0`, or `last` for the final frame) to export just one frame—such as a thumbnail—alongside animated outputs. Specifying `--still` after `-o` overrides a shared `--animated` default (and vice versa); combining both in the same scope is rejected.
 
@@ -77,9 +81,9 @@ build/jxrconvert input.jxr --mode process --sdr-tone-map --target jpeg \
 
 # Export an animated AVIF, a resized animated JXL, and a frame-0 JPEG thumbnail in one pass.
 build/jxrconvert input.gif --animated \
-  -o output.avif --target avif --preset high \
-  -o output-small.jxl --target jxl --mode process --max-edge 1024 \
-  -o thumb.jpg --still 0 --target jpeg --mode process --post-max-edge 512
+  -o output.avif --preset high \
+  -o output-small.jxl --max-edge 1024 \
+  -o thumb.jpg --still 0 --max-edge 512
 ```
 
 ### Animated images

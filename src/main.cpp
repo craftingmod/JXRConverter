@@ -1,19 +1,24 @@
 #include "jxrc/converter.hpp"
 #include "native/image_size.h"
+#include <cctype>
 #include <cmath>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
 namespace {
 void help() {
     std::cout << "jxrconvert " << jxrc::version() << R"( - LocalViewer image conversion library/CLI
-Usage: jxrconvert INPUT OUTPUT --target TARGET [OPTIONS]
+Usage: jxrconvert INPUT OUTPUT [OPTIONS]
        jxrconvert INPUT [SHARED OPTIONS] -o OUTPUT1 [OPTIONS] [-o OUTPUT2 [OPTIONS] ...]
 Inputs: JPEG, HEIC/HEIF, AVIF, JXL, PNG, WebP, TIFF, BMP, GIF, JPEG XR and LibRaw formats
 Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, avif, avif-pq, avif-gainmap, png, png-hdr, png-hlg, jxl-hlg, avif-hlg, webp
-  --mode preserve|process       Default: preserve; no automatic processing fallback
+  --target, --format TARGET     Output target (optional for .jpg/.jpeg/.jxl/.avif/.png/.apng/.webp;
+                                do not pass both --target and --format in the same scope)
+  --mode preserve|process       Default: preserve; auto-selects process when explicit process-only
+                                options or targets are given; no automatic input-dependent fallback
   --animated                    Write one AVIF, JXL, PNG (APNG) or WebP animation
                                 with source timing and loops (default: numbered stills)
                                 Missing or zero delay uses 100 ms. Requires animated input.
@@ -156,10 +161,42 @@ void parse_gain_map(const std::string& spec, jxrc::GainMapOptions& gm) {
         start=comma+1;
     }
 }
+std::optional<jxrc::Target> infer_target_from_path(const std::string& path) {
+    std::string ext=std::filesystem::u8path(path).extension().u8string();
+    for(char& ch:ext)ch=static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if(ext==".jpg"||ext==".jpeg")return jxrc::Target::jpeg;
+    if(ext==".jxl")return jxrc::Target::jxl;
+    if(ext==".avif")return jxrc::Target::avif;
+    if(ext==".png"||ext==".apng")return jxrc::Target::png;
+    if(ext==".webp")return jxrc::Target::webp;
+    return std::nullopt;
+}
+bool requires_process_mode(const jxrc::Options& o) {
+    using E=jxrc::ExportColorSpace;
+    using T=jxrc::Target;
+    if(o.export_color_space==E::srgb||o.export_color_space==E::display_p3||o.export_color_space==E::bt2020)
+        return true;
+    if(o.image_gamma!=jxrc::SdrVideoGamma::automatic)return true;
+    if(o.gain_map.explicitly_set()||o.quality.downsize_gainmap)return true;
+    if(o.srgb_clamp||o.exposure!=0.f||o.sdr_tone_map||!o.extended_bt2020)return true;
+    if(o.max_edge||o.max_width||o.max_height||o.max_resolution||
+       o.post_max_edge||o.post_max_width||o.post_max_height||o.post_max_resolution)return true;
+    const jxrc::RawControls d{};
+    const auto& r=o.raw;
+    if(r.hdr_mode!=jxrc::RawHdrMode::source||r.exposure!=0.f||r.auto_exposure||r.white_balance!=0||
+       r.kelvin!=d.kelvin||r.highlight_stops!=0.f||r.shoulder!=d.shoulder||r.target_nits!=d.target_nits||
+       r.shadows!=0.f||r.midtones!=0.f||r.highlights!=0.f||!r.camera_look||r.linear_hdr)return true;
+    if(o.target==T::jxl_gainmap&&!o.jpeg_transcoding)return true;
+    if(o.target==T::avif_pq||o.target==T::jxl_pq||o.target==T::png_hdr||
+       o.target==T::avif_hlg||o.target==T::jxl_hlg||o.target==T::png_hlg)return true;
+    return false;
+}
 struct JobState {
     std::string output;
     jxrc::Options o;
     bool target=false,custom=false,preset=false,raw_custom=false,raw_mode=false,animated=false;
+    bool mode_explicit=false;
+    bool target_in_scope=false,format_in_scope=false;
     std::optional<unsigned> still_frame;
     bool still_last=false;
     bool animated_in_scope=false,still_in_scope=false;
@@ -186,6 +223,8 @@ int run(const std::vector<std::string>& argv) {
             JobState j=shared;
             j.animated_in_scope=false;
             j.still_in_scope=false;
+            j.target_in_scope=false;
+            j.format_in_scope=false;
             j.output=value();
             jobs.push_back(std::move(j));
             cur=&jobs.back();
@@ -194,8 +233,18 @@ int run(const std::vector<std::string>& argv) {
         auto& o=cur->o;
         if(arg.rfind("--raw-",0)==0&&arg!="--raw-mode")cur->raw_custom=true;
         using T=jxrc::Target;using P=jxrc::Preset;
-        if(arg=="--target") {o.target=choice<T>(value(),{{"jpeg",T::jpeg},{"jpeg-gainmap",T::jpeg_gainmap},{"jxl",T::jxl},{"jxl-linear",T::jxl_linear},{"jxl-scrgb",T::jxl_scrgb},{"jxl-pq",T::jxl_pq},{"jxl-gainmap",T::jxl_gainmap},{"avif",T::avif},{"avif-pq",T::avif_pq},{"avif-gainmap",T::avif_gainmap},{"png",T::png},{"png-hdr",T::png_hdr},{"png-pq",T::png_hdr},{"png-hlg",T::png_hlg},{"jxl-hlg",T::jxl_hlg},{"avif-hlg",T::avif_hlg},{"webp",T::webp}});cur->target=true;}
-        else if(arg=="--mode")o.mode=choice<jxrc::Mode>(value(),{{"preserve",jxrc::Mode::preserve},{"process",jxrc::Mode::process}});
+        if(arg=="--target"||arg=="--format") {
+            if(arg=="--target") {
+                if(cur->format_in_scope)throw std::invalid_argument("Cannot specify both --target and --format; use only one");
+                cur->target_in_scope=true;
+            } else {
+                if(cur->target_in_scope)throw std::invalid_argument("Cannot specify both --target and --format; use only one");
+                cur->format_in_scope=true;
+            }
+            o.target=choice<T>(value(),{{"jpeg",T::jpeg},{"jpeg-gainmap",T::jpeg_gainmap},{"jxl",T::jxl},{"jxl-linear",T::jxl_linear},{"jxl-scrgb",T::jxl_scrgb},{"jxl-pq",T::jxl_pq},{"jxl-gainmap",T::jxl_gainmap},{"avif",T::avif},{"avif-pq",T::avif_pq},{"avif-gainmap",T::avif_gainmap},{"png",T::png},{"png-hdr",T::png_hdr},{"png-pq",T::png_hdr},{"png-hlg",T::png_hlg},{"jxl-hlg",T::jxl_hlg},{"avif-hlg",T::avif_hlg},{"webp",T::webp}});
+            cur->target=true;
+        }
+        else if(arg=="--mode"){o.mode=choice<jxrc::Mode>(value(),{{"preserve",jxrc::Mode::preserve},{"process",jxrc::Mode::process}});cur->mode_explicit=true;}
         else if(arg=="--preset"){o.quality.preset=choice<P>(value(),{{"lossless",P::lossless},{"high",P::high},{"medium",P::medium},{"low",P::low},{"custom",P::custom}});cur->preset=true;}
         else if(arg=="--quality"){o.quality.codec_quality=integer(value());cur->custom=true;}
         else if(arg=="--jxl-distance"){o.quality.jxl_distance=number(value());cur->custom=true;}
@@ -297,12 +346,19 @@ int run(const std::vector<std::string>& argv) {
     for(auto& job:jobs) {
         if(job.output.empty())throw std::invalid_argument("Output path cannot be empty");
         if(job.raw_custom&&!job.raw_mode)job.o.raw.hdr_mode=jxrc::RawHdrMode::custom;
-        if(!job.target)throw std::invalid_argument("--target is required for "+job.output);
+        if(!job.target) {
+            const auto inferred=infer_target_from_path(job.output);
+            if(!inferred)throw std::invalid_argument("Cannot infer target from extension for "+job.output+"; specify --target or --format");
+            job.o.target=*inferred;
+            job.target=true;
+        }
         if(job.custom) {
             if(job.preset&&job.o.quality.preset!=jxrc::Preset::custom)
                 throw std::invalid_argument("Custom quality flags conflict with the selected preset for "+job.output);
             job.o.quality.preset=jxrc::Preset::custom;
         }
+        if(!job.mode_explicit&&requires_process_mode(job.o))
+            job.o.mode=jxrc::Mode::process;
         jxrc::validate(job.o);
     }
     std::vector<jxrc::BatchOutput> batch;
