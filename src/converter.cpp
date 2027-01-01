@@ -608,6 +608,215 @@ Result ConversionSession::convert_frames(const std::filesystem::path& output,con
     return first;
 }
 
+std::vector<BatchResult> ConversionSession::convert_batch(const std::vector<BatchOutput>& outputs,
+                                                          const std::function<bool()>& cancelled) {
+    if(outputs.empty())return {};
+    for(const auto& item:outputs) {
+        validate(item.options);
+        require(!item.output.empty(),"Empty output path");
+        std::error_code ec;
+        require(!std::filesystem::equivalent(impl_->input,item.output,ec),"Input and output refer to the same file");
+        if(item.kind==BatchOutputKind::animated&&item.options.jpeg_transcoding)
+            throw std::invalid_argument("--animated does not support JPEG transcoding");
+    }
+    load(cancelled);
+    const auto& source=impl_->source;
+    std::vector<BatchResult> results(outputs.size());
+    if(!source.animated) {
+        for(const auto& item:outputs) {
+            if(item.kind==BatchOutputKind::animated)
+                throw std::runtime_error("--animated requires an animated input");
+            if(item.kind==BatchOutputKind::still_frame&&item.frame_index>0)
+                throw std::runtime_error("Requested frame index "+std::to_string(item.frame_index)+" exceeds input frame count (1)");
+        }
+        for(size_t idx=0;idx<outputs.size();++idx) {
+            set_render_reuse(idx+1<outputs.size());
+            const auto result=run(outputs[idx].output,outputs[idx].options,nullptr,cancelled);
+            results[idx].result=result;
+            if(!result.skipped)results[idx].written.push_back(outputs[idx].output);
+        }
+        return results;
+    }
+
+    struct BatchJob {
+        size_t index = 0;
+        Options options;
+        AnimationEncoding encoding{};
+        bool active = true;
+        bool jxl_bt2020 = false;
+        std::optional<Staging> stage;
+        std::unique_ptr<AnimationEncoder> encoder;
+        std::vector<float> stack;
+        double remainder_us = 0;
+        bool done = false;
+        bool wrote = false;
+    };
+    std::vector<BatchJob> jobs(outputs.size());
+    for(size_t idx=0;idx<outputs.size();++idx) {
+        const auto& item=outputs[idx];
+        auto& job=jobs[idx];
+        job.index=idx;
+        job.options=animation_options(item.options,source);
+        job.jxl_bt2020=(impl_->format==3)&&
+            (source.scrgb?convert_gamut(job.options):(job.options.extended_bt2020&&!job.options.srgb_clamp));
+        if(item.kind==BatchOutputKind::animated) {
+            job.encoding=animation_encoding(job.options,source,results[idx].result);
+        }
+        if(item.kind==BatchOutputKind::animated||item.kind==BatchOutputKind::still_frame||item.kind==BatchOutputKind::still_last_frame) {
+            if(!item.options.overwrite&&std::filesystem::exists(std::filesystem::symlink_status(item.output))) {
+                results[idx].result.skipped=true;
+                job.active=false;
+            }
+        }
+    }
+
+    for(bool bt2020_group:{false,true}) {
+        std::vector<BatchJob*> group;
+        for(auto& job:jobs) {
+            if(job.active&&job.jxl_bt2020==bt2020_group)group.push_back(&job);
+        }
+        if(group.empty())continue;
+
+        bool all_still=true;
+        bool need_last=false;
+        unsigned max_still=0;
+        for(const auto* job:group) {
+            const auto& item=outputs[job->index];
+            if(item.kind==BatchOutputKind::still_last_frame) {
+                need_last=true;
+                all_still=false;
+            } else if(item.kind!=BatchOutputKind::still_frame) {
+                all_still=false;
+            } else {
+                max_still=std::max(max_still,item.frame_index);
+            }
+        }
+
+        const Options group_options=group.front()->options;
+        unsigned frame_idx=0;
+        bool early_stop=false;
+        std::optional<DecodedAnimationFrame> last_decoded;
+        const auto stop_cb=[&]{return early_stop||(cancelled&&cancelled());};
+
+        try {
+            read_frames(group_options,[&](DecodedAnimationFrame&& decoded) {
+                if(early_stop)return;
+                std::vector<BatchJob*> frame_jobs;
+                for(auto* job:group) {
+                    const auto& item=outputs[job->index];
+                    if(item.kind==BatchOutputKind::still_last_frame)continue;
+                    if(item.kind!=BatchOutputKind::still_frame||item.frame_index==frame_idx)
+                        frame_jobs.push_back(job);
+                }
+                if(!frame_jobs.empty()) {
+                    struct FrameCacheGuard {
+                        Impl& cache;
+                        explicit FrameCacheGuard(Impl& c):cache(c){cache.discard_render();}
+                        ~FrameCacheGuard(){cache.discard_render();}
+                    } guard{*impl_};
+                    for(size_t k=0;k<frame_jobs.size();++k) {
+                        auto& job=*frame_jobs[k];
+                        const auto& item=outputs[job.index];
+                        auto& out=results[job.index];
+                        const bool keep_cache=(k>0);
+                        const bool keep_dec=(k+1<frame_jobs.size())||need_last;
+                        if(item.kind==BatchOutputKind::animated) {
+                            std::vector<uint8_t> first_exif;
+                            if(!job.encoder&&item.options.keep_exif&&!decoded.image.exif.empty())
+                                first_exif=decoded.image.exif;
+                            auto frame=AnimationImageRenderer::render_frame(*this,job.options,job.encoding,{},cancelled,&decoded,keep_cache,keep_dec);
+                            if(!job.encoder) {
+                                out.result.width=job.encoding.width=frame.width;
+                                out.result.height=job.encoding.height=frame.height;
+                                job.encoding.plays=decoded.plays;
+                                if(!first_exif.empty()) {
+                                    prepare_export_exif(first_exif,job.encoding.width,job.encoding.height);
+                                    job.encoding.exif=std::move(first_exif);
+                                }
+                                job.stage.emplace(item.output);
+                                job.encoder=std::make_unique<AnimationEncoder>(job.stage->file,job.encoding,job.options);
+                            }
+                            require(frame.width==job.encoding.width&&frame.height==job.encoding.height,"Animation canvas changed size");
+                            const double minimum_us=job.encoding.format==AnimationFormat::webp?1000.:1.;
+                            const double duration=decoded.duration_seconds>0?decoded.duration_seconds*1e6:job.encoding.delay_us;
+                            const double us=std::max(minimum_us,duration)+job.remainder_us;
+                            require(us<=std::numeric_limits<unsigned>::max(),"Animation frame duration is too long");
+                            const auto delay=unsigned(std::round(us));
+                            job.remainder_us=us-delay;
+                            if(!frame.rgba8.empty())job.encoder->add(frame.rgba8,delay);
+                            else job.encoder->add(compose_animation_frame(std::move(frame),job.encoding,{},job.options,job.stack),delay);
+                        } else if(item.kind==BatchOutputKind::still_frame) {
+                            const auto r=run(item.output,job.options,nullptr,cancelled,nullptr,&decoded,nullptr,keep_cache,keep_dec);
+                            out.result=r;
+                            if(!r.skipped)out.written.push_back(item.output);
+                            job.done=true;
+                        } else {
+                            const auto number=std::to_string(frame_idx+1);
+                            auto stem=item.output.stem();
+                            stem+="_frame_"+std::string(number.size()<6?6-number.size():0,'0')+number;
+                            stem+=item.output.extension();
+                            const auto path=item.output.parent_path()/stem;
+                            const auto r=run(path,job.options,nullptr,cancelled,nullptr,&decoded,nullptr,keep_cache,keep_dec);
+                            if(!job.wrote)out.result=r;
+                            out.result.color_fallback|=r.color_fallback;
+                            if(!r.skipped) {
+                                job.wrote=true;
+                                out.written.push_back(path);
+                            }
+                        }
+                    }
+                }
+                if(need_last)last_decoded=std::move(decoded);
+                ++frame_idx;
+                if(all_still&&frame_idx>max_still)early_stop=true;
+            },stop_cb);
+        } catch(const std::exception&) {
+            if(!early_stop||(cancelled&&cancelled()))throw;
+        }
+
+        require(frame_idx!=0,"Animation contains no image frames");
+        if(need_last) {
+            require(last_decoded.has_value(),"Animation contains no image frames");
+            std::vector<BatchJob*> last_jobs;
+            for(auto* job:group) {
+                if(outputs[job->index].kind==BatchOutputKind::still_last_frame)last_jobs.push_back(job);
+            }
+            struct FrameCacheGuard {
+                Impl& cache;
+                explicit FrameCacheGuard(Impl& c):cache(c){cache.discard_render();}
+                ~FrameCacheGuard(){cache.discard_render();}
+            } guard{*impl_};
+            for(size_t k=0;k<last_jobs.size();++k) {
+                auto& job=*last_jobs[k];
+                const auto& item=outputs[job.index];
+                auto& out=results[job.index];
+                const bool keep_cache=(k>0);
+                const bool keep_dec=(k+1<last_jobs.size());
+                const auto r=run(item.output,job.options,nullptr,cancelled,nullptr,&*last_decoded,nullptr,keep_cache,keep_dec);
+                out.result=r;
+                if(!r.skipped)out.written.push_back(item.output);
+                job.done=true;
+            }
+            last_decoded.reset();
+        }
+        for(auto* job:group) {
+            const auto& item=outputs[job->index];
+            auto& out=results[job->index];
+            if(item.kind==BatchOutputKind::still_frame) {
+                require(job->done,"Requested frame index "+std::to_string(item.frame_index)+
+                    " exceeds animation frame count ("+std::to_string(frame_idx)+")");
+            } else if(item.kind==BatchOutputKind::animated) {
+                require(bool(job->encoder),"Animation contains no image frames");
+                job->encoder->finish(cancelled);
+                if(cancelled&&cancelled())throw std::runtime_error("Animation conversion cancelled");
+                job->stage->publish(item.output,item.options.overwrite);
+                out.written.push_back(item.output);
+            }
+        }
+    }
+    return results;
+}
+
 AnimationFrame AnimationImageRenderer::render(const std::filesystem::path& input,const Options& options,
                                       const AnimationEncoding& encoding,const AnimationPlacement& placement,
                                       const std::function<bool()>& cancelled) {
@@ -632,7 +841,8 @@ void AnimationImageRenderer::render_frames(const std::filesystem::path& input,co
 
 AnimationFrame AnimationImageRenderer::render_frame(ConversionSession& session,const Options& options,
                                       const AnimationEncoding& encoding,const AnimationPlacement& placement,
-                                      const std::function<bool()>& cancelled,DecodedAnimationFrame* decoded) {
+                                      const std::function<bool()>& cancelled,DecodedAnimationFrame* decoded,
+                                      bool keep_frame_cache,bool keep_decoded) {
     auto o=options;
     o.mode=Mode::process;
     const bool sdr=encoding.transfer==AnimationTransfer::sdr;
@@ -649,12 +859,12 @@ AnimationFrame AnimationImageRenderer::render_frame(ConversionSession& session,c
     const bool direct=sdr&&(encoding.primaries==1||encoding.primaries==9)&&
         (encoding.video||encoding.format==AnimationFormat::gif||encoding.format==AnimationFormat::webp)&&
         placement.stack==AnimationStack::off&&placement.resize==AnimationResize::off;
-    session.run({},o,&frame,cancelled,direct?&encoding:nullptr,decoded);
+    session.run({},o,&frame,cancelled,direct?&encoding:nullptr,decoded,nullptr,keep_frame_cache,keep_decoded);
     return frame;
 }
 Result ConversionSession::run(const std::filesystem::path& output,const Options& requested,AnimationFrame* frame,
                               const std::function<bool()>& cancelled,const AnimationEncoding* direct_frame,DecodedAnimationFrame* decoded,
-                              std::vector<uint8_t>* memory_output) {
+                              std::vector<uint8_t>* memory_output,bool keep_frame_cache,bool keep_decoded) {
     auto o=requested;
     auto& cache=*impl_;const auto& input=cache.input;
 
@@ -668,7 +878,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     load(cancelled);
     const auto& bytes=cache.bytes;
     const int format=decoded?6:cache.format;
-    if(decoded)cache.discard_render();
+    if(decoded&&!keep_frame_cache)cache.discard_render();
     if(!o.sdr_tone_map)std::vector<float>().swap(cache.mapped_sdr);
     std::optional<RegularImage> raster_storage;
     auto* regular=decoded?&decoded->image:nullptr;
@@ -771,12 +981,21 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         const auto h=orient>=5?regular->width:regular->height;
         if(orient>=1&&orient<=8&&w<=direct_frame->width&&h<=direct_frame->height&&
            !limits.would_resize(w,h)&&!post_limits.would_resize(w,h)&&
-           prepare_animation_rgb8(*regular,direct_frame->primaries,direct_frame->video||remove_alpha(o))) {
-            orient_image(regular->pixels,regular->width,regular->height,orient);
-            frame->width=w;frame->height=h;
-            frame->primaries=direct_frame->primaries;
-            frame->rgba8=std::move(regular->pixels);
-            return result;
+           regular->bits==8&&regular->channels==4&&regular->transfer==13&&
+           regular->floating_pixels.empty()) {
+            std::optional<RegularImage> copy;
+            auto* raster_ptr=regular;
+            if(keep_decoded&&decoded) {
+                copy.emplace(*regular);
+                raster_ptr=&*copy;
+            }
+            if(prepare_animation_rgb8(*raster_ptr,direct_frame->primaries,direct_frame->video||remove_alpha(o))) {
+                orient_image(raster_ptr->pixels,raster_ptr->width,raster_ptr->height,orient);
+                frame->width=w;frame->height=h;
+                frame->primaries=direct_frame->primaries;
+                frame->rgba8=std::move(raster_ptr->pixels);
+                return result;
+            }
         }
     }
     bool direct_sdr=false;
@@ -839,15 +1058,21 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(o.target==Target::webp)require(!regular->hdr(),"WebP is SDR; use Process pixels mode for HDR input");
                 require(regular->floating_pixels.empty(),"Floating-point HDR input requires Process pixels mode");
                 if(o.keep_exif&&regular->format=="TIFF")regular->exif=portable_source_exif(bytes.data(),bytes.size(),regular->width,regular->height,regular->orientation);
+                std::optional<RegularImage> copy;
+                auto* raster_ptr=regular;
                 if(direct_sdr && requested_has_resize && regular->orientation!=1) {
+                    if(keep_decoded&&decoded) {
+                        copy.emplace(*regular);
+                        raster_ptr=&*copy;
+                    }
                     // Keep processed resize orientation semantics even for a
                     // no-op limit. Rotate integer samples without losing ICC.
-                    orient_image(regular->pixels,regular->width,regular->height,regular->orientation,
-                                 regular->channels*(regular->bits>8?2u:1u));
-                    regular->orientation=1;
-                    prepare_export_exif(regular->exif,regular->width,regular->height);
+                    orient_image(raster_ptr->pixels,raster_ptr->width,raster_ptr->height,raster_ptr->orientation,
+                                 raster_ptr->channels*(raster_ptr->bits>8?2u:1u));
+                    raster_ptr->orientation=1;
+                    prepare_export_exif(raster_ptr->exif,raster_ptr->width,raster_ptr->height);
                 }
-                rc=convert_regular_source(*regular,target,path.c_str(),q,o.keep_exif,info);
+                rc=convert_regular_source(*raster_ptr,target,path.c_str(),q,o.keep_exif,info);
             } else rc=convert_source(bytes.data(),bytes.size(),format,target,path.c_str(),q,o.keep_exif,info);
             // Try the integer/source path first: opaque images need no color
             // processing. Only actual transparency requires linear compositing.
@@ -934,7 +1159,11 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 w=raster.width;h=raster.height;raster_orientation=raster.orientation;
                 if(o.keep_exif)exif=raster.format=="TIFF"?portable_source_exif(bytes.data(),bytes.size(),w,h,raster.orientation):raster.exif;
                 if(decoded&&decoded->linear_gamut) {
-                    linear=std::move(raster.floating_pixels);gamut=*decoded->linear_gamut;
+                    if(keep_decoded)linear=raster.floating_pixels;
+                    else linear=std::move(raster.floating_pixels);
+                    gamut=*decoded->linear_gamut;
+                } else if(keep_decoded&&decoded) {
+                    regular_to_linear(raster,linear,gamut);
                 } else regular_to_linear(std::move(raster),linear,gamut);
             }
             else {
@@ -1037,7 +1266,13 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         if(frame) {
             frame->width=out_w;frame->height=out_h;
             frame->primaries=gamut==UHDR_CG_BT_2100?9:gamut==UHDR_CG_DISPLAY_P3?12:1;
-            frame->rgba=std::move(sdr_target&&!cache.mapped_sdr.empty()?cache.mapped_sdr:linear);
+            const bool use_mapped=sdr_target&&!cache.mapped_sdr.empty();
+            if(keep_decoded) {
+                frame->rgba=use_mapped?cache.mapped_sdr:linear;
+            } else {
+                frame->rgba=std::move(use_mapped?cache.mapped_sdr:linear);
+                if(!use_mapped)cache.ready=false;
+            }
             if(post_resized){unsigned fw=w,fh=h;scale_rgba_f32_to(frame->rgba,fw,fh,out_w,out_h);}
             return result;
         }
@@ -1075,7 +1310,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             else if(raw_base)export_base=scale_copy(raw_base,post_base);
         }
         const int cg=gamut==UHDR_CG_BT_2100?2:gamut==UHDR_CG_DISPLAY_P3?1:0;
-        const bool single_use = decoded || !cache.reuse_render;
+        const bool single_use = decoded ? !keep_decoded : !cache.reuse_render;
         if (single_use) q.release_input = [&cache] { cache.discard_render(); };
         int rc;
         if(cache.scrgb) {

@@ -2534,6 +2534,64 @@ static void animation_tests(const fs::path& dir,const fs::path& cli_output) {
     session.convert_animation(out,o);
     const auto preview=jxrc::preview(out);
     check(preview.rgba.size()==36&&preview.rgba[7]==255&&preview.rgba[4]==255,"Animated white background");
+
+    // Batch single-pass animation accumulation + --still frame extraction.
+    {
+        write(input,animated_gif());
+        jxrc::ConversionSession batch_session(input);
+        const auto b_avif=dir/"batch.avif",b_webp=dir/"batch.webp",b_thumb=dir/"batch_thumb.jpg",b_f1=dir/"batch_f1.png",b_f0=dir/"batch_f0.png",b_last=dir/"batch_last.png";
+        jxrc::Options anim_avif;anim_avif.mode=jxrc::Mode::process;anim_avif.target=jxrc::Target::avif;anim_avif.overwrite=true;anim_avif.quality.preset=jxrc::Preset::lossless;
+        jxrc::Options anim_webp;anim_webp.mode=jxrc::Mode::process;anim_webp.target=jxrc::Target::webp;anim_webp.overwrite=true;anim_webp.quality.preset=jxrc::Preset::lossless;
+        jxrc::Options still_jpg;still_jpg.mode=jxrc::Mode::process;still_jpg.target=jxrc::Target::jpeg;still_jpg.overwrite=true;still_jpg.post_max_edge=2;
+        jxrc::Options still_png;still_png.mode=jxrc::Mode::process;still_png.target=jxrc::Target::png;still_png.overwrite=true;still_png.quality.preset=jxrc::Preset::lossless;
+        std::vector<jxrc::BatchOutput> jobs={
+            {b_avif,anim_avif,jxrc::BatchOutputKind::animated,0},
+            {b_webp,anim_webp,jxrc::BatchOutputKind::animated,0},
+            {b_thumb,still_jpg,jxrc::BatchOutputKind::still_frame,0},
+            {b_f0,still_png,jxrc::BatchOutputKind::still_frame,0},
+            {b_f1,still_png,jxrc::BatchOutputKind::still_frame,1},
+            {b_last,still_png,jxrc::BatchOutputKind::still_last_frame,0},
+        };
+        const auto results=batch_session.convert_batch(jobs);
+        check(results.size()==jobs.size(),"Batch result count");
+        check_animated_avif(b_avif);
+        check(jxrc::inspect(b_webp).animated,"Batch animated WebP");
+        const auto thumb_info=jxrc::inspect(b_thumb);
+        check(!thumb_info.animated&&thumb_info.width==2&&thumb_info.height==2,"Batch still 0 thumbnail dimensions");
+        const auto f0_data=bytes(b_f0),f1_data=bytes(b_f1),last_data=bytes(b_last);
+        const auto f0_img=decode_regular(f0_data.data(),f0_data.size()),f1_img=decode_regular(f1_data.data(),f1_data.size()),last_img=decode_regular(last_data.data(),last_data.size());
+        check(f0_img.width==3&&f0_img.height==3&&f1_img.width==3&&f1_img.height==3&&last_img.width==3&&last_img.height==3,"Batch still PNG dimensions");
+        check(f0_img.pixels[4+3]==0&&f1_img.pixels[4+3]==255,"Batch still 0 vs still 1 pixel mismatch");
+        check(last_img.pixels[4+3]==0&&last_img.pixels[8+3]==255,"Batch still last pixel mismatch");
+
+        // Overwrite/skip behavior in convert_batch.
+        const auto prev_avif=bytes(b_avif),prev_thumb=bytes(b_thumb);
+        jobs[0].options.overwrite=false;
+        jobs[2].options.overwrite=false;
+        const auto skipped_results=batch_session.convert_batch(jobs);
+        check(skipped_results[0].result.skipped&&skipped_results[2].result.skipped,"Batch existing outputs not skipped");
+        check(!skipped_results[4].result.skipped,"Batch overwrite output unexpectedly skipped");
+        check(bytes(b_avif)==prev_avif&&bytes(b_thumb)==prev_thumb,"Batch skip modified existing file");
+
+        // Out-of-range still frame fails cleanly.
+        fails([&]{batch_session.convert_batch({{dir/"bad_f99.png",still_png,jxrc::BatchOutputKind::still_frame,99}});});
+
+        // All-still_frame batch with early stop (frame 0 on multi-frame input).
+        const auto early=dir/"early_f0.png";
+        const auto early_res=batch_session.convert_batch({{early,still_png,jxrc::BatchOutputKind::still_frame,0}});
+        check(early_res.size()==1&&early_res[0].written.size()==1&&bytes(early)==f0_data,"Batch all-still early stop mismatch");
+
+        // Still-frame extraction on a non-animated image: frame 0 and last succeed, frame 1 fails.
+        jxrc::ConversionSession still_session(b_f0);
+        const auto single_out=dir/"single_f0.png",single_last=dir/"single_last.png";
+        const auto single_res=still_session.convert_batch({
+            {single_out,still_png,jxrc::BatchOutputKind::still_frame,0},
+            {single_last,still_png,jxrc::BatchOutputKind::still_last_frame,0},
+        });
+        check(single_res.size()==2&&single_res[0].written.size()==1&&fs::exists(single_out),"Batch still 0 on still image failed");
+        check(single_res[1].written.size()==1&&bytes(single_last)==bytes(single_out),"Batch still last on still image failed");
+        fails([&]{still_session.convert_batch({{dir/"single_f1.png",still_png,jxrc::BatchOutputKind::still_frame,1}});});
+    }
 }
 
 int main(int argc,char** argv) try {

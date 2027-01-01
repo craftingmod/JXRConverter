@@ -33,7 +33,8 @@ struct AnimationImageRenderer {
 private:
     friend class ConversionSession;
     static AnimationFrame render_frame(ConversionSession&, const Options&, const AnimationEncoding&,
-                                       const AnimationPlacement&, const std::function<bool()>&, ::DecodedAnimationFrame*);
+                                       const AnimationPlacement&, const std::function<bool()>&, ::DecodedAnimationFrame*,
+                                       bool keep_frame_cache = false, bool keep_decoded = false);
 };
 
 struct AnimationEncoding {

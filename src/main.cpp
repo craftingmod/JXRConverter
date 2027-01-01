@@ -17,6 +17,8 @@ Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, av
   --animated                    Write one AVIF, JXL, PNG (APNG) or WebP animation
                                 with source timing and loops (default: numbered stills)
                                 Missing or zero delay uses 100 ms. Requires animated input.
+  --still FRAME|first|last      Extract a single frame (0-based index, first, or last)
+                                Conflicts with --animated in the same scope; overrides shared default after -o
   --preset lossless|high|medium|low|custom    Default: high
   --quality 1..100              Custom JPEG/AVIF/WebP quality (selects custom preset)
   --jxl-distance 0..3           Custom JXL distance (selects custom preset)
@@ -39,7 +41,8 @@ Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, av
                                Default: black; remove-alpha flattens every output format
   --gain-map-reconstruction off|auto|full    Default: auto; Full enables HDR conversion of gain-map sources
   --overwrite                   Replace existing output after successful encoding
-  -o, --output PATH             Add an output in multi-output mode (reuses cached float32 pixels)
+  -o, --output PATH             Add an output in multi-output mode (reuses cached float32 pixels;
+                                animated multi-output accumulates frames in a single decode pass)
                                 Options before the first -o are shared defaults; options after override that output
 Processing controls (PQ/HLG targets require process mode):
   HLG uses the BT.2100 1000-nit reference display (gamma 1.2).
@@ -157,6 +160,9 @@ struct JobState {
     std::string output;
     jxrc::Options o;
     bool target=false,custom=false,preset=false,raw_custom=false,raw_mode=false,animated=false;
+    std::optional<unsigned> still_frame;
+    bool still_last=false;
+    bool animated_in_scope=false,still_in_scope=false;
 };
 int run(const std::vector<std::string>& argv) {
     const auto argc=argv.size();
@@ -178,6 +184,8 @@ int run(const std::vector<std::string>& argv) {
         if(arg=="-o"||arg=="--output") {
             if(!multi_mode)throw std::invalid_argument("Do not mix positional OUTPUT with -o/--output");
             JobState j=shared;
+            j.animated_in_scope=false;
+            j.still_in_scope=false;
             j.output=value();
             jobs.push_back(std::move(j));
             cur=&jobs.back();
@@ -214,7 +222,31 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--keep-exif")o.keep_exif=true;
         else if(arg=="--gain-map-reconstruction")o.gain_map_reconstruction=choice<jxrc::GainMapReconstruction>(value(),{{"off",jxrc::GainMapReconstruction::off},{"auto",jxrc::GainMapReconstruction::automatic},{"full",jxrc::GainMapReconstruction::full_image}});
         else if(arg=="--overwrite")o.overwrite=true;
-        else if(arg=="--animated")cur->animated=true;
+        else if(arg=="--animated") {
+            if(cur->still_in_scope)throw std::invalid_argument("--animated conflicts with --still in the same scope");
+            cur->animated=true;
+            cur->still_frame.reset();
+            cur->still_last=false;
+            cur->animated_in_scope=true;
+        }
+        else if(arg=="--still") {
+            if(cur->animated_in_scope)throw std::invalid_argument("--still conflicts with --animated in the same scope");
+            const std::string spec=value();
+            if(spec=="first") {
+                cur->still_frame=0;
+                cur->still_last=false;
+            } else if(spec=="last") {
+                cur->still_frame.reset();
+                cur->still_last=true;
+            } else {
+                const int frame=integer(spec);
+                if(frame<0)throw std::invalid_argument("--still frame index must be nonnegative, 'first', or 'last'");
+                cur->still_frame=unsigned(frame);
+                cur->still_last=false;
+            }
+            cur->animated=false;
+            cur->still_in_scope=true;
+        }
         else if(arg=="--export-color-space")o.export_color_space=choice<jxrc::ExportColorSpace>(value(),{
             {"auto",jxrc::ExportColorSpace::automatic},{"preserve",jxrc::ExportColorSpace::preserve},
             {"srgb",jxrc::ExportColorSpace::srgb},{"display-p3",jxrc::ExportColorSpace::display_p3},
@@ -273,19 +305,27 @@ int run(const std::vector<std::string>& argv) {
         }
         jxrc::validate(job.o);
     }
+    std::vector<jxrc::BatchOutput> batch;
+    batch.reserve(jobs.size());
+    for(const auto& job:jobs) {
+        jxrc::BatchOutput item;
+        item.output=std::filesystem::u8path(job.output);
+        item.options=job.o;
+        if(job.animated)item.kind=jxrc::BatchOutputKind::animated;
+        else if(job.still_last)item.kind=jxrc::BatchOutputKind::still_last_frame;
+        else if(job.still_frame){item.kind=jxrc::BatchOutputKind::still_frame;item.frame_index=*job.still_frame;}
+        else item.kind=jxrc::BatchOutputKind::frames;
+        batch.push_back(std::move(item));
+    }
     jxrc::ConversionSession session(std::filesystem::u8path(argv[1]));
+    const auto results=session.convert_batch(batch);
     for(size_t idx=0;idx<jobs.size();++idx) {
         const auto& job=jobs[idx];
-        session.set_render_reuse(idx+1<jobs.size());
-        std::vector<std::filesystem::path> written;
-        const auto output=std::filesystem::u8path(job.output);
-        const auto result=job.animated?session.convert_animation(output,job.o):session.convert_frames(output,job.o,false,{},
-            [&](const std::filesystem::path& path){written.push_back(path);});
-        if(result.skipped){std::cout<<"Skipped existing output: "<<job.output<<'\n';continue;}
-        if(job.animated)written.push_back(output);
-        if(result.color_fallback)std::cerr<<"Warning: rendered custom source colors in a supported output gamut. Use --export-color-space preserve to require the original gamut.\n";
-        for(const auto& path:written)
-            std::cout<<result.width<<'x'<<result.height<<" "<<result.encoding<<" -> "<<path.u8string()<<'\n';
+        const auto& batch_result=results[idx];
+        if(batch_result.result.skipped){std::cout<<"Skipped existing output: "<<job.output<<'\n';continue;}
+        if(batch_result.result.color_fallback)std::cerr<<"Warning: rendered custom source colors in a supported output gamut. Use --export-color-space preserve to require the original gamut.\n";
+        for(const auto& path:batch_result.written)
+            std::cout<<batch_result.result.width<<'x'<<batch_result.result.height<<" "<<batch_result.result.encoding<<" -> "<<path.u8string()<<'\n';
     }
     return 0;
 }

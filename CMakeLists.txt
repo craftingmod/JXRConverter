@@ -165,6 +165,11 @@ if(JXRC_BUILD_TESTS)
         set_tests_properties(cli_animation_fixture PROPERTIES FIXTURES_SETUP animation_input)
         add_test(NAME cli_animated COMMAND jxrconvert cli-animation.gif cli-animation.avif --target avif --animated --overwrite)
         set_tests_properties(cli_animated PROPERTIES FIXTURES_REQUIRED animation_input FIXTURES_SETUP animation_output)
+        add_test(NAME cli_animated_batch COMMAND jxrconvert cli-animation.gif --animated --overwrite
+            -o cli-batch.avif --target avif
+            -o cli-batch-thumb.jpg --still 0 --target jpeg --mode process --post-max-edge 2
+            -o cli-batch-last.png --still last --target png)
+        set_tests_properties(cli_animated_batch PROPERTIES FIXTURES_REQUIRED animation_input)
         add_test(NAME animation COMMAND jxrc_tests --animation cli-animation.avif)
         set_tests_properties(animation PROPERTIES FIXTURES_REQUIRED animation_output)
     endif()

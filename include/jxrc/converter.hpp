@@ -124,6 +124,17 @@ struct BufferResult {
     Result result;
     std::vector<uint8_t> data;
 };
+enum class BatchOutputKind : uint8_t { frames, animated, still_frame, still_last_frame };
+struct BatchOutput {
+    std::filesystem::path output;
+    Options options;
+    BatchOutputKind kind = BatchOutputKind::frames;
+    unsigned frame_index = 0; // 0-based frame index for BatchOutputKind::still_frame.
+};
+struct BatchResult {
+    Result result;
+    std::vector<std::filesystem::path> written;
+};
 // Throws std::invalid_argument for invalid controls, std::runtime_error for codec/I/O errors.
 // Options are captured per call. Output is staged beside the destination before publication.
 JXRC_API Result convert(const std::filesystem::path& input, const std::filesystem::path& output, const Options& options = {});
@@ -158,11 +169,16 @@ public:
     Result convert_frames(const std::filesystem::path& output, const Options& options,
                           bool rename_conflicts, const std::function<bool()>& cancelled,
                           const std::function<void(const std::filesystem::path&)>& published);
+    // Process multiple outputs in a single pass per compatible decode configuration,
+    // accumulating animation frames simultaneously and reusing per-frame caches.
+    std::vector<BatchResult> convert_batch(const std::vector<BatchOutput>& outputs,
+                                           const std::function<bool()>& cancelled = {});
 private:
     friend struct AnimationImageRenderer;
     Result run(const std::filesystem::path&, const Options&, AnimationFrame*, const std::function<bool()>&,
                const AnimationEncoding* direct_frame = nullptr, ::DecodedAnimationFrame* decoded = nullptr,
-               std::vector<uint8_t>* memory_output = nullptr);
+               std::vector<uint8_t>* memory_output = nullptr,
+               bool keep_frame_cache = false, bool keep_decoded = false);
     void load(const std::function<bool()>& cancelled);
     void read_frames(const Options&, const std::function<void(::DecodedAnimationFrame&&)>&,
                      const std::function<bool()>& cancelled);

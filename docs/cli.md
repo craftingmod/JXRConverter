@@ -60,7 +60,9 @@ build/jxrconvert INPUT [SHARED OPTIONS] -o OUTPUT1 [OPTIONS] [-o OUTPUT2 [OPTION
 - **Required target**: Every output must have a `--target` (either shared before the first `-o` or set after `-o`).
 - **No mixing with positional output**: When the argument after `INPUT` starts with `-`, the CLI enters multi-output mode. Do not mix a positional `OUTPUT` with `-o` or `--output`.
 - **Upfront validation**: All output options are validated before decoding or encoding begins.
-- **Render reuse**: The CLI automatically keeps the cached float32 pixels between outputs (`ConversionSession::set_render_reuse` is enabled for every output except the last). To generate multiple sizes without discarding the cache, use `--post-max-edge PIXELS|WxH` or `--post-max-resolution PIXELS|NMP` per output instead of `--max-edge` / `--max-resolution`.
+- **Render reuse**: The CLI automatically keeps the cached float32 pixels between outputs (`ConversionSession::convert_batch`). To generate multiple sizes without discarding the cache, use `--post-max-edge PIXELS|WxH` or `--post-max-resolution PIXELS|NMP` per output instead of `--max-edge` / `--max-resolution`.
+- **Single-pass animation accumulation**: For animated inputs, `convert_batch` decodes frames once per compatible decode configuration (non-JXL inputs always share one pass; JXL inputs share a pass unless `--extended-bt2020`/`--srgb-clamp`/`--convert-gamut` settings differ), feeds each decoded frame to all active outputs simultaneously, and reuses the per-frame float32 and tone-map caches across outputs. Keeping multiple animation encoders open simultaneously increases peak memory usage; if lower peak memory is preferred, run separate commands for each output instead.
+- **Single-frame extraction**: Use `--still FRAME|first|last` (0-based index, `first` for `0`, or `last` for the final frame) to export just one frame—such as a thumbnail—alongside animated outputs. Specifying `--still` after `-o` overrides a shared `--animated` default (and vice versa); combining both in the same scope is rejected.
 
 ```sh
 # Export both an HDR AVIF and a tone-mapped JPEG from one JXR input.
@@ -73,10 +75,11 @@ build/jxrconvert input.jxr --mode process --sdr-tone-map --target jpeg \
   -o full.jpg --preset high \
   -o thumb.webp --target webp --post-max-edge 1024
 
-# Export an animated AVIF and a resized animated JXL from the same input.
+# Export an animated AVIF, a resized animated JXL, and a frame-0 JPEG thumbnail in one pass.
 build/jxrconvert input.gif --animated \
   -o output.avif --target avif --preset high \
-  -o output-small.jxl --target jxl --mode process --max-edge 1024
+  -o output-small.jxl --target jxl --mode process --max-edge 1024 \
+  -o thumb.jpg --still 0 --target jpeg --mode process --post-max-edge 512
 ```
 
 ### Animated images
@@ -87,8 +90,9 @@ build/jxrconvert input.avif output.png --target png --animated
 build/jxrconvert input.webp output.jxl --target jxl --animated --mode process --max-edge 1024
 ```
 
-`--animated` writes a single animated file from GIF, WebP, APNG, AVIF, JXL, or HEIF sequences (C++ API: `ConversionSession::convert_animation`).
-Without `--animated`, animated inputs produce numbered files such as `output_frame_000001.avif`.
+`--animated` writes a single animated file from GIF, WebP, APNG, AVIF, JXL, or HEIF sequences (C++ API: `ConversionSession::convert_animation` / `ConversionSession::convert_batch`).
+Without `--animated` (or `--still FRAME|first|last`), animated inputs produce numbered files such as `output_frame_000001.avif`.
+Use `--still FRAME|first|last` to extract a single frame (0-based index, `first` for `0`, or `last` for the final frame) from an animated input (or the single image from a still input). On animated inputs, when all outputs use numeric/`first` `--still`, decoding stops early after the highest requested frame.
 
 - **Supported targets**: `avif`, `jxl`, `png` (APNG), and `webp`, including applicable HDR variants.
 - **Timing and looping**: Frame delays and playback count carry over automatically. Missing or zero delays use 100 ms; GIF files without a loop extension play once. AVIF and JXL use microsecond ticks, WebP uses milliseconds (and can merge identical frames), and APNG uses fractions with 16-bit fields.
