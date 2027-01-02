@@ -65,7 +65,7 @@ jobs:
         run: |
           if [[ "${{ github.event_name }}" == "push" ]]; then
             version="${GITHUB_REF_NAME#v}"
-            if [[ "$version" == *-* ]]; then
+            if [[ "$version" == *-* && ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+-jxr[0-9]+$ ]]; then
               dist_tag="next"
             else
               dist_tag="latest"
