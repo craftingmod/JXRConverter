@@ -41,6 +41,7 @@ export interface JxlOptions {
   xyb?: boolean
   downsizeGainmap?: boolean
   jpegTranscoding?: boolean
+  jpegTranscodingFallback?: boolean
   progressive?: boolean
 }
 

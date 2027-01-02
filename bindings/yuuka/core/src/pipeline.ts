@@ -451,8 +451,11 @@ export class CorePipeline<TBytes extends Uint8Array = Uint8Array> {
     return this
   }
 
-  jpegTranscoding(enabled = true): this {
+  jpegTranscoding(enabled = true, options?: { fallback?: boolean }): this {
     this.#opts.jpegTranscoding = Boolean(enabled)
+    if (options?.fallback !== undefined) {
+      this.#opts.jpegTranscodingFallback = Boolean(options.fallback)
+    }
     return this
   }
 

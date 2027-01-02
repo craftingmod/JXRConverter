@@ -91,6 +91,7 @@ export interface ConvertOptions {
   maxResolution?: number | string
   threads?: number
   jpegTranscoding?: boolean
+  jpegTranscodingFallback?: boolean
   transparencyBackground?: TransparencyBackground
   keepExif?: boolean
   srgbClamp?: boolean
