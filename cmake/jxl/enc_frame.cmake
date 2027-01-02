@@ -32,7 +32,9 @@ jxrc_jxl_source(enc_frame
   const bool need_orig_opsin =
       enc_state->cparams.butteraugli_distance >= kMinButteraugliForDynamicAR &&
       enc_state->cparams.speed_tier <= SpeedTier::kWombat &&
-      frame_header.loop_filter.epf_iters > 0;
+      frame_header.loop_filter.epf_iters > 0 &&
+      !(enc_state->streaming_mode &&
+        (frame_header.flags & FrameHeader::kUseDcFrame));
   Image3F orig_opsin;
   if (need_orig_opsin) {
     JXL_ASSIGN_OR_RETURN(
@@ -146,15 +148,6 @@ jxrc_jxl_source(enc_frame
     }
     if (has_prog_dc) {
       if (cparams.progressive_dc < 0 || cparams.progressive_dc > 2) {
-        return false;
-      }
-      const bool dynamic_ar =
-          cparams.butteraugli_distance >= kMinButteraugliForDynamicAR &&
-          cparams.speed_tier <= SpeedTier::kWombat && cparams.epf != 0 &&
-          !cparams.disable_perceptual_optimizations &&
-          cparams.decoding_speed_tier < 3 &&
-          (cparams.epf > 0 || cparams.butteraugli_distance >= 0.7f);
-      if (dynamic_ar) {
         return false;
       }
     }

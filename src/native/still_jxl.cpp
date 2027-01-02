@@ -203,12 +203,6 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
                  JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC, 1) != JXL_ENC_SUCCESS)) return -63;
             if ((alpha || cmyk) && quality.jxl_progressive_ac &&
                 JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_RESPONSIVE, 0) != JXL_ENC_SUCCESS) return -63;
-            const size_t num_groups = ((size_t(w) + 255) / 256) * ((size_t(h) + 255) / 256);
-            if (!alpha && !cmyk && quality.jxl_progressive_dc && effort >= 6 && distance >= 0.7f && num_groups > 8) {
-                std::fprintf(stderr,
-                    "Warning: JXL progressive DC with effort %d and distance %.2f uses dynamic AR heuristics and falls back to full-frame encoding (higher RAM usage)\n",
-                    effort, distance);
-            }
         }
     }
     // libjxl 0.12's weighted predictor can overflow its signed residual when
