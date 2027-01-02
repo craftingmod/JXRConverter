@@ -1173,19 +1173,24 @@ int transcode_jpeg_gain_map(const uint8_t* data, size_t size, const char* path, 
         if (alternate != UHDR_CG_UNSPECIFIED) gm->altColorPrimaries = static_cast<avifColorPrimaries>(primary(alternate));
         else if (avifRWDataSet(&gm->altICC, map_raster.icc.data(), map_raster.icc.size()) != AVIF_RESULT_OK) return -95;
     }
+    std::vector<uint8_t>().swap(map_raster.pixels);
 
     std::vector<uint8_t> jhgm_box;
     int rc = build_jxl_gain_map_box_lossless(gm.get(), compact.data(),
         map_raster.width, map_raster.height, channels, gray, base_p, effort, jhgm_box);
     if (rc != 0) return rc;
+    std::vector<uint8_t>().swap(compact);
+    gm.reset();
 
     // libjxl stores bytes after the base JPEG EOI in standard jbrd tail_data (max 4,260,096 B).
     // Passing the full input JPEG preserves the original gain map JPEG (including MPF / Apple HDR)
     // byte-for-byte in standard jbrd without any custom box, while keeping -d 0 modular jhgm.
     constexpr size_t kJxlMaxJbrdTailData = 4260096u;
     const bool keep_tail = size > base->data_sz && (size - base->data_sz) <= kJxlMaxJbrdTailData;
-    rc = transcode_jpeg(keep_tail ? data : static_cast<const uint8_t*>(base->data),
-                        keep_tail ? size : base->data_sz,
+    const uint8_t* jpeg_ptr = keep_tail ? data : static_cast<const uint8_t*>(base->data);
+    const size_t jpeg_size = keep_tail ? size : base->data_sz;
+    if (keep_tail) decoder.reset();
+    rc = transcode_jpeg(jpeg_ptr, jpeg_size,
                         path, keep_exif, effort, progressive, &jhgm_box,
                         progressive_dc, progressive_ac, fallback);
     if (rc != 0) return rc;

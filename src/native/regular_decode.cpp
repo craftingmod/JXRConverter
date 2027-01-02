@@ -485,7 +485,7 @@ RegularImage decode_raster_for_resize(const uint8_t* data,size_t size,bool jpeg,
                                       std::vector<float>& pixels,unsigned& w,unsigned& h,uhdr_color_gamut_t& gamut) {
     RasterResize resize(edge,gamut);
     RegularImage image;
-    if(jpeg)image=decode_jpeg_rows(data,size,false,false,&resize);
+    if(jpeg)image=decode_jpeg_rows(data,size,false,false,&resize,edge);
     else if(signature(data,size,"\x89PNG\r\n\x1a\n",8))image=decode_png(data,size,false,nullptr,&resize);
     else if(tiff_signature(data,size))image=decode_tiff(data,size,false,&resize);
     else image=decode_regular(data,size);

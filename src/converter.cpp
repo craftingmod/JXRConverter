@@ -275,6 +275,7 @@ struct ConversionSession::Impl {
     std::vector<float> shared_heif_gain_codes;
     std::vector<uint8_t> shared_heif_exif;
     bool shared_heif_gain_loaded = false;
+    bool keep_shared_heif = false;
     bool ready=false;
     ImageInfo source;
     std::optional<uhdr_color_gamut_t> destination;
@@ -286,6 +287,13 @@ struct ConversionSession::Impl {
         pixels.swap(mapped_sdr);
         pixels=linear;
         return pixels;
+    }
+
+    void discard_shared_heif() {
+        shared_heif.reset();
+        std::vector<float>().swap(shared_heif_gain_codes);
+        std::vector<uint8_t>().swap(shared_heif_exif);
+        shared_heif_gain_loaded=false;
     }
 
     void discard_render() {
@@ -465,6 +473,21 @@ void optimize_batch_resize(const std::vector<Options*>& items,int format,bool so
                 if(resize_limits_for(*opt).active())promote_resize_to_post(*opt);
             }
         } else if(all_pure&&max_e>0) {
+            if(format==0) {
+                bool all_jpeg_streamable=true;
+                for(Options* opt:group) {
+                    const bool gm_full=opt->gain_map_reconstruction==GainMapReconstruction::full_image||
+                        (opt->gain_map_reconstruction==GainMapReconstruction::automatic&&gain_target(opt->target));
+                    const bool stream_direct=opt->target==Target::jxl_pq||opt->target==Target::jxl_hlg||opt->target==Target::jxl||
+                        opt->target==Target::avif||opt->target==Target::avif_pq||opt->target==Target::avif_hlg||
+                        opt->target==Target::png||opt->target==Target::png_hdr||opt->target==Target::png_hlg;
+                    if(opt->sdr_tone_map||post_resize_limits_for(*opt).active()||!stream_direct||(source_gainmap&&!gm_full)) {
+                        all_jpeg_streamable=false;
+                        break;
+                    }
+                }
+                if(all_jpeg_streamable)continue;
+            }
             for(Options* opt:group) {
                 const auto lim=resize_limits_for(*opt);
                 if(lim.max_width<max_e) {
@@ -819,10 +842,27 @@ std::vector<BatchResult> ConversionSession::convert_batch(const std::vector<Batc
             exec_order.insert(exec_order.end(),resized_idxs.begin(),resized_idxs.end());
             exec_order.insert(exec_order.end(),full_idxs.begin(),full_idxs.end());
         }
+        struct SharedHeifGuard {
+            Impl& cache;
+            ~SharedHeifGuard() { cache.keep_shared_heif=false; }
+        } shared_heif_guard{*impl_};
         for(size_t step=0;step<exec_order.size();++step) {
             const size_t idx=exec_order[step];
             const bool keep_for_next=(step+1<exec_order.size())&&
                 (processing_key(effective_options[idx],impl_->format)==processing_key(effective_options[exec_order[step+1]],impl_->format));
+            bool keep_heif_for_later=false;
+            if(impl_->format==7) {
+                for(size_t next=step+1;next<exec_order.size();++next) {
+                    const size_t nidx=exec_order[next];
+                    const auto& nopt=effective_options[nidx];
+                    const bool will_skip=!nopt.overwrite&&std::filesystem::exists(std::filesystem::symlink_status(outputs[nidx].output));
+                    if(!will_skip&&nopt.mode==Mode::process) {
+                        keep_heif_for_later=true;
+                        break;
+                    }
+                }
+            }
+            impl_->keep_shared_heif=keep_heif_for_later;
             set_render_reuse(keep_for_next);
             const auto result=run(outputs[idx].output,effective_options[idx],nullptr,cancelled);
             results[idx].result=result;
@@ -1332,7 +1372,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             (full_gainmap && (format == 0 || format == 1 || format == 3 || format == 7)) ||
             (!gainmap && (format == 0 || format == 7) && !regular && !tiny_dct_jpeg);
         const bool cache_reusable = cache.ready && processing_key(cache.previous, format) == processing_key(o, format);
-        const bool share_heif_stream = !frame && !decoded && cache.reuse_render &&
+        const bool keep_heif = cache.reuse_render || cache.keep_shared_heif;
+        const bool share_heif_stream = !frame && !decoded && (keep_heif || cache.shared_heif != nullptr) &&
             format == 7 && !regular && !o.sdr_tone_map && !cache.ready && !cache.scrgb &&
             ((gain_target(o.target) && full_gainmap && !limits.active() && !post_limits.active() && !has_geometry) ||
              stream_direct_target);
@@ -1451,7 +1492,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 }
                 if(!is_regular_jpeg && !source_ready && opened && stream_img) {
                     const auto& gc = use_shared_heif ? cache.shared_heif_gain_codes : gain_codes;
-                    source_ready = recon.init(stream_img, gc.empty() ? nullptr : &gc, !use_shared_heif);
+                    source_ready = recon.init(stream_img, gc.empty() ? nullptr : &gc, !keep_heif);
                 }
                 if(source_ready) {
                     const unsigned full_sw = is_regular_jpeg ? jpeg_strip.width() : recon.width();
@@ -1578,6 +1619,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                                 owned_image.reset();
                                 owned_decoder.reset();
                                 std::vector<float>().swap(gain_codes);
+                            } else if(!keep_heif) {
+                                cache.discard_shared_heif();
                             }
                         };
                         const auto release_pipeline_source = [&] {
