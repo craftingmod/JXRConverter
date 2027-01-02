@@ -123,6 +123,7 @@ Codec quantization and changes in color space or bit depth can still alter sampl
 JPEG output remains lossy even with `--preset lossless`.
 For `--jpeg-transcoding`, omit exposure, resize, and sRGB-clamping options.
 On JPEG inputs targeting `jxl` or `jxl-gainmap`, compressed base JPEG coefficients are transcoded losslessly (`jbrd`) and any gain map is stored losslessly (`-d 0`) in `jhgm`.
+Pass `--jpeg-transcoding-fallback` to retry with lossless DCT coefficient repacking (via `libjpeg-turbo`) only when strict `libjxl` transcoding fails on non-standard JPEGs (e.g., `Se=0` in sequential SOS headers or extraneous bytes before `RST` markers); EXIF, ICC, and pixels are preserved, while non-standard trailing bytes are dropped.
 On JXL inputs targeting `jpeg` or `jpeg-gainmap`, `jbrd` is automatically used whenever available (and any `jhgm` gain map is re-encoded into the output Ultra HDR JPEG); passing `--jpeg-transcoding` requires `jbrd` and fails if absent.
 
 ----
@@ -260,6 +261,7 @@ The following options work with any quality preset:
 
 | Option | Effect |
 |---|---|
+| `--jpeg-transcoding-fallback` | When strict `libjxl` JPEG transcoding fails on non-standard JPEGs (e.g., `Se=0` in sequential SOS headers or extraneous bytes before `RST` markers), retry by losslessly repacking DCT coefficients via `libjpeg-turbo`. Normal JPEGs are unaffected and never repacked; EXIF, ICC, and pixels are preserved, while non-standard trailing bytes are dropped. |
 | `--no-jxl-xyb` | Keep embedded ICC profiles in lossy JXL source exports instead of converting matching sRGB/Display P3 ICC profiles to structured metadata and XYB coding. |
 | `--progressive` | Enable progressive encoding for still JPEG, JXL, and AVIF outputs (off by default). JPEG uses `jpeg_simple_progression` (Ultra HDR `jpeg-gainmap` remains baseline because `libultrahdr` does not expose a progressive setting). JXL uses `QPROGRESSIVE_AC` and `PROGRESSIVE_DC` for VarDCT (including `--jpeg-transcoding`) and `RESPONSIVE` for Modular, excluding nested `jhgm` gain-map codestreams. AVIF uses a two-layer progressive encode (`base_quality = clamp(target - 25, 1, 60)` to `target`); gain-map AVIF remains single-layer due to `libavif` constraints. |
 | `--no-jxl-progressive-dc` | Disable `PROGRESSIVE_DC` for VarDCT JXL (including `--jpeg-transcoding`) when `--progressive` is enabled. Ignored when `--progressive` is off or for Modular JXL. |
