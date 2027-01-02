@@ -345,6 +345,12 @@ endforeach()
 set(WITH_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WITH_GDK_PIXBUF OFF CACHE BOOL "" FORCE)
 set(BUILD_DOCUMENTATION OFF CACHE BOOL "" FORCE)
+if(EMSCRIPTEN)
+    # libheif grid decoding spawns one std::async thread per tile, which can
+    # exhaust Emscripten's strict pthread pool and throw std::system_error
+    # (masked by libheif's exception_guard as an unexpected C++ exception).
+    set(ENABLE_PARALLEL_TILE_DECODING OFF CACHE BOOL "" FORCE)
+endif()
 add_subdirectory("${libheif_SOURCE_DIR}" "${libheif_BINARY_DIR}" EXCLUDE_FROM_ALL)
 if(EMSCRIPTEN)
     # Only this file registers libheif's separate Embind API. Use the C API.
