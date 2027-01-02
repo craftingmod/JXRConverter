@@ -271,6 +271,10 @@ struct ConversionSession::Impl {
     bool half_jxr=false,scrgb=false,integer_sdr=false;
     uhdr_color_gamut_t gamut=UHDR_CG_BT_709;
     int format=-1;
+    std::unique_ptr<avifImage, decltype(&avifImageDestroy)> shared_heif{nullptr, avifImageDestroy};
+    std::vector<float> shared_heif_gain_codes;
+    std::vector<uint8_t> shared_heif_exif;
+    bool shared_heif_gain_loaded = false;
     bool ready=false;
     ImageInfo source;
     std::optional<uhdr_color_gamut_t> destination;
@@ -1328,7 +1332,11 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             (full_gainmap && (format == 0 || format == 1 || format == 3 || format == 7)) ||
             (!gainmap && (format == 0 || format == 7) && !regular && !tiny_dct_jpeg);
         const bool cache_reusable = cache.ready && processing_key(cache.previous, format) == processing_key(o, format);
-        const bool can_stream_pipeline = !frame && !cache_reusable && single_use_hint &&
+        const bool share_heif_stream = !frame && !decoded && cache.reuse_render &&
+            format == 7 && !regular && !o.sdr_tone_map && !cache.ready && !cache.scrgb &&
+            ((gain_target(o.target) && full_gainmap && !limits.active() && !post_limits.active() && !has_geometry) ||
+             stream_direct_target);
+        const bool can_stream_pipeline = !frame && !cache_reusable && (single_use_hint || share_heif_stream) &&
             can_stream_source && !o.sdr_tone_map &&
             ((gain_target(o.target) && full_gainmap && !limits.active() && !post_limits.active() && !has_geometry) ||
              (stream_direct_target && !cache.scrgb));
@@ -1359,19 +1367,36 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 JpegStripDecoder jpeg_strip;
                 bool source_ready = false;
                 bool opened = false;
+                const bool use_shared_heif = share_heif_stream && format == 7;
                 if(is_regular_jpeg) {
                     if(jpeg_strip.init(bytes.data(), bytes.size(), o.keep_exif ? &stream_exif : nullptr)) {
                         if(o.keep_exif && !stream_exif.empty()) normalize_exif(stream_exif);
                         source_ready = true;
                     }
                 } else if(format == 7) {
-                    owned_image = decode_heif_avif(bytes.data(), bytes.size(), 0, nullptr, nullptr, full_gainmap ? &gain_codes : nullptr);
-                    stream_img = owned_image.get();
-                    if(stream_img) {
-                        if(o.keep_exif && stream_img->exif.size)
-                            stream_exif.assign(stream_img->exif.data, stream_img->exif.data + stream_img->exif.size);
-                        if(!full_gainmap && !stream_img->gainMap) source_ready = recon.init_plain(stream_img);
-                        else opened = true;
+                    if(use_shared_heif) {
+                        if(!cache.shared_heif || (full_gainmap && !cache.shared_heif_gain_loaded)) {
+                            cache.shared_heif = decode_heif_avif(bytes.data(), bytes.size(), 0, nullptr, nullptr, full_gainmap ? &cache.shared_heif_gain_codes : nullptr);
+                            cache.shared_heif_gain_loaded = full_gainmap;
+                            cache.shared_heif_exif.clear();
+                            if(cache.shared_heif && cache.shared_heif->exif.size)
+                                cache.shared_heif_exif.assign(cache.shared_heif->exif.data, cache.shared_heif->exif.data + cache.shared_heif->exif.size);
+                        }
+                        stream_img = cache.shared_heif.get();
+                        if(stream_img) {
+                            if(o.keep_exif) stream_exif = cache.shared_heif_exif;
+                            if(!full_gainmap && !stream_img->gainMap) source_ready = recon.init_plain(stream_img);
+                            else opened = true;
+                        }
+                    } else {
+                        owned_image = decode_heif_avif(bytes.data(), bytes.size(), 0, nullptr, nullptr, full_gainmap ? &gain_codes : nullptr);
+                        stream_img = owned_image.get();
+                        if(stream_img) {
+                            if(o.keep_exif && stream_img->exif.size)
+                                stream_exif.assign(stream_img->exif.data, stream_img->exif.data + stream_img->exif.size);
+                            if(!full_gainmap && !stream_img->gainMap) source_ready = recon.init_plain(stream_img);
+                            else opened = true;
+                        }
                     }
                 } else if(format == 0) {
                     if(recon.init_jpeg(bytes.data(), bytes.size(), o.keep_exif ? &stream_exif : nullptr)) {
@@ -1425,7 +1450,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                     }
                 }
                 if(!is_regular_jpeg && !source_ready && opened && stream_img) {
-                    source_ready = recon.init(stream_img, gain_codes.empty() ? nullptr : &gain_codes, true);
+                    const auto& gc = use_shared_heif ? cache.shared_heif_gain_codes : gain_codes;
+                    source_ready = recon.init(stream_img, gc.empty() ? nullptr : &gc, !use_shared_heif);
                 }
                 if(source_ready) {
                     const unsigned full_sw = is_regular_jpeg ? jpeg_strip.width() : recon.width();
@@ -1548,9 +1574,11 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                             return true;
                         };
                         const auto release_source = [&] {
-                            owned_image.reset();
-                            owned_decoder.reset();
-                            std::vector<float>().swap(gain_codes);
+                            if(!use_shared_heif) {
+                                owned_image.reset();
+                                owned_decoder.reset();
+                                std::vector<float>().swap(gain_codes);
+                            }
                         };
                         const auto release_pipeline_source = [&] {
                             std::vector<float>().swap(crop_raw);
