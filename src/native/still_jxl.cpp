@@ -1187,3 +1187,95 @@ int encode_jxl_gain_map_streaming(
     if (quality.source_bits > 8) return encode_jxl_with_gain_map_streaming<uint16_t>(w, h, gamut, path, quality, read_strip, release_source, source_opaque, orientation);
     return encode_jxl_with_gain_map_streaming<uint8_t>(w, h, gamut, path, quality, read_strip, release_source, source_opaque, orientation);
 }
+
+int encode_jxl_hdr_streaming(
+    unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
+    StillEncodeQuality quality, bool pq, bool hlg,
+    const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip)>& read_strip,
+    const std::function<void()>& release_source,
+    bool source_opaque, unsigned orientation) {
+    if (!path || !read_strip || !fits_working_image(w, h) || (pq == hlg)) return -60;
+    const size_t pixels = size_t(w) * h;
+    const bool omit_alpha = source_opaque || quality.remove_alpha;
+    const unsigned out_ch = omit_alpha ? 3u : 4u;
+    std::vector<uint16_t> encoded(pixels * out_ch);
+    std::vector<float> hdr_strip;
+    constexpr unsigned strip_rows = 256u;
+
+    std::array<float, 8> peaks{};
+    std::array<uint8_t, 8> opaque_flags{};
+    opaque_flags.fill(1);
+
+    for (unsigned y0 = 0; y0 < h; y0 += strip_rows) {
+        const unsigned rows = std::min(strip_rows, h - y0);
+        if (!read_strip(y0, rows, hdr_strip)) return -68;
+        const size_t strip_pixels = size_t(w) * rows;
+        hdr_parallel_pixels(rows, hdr_pixel_jobs(strip_pixels), [&](size_t begin, size_t end, unsigned job) {
+            float local_peak = peaks[job];
+            uint8_t local_opaque = opaque_flags[job];
+            for (unsigned dy = unsigned(begin); dy < end; ++dy) {
+                const size_t strip_row = size_t(dy) * w;
+                const size_t global_row = size_t(y0 + dy) * w;
+                for (unsigned x = 0; x < w; ++x) {
+                    const size_t si = (strip_row + x) * 4;
+                    const size_t gi = (global_row + x) * out_ch;
+                    if (pq) {
+                        for (unsigned c = 0; c < 3; ++c) {
+                            float v = hdr_strip[si + c];
+                            if (!std::isfinite(v)) v = 0.f;
+                            else local_peak = std::max(local_peak, v);
+                            v = std::clamp(v, 0.f, kMaxLinear);
+                            const float code = linear_to_pq_code(v);
+                            encoded[gi + c] = static_cast<uint16_t>(std::lround(std::clamp(code, 0.f, 1.f) * 65535.f));
+                        }
+                    } else {
+                        float r = hdr_strip[si], g = hdr_strip[si + 1], b = hdr_strip[si + 2];
+                        linear_to_hlg_rgb(r, g, b, gamut);
+                        encoded[gi]     = static_cast<uint16_t>(std::lround(r * 65535.f));
+                        encoded[gi + 1] = static_cast<uint16_t>(std::lround(g * 65535.f));
+                        encoded[gi + 2] = static_cast<uint16_t>(std::lround(b * 65535.f));
+                    }
+                    if (!omit_alpha) {
+                        const float raw_a = hdr_strip[si + 3];
+                        if (!std::isfinite(raw_a) || raw_a < 1.f) local_opaque = 0;
+                        const float a = std::isfinite(raw_a) ? std::clamp(raw_a, 0.f, 1.f) : 0.f;
+                        encoded[gi + 3] = static_cast<uint16_t>(std::lround(a * 65535.f));
+                    }
+                }
+            }
+            peaks[job] = local_peak;
+            opaque_flags[job] = local_opaque;
+        });
+    }
+
+    std::vector<float>().swap(hdr_strip);
+    if (release_source) release_source();
+
+    bool final_opaque = omit_alpha;
+    if (!omit_alpha) {
+        bool all_opaque = true;
+        for (uint8_t flag : opaque_flags) {
+            if (!flag) { all_opaque = false; break; }
+        }
+        if (all_opaque) {
+            for (size_t i = 0; i < pixels; ++i) {
+                encoded[i * 3 + 0] = encoded[i * 4 + 0];
+                encoded[i * 3 + 1] = encoded[i * 4 + 1];
+                encoded[i * 3 + 2] = encoded[i * 4 + 2];
+            }
+            encoded.resize(pixels * 3);
+            final_opaque = true;
+        }
+    }
+
+    unsigned ew = w, eh = h;
+    if (orientation >= 2 && orientation <= 8) {
+        orient_image(encoded, ew, eh, orientation, final_opaque ? 3u : 4u);
+    }
+
+    const float found_peak = *std::max_element(peaks.begin(), peaks.end());
+    const float intensity = hlg ? 1000.f : std::clamp(found_peak * kSdrWhiteNits, 1.f, kMaxNits);
+    return encode_jxl_pixels(ew, eh, JxlPixels(encoded), gamut, path, quality,
+        JXL_TYPE_UINT16, pq ? JXL_TRANSFER_FUNCTION_PQ : JXL_TRANSFER_FUNCTION_HLG,
+        intensity, nullptr, nullptr, nullptr, jxrc::GainMapJxlMode::automatic, final_opaque);
+}

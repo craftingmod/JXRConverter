@@ -435,9 +435,11 @@ void optimize_batch_resize(const std::vector<Options*>& items,int format,bool so
                 all_pure=false;
                 const bool gm_full=opt->gain_map_reconstruction==GainMapReconstruction::full_image||
                     (opt->gain_map_reconstruction==GainMapReconstruction::automatic&&gain_target(opt->target));
-                if(source_gainmap&&gain_target(opt->target)&&gm_full&&
+                const bool stream_hdr=opt->target==Target::jxl_pq||opt->target==Target::jxl_hlg;
+                if(source_gainmap&&(gain_target(opt->target)||stream_hdr)&&gm_full&&
                    (format==0||format==1||format==3||format==7)&&
-                   !opt->sdr_tone_map&&!post_resize_limits_for(*opt).active()&&!has_geometry_transform(*opt)) {
+                   !opt->sdr_tone_map&&!post_resize_limits_for(*opt).active()&&
+                   (stream_hdr?!opt->crop.active():!has_geometry_transform(*opt))) {
                     has_streamable_gm=true;
                 }
             } else if(lim.is_pure_max_edge()) {
@@ -1301,12 +1303,22 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         }
         bool streamed=false;
         const bool single_use_hint = decoded ? !keep_decoded : !cache.reuse_render;
-        const bool can_stream_gm = !frame && !cache.ready && single_use_hint &&
-            gain_target(o.target) && full_gainmap &&
+        const bool stream_jxl_hdr = (o.target == Target::jxl_pq || o.target == Target::jxl_hlg);
+        const bool cache_reusable = cache.ready && processing_key(cache.previous, format) == processing_key(o, format);
+        const bool can_stream_gm = !frame && !cache_reusable && single_use_hint &&
+            (gain_target(o.target) || stream_jxl_hdr) && full_gainmap &&
             (format == 0 || format == 1 || format == 3 || format == 7) &&
-            !o.sdr_tone_map && !limits.active() && !post_limits.active() && !has_geometry;
+            !o.sdr_tone_map && !limits.active() && !post_limits.active() &&
+            (stream_jxl_hdr ? !o.crop.active() : !has_geometry);
         if(can_stream_gm) {
             const int orient = (format == 7) ? 1 : source_orientation(bytes.data(), bytes.size(), format, nullptr);
+            const unsigned rot_orient = rotate_degrees_to_orientation(o.rotate_degrees);
+            const bool flip_h = o.flip == FlipMode::horizontal || o.flip == FlipMode::both;
+            const bool flip_v = o.flip == FlipMode::vertical || o.flip == FlipMode::both;
+            const unsigned flip_orient = flip_mode_to_orientation(flip_h, flip_v);
+            const unsigned effective_orient = stream_jxl_hdr
+                ? compose_orientation(compose_orientation(unsigned(orient), rot_orient), flip_orient)
+                : unsigned(orient);
             const unsigned gm_scale = q.gain_map_scale();
             const bool avif_orient_ok = [&]() {
                 if (o.target != Target::avif_gainmap || orient == 1) return true;
@@ -1315,11 +1327,14 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if (fmt == AVIF_PIXEL_FORMAT_YUV420 && ((cache.source.width & 1u) || (cache.source.height & 1u))) return false;
                 return true;
             }();
-            const bool allow_orient = (orient == 1) ||
-                (orient >= 2 && orient <= 8 && avif_orient_ok &&
-                 (gm_scale == 1 || (cache.source.width > 0 && cache.source.height > 0 &&
-                                    cache.source.width % gm_scale == 0 && cache.source.height % gm_scale == 0)));
+            const bool allow_orient = stream_jxl_hdr
+                ? (orient >= 1 && orient <= 8)
+                : ((orient == 1) ||
+                   (orient >= 2 && orient <= 8 && avif_orient_ok &&
+                    (gm_scale == 1 || (cache.source.width > 0 && cache.source.height > 0 &&
+                                       cache.source.width % gm_scale == 0 && cache.source.height % gm_scale == 0))));
             if(allow_orient) {
+                if(cache.ready) cache.discard_render();
                 std::unique_ptr<avifImage, decltype(&avifImageDestroy)> owned_image(nullptr, avifImageDestroy);
                 std::unique_ptr<avifDecoder, decltype(&avifDecoderDestroy)> owned_decoder(nullptr, avifDecoderDestroy);
                 avifImage* stream_img = nullptr;
@@ -1393,10 +1408,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(recon_ready) {
                     const unsigned sw = recon.width();
                     const unsigned sh = recon.height();
-                    const bool scale_ok = (orient == 1) || (gm_scale == 1) || (sw % gm_scale == 0 && sh % gm_scale == 0);
+                    const bool scale_ok = stream_jxl_hdr || (orient == 1) || (gm_scale == 1) || (sw % gm_scale == 0 && sh % gm_scale == 0);
                     if(scale_ok) {
-                        const unsigned out_w = (orient >= 5) ? sh : sw;
-                        const unsigned out_h = (orient >= 5) ? sw : sh;
+                        const unsigned out_w = (effective_orient >= 5) ? sh : sw;
+                        const unsigned out_h = (effective_orient >= 5) ? sw : sh;
                         const uhdr_color_gamut_t src_gamut = recon.gamut();
                         const uhdr_color_gamut_t out_gamut = policy.destination.value_or(src_gamut);
                         q.source_bits = 32;
@@ -1446,18 +1461,41 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                             std::vector<float>().swap(gain_codes);
                         };
                         const bool src_opaque = (format == 0) || recon.is_opaque();
-                        const int rc = o.target == Target::jxl_gainmap
-                            ? encode_jxl_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source, src_opaque, unsigned(orient))
-                            : o.target == Target::jpeg_gainmap
-                                ? encode_jpeg_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source, unsigned(orient))
-                                : encode_avif_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source, src_opaque, unsigned(orient));
-                        require(rc == 0, "Image encode failed (codec " + std::to_string(rc) + ")");
-                        result.width = out_w;
-                        result.height = out_h;
-                        result.gainmap = true;
-                        result.transfer = 0;
-                        result.encoding = "gainmap";
-                        streamed = true;
+                        if(stream_jxl_hdr) {
+                            const auto read_hdr_strip = [&](unsigned y0, unsigned rows, std::vector<float>& hdr_strip) {
+                                if(!recon.reconstruct_strip(y0, rows, hdr_strip, nullptr)) return false;
+                                process_strip(hdr_strip);
+                                return true;
+                            };
+                            const auto release_hdr_source = [&] {
+                                recon = GainMapStripReconstructor{};
+                                release_source();
+                            };
+                            const int rc = encode_jxl_hdr_streaming(
+                                sw, sh, out_gamut, path.c_str(), q,
+                                o.target == Target::jxl_pq, o.target == Target::jxl_hlg,
+                                read_hdr_strip, release_hdr_source, src_opaque, effective_orient);
+                            require(rc == 0, "Image encode failed (codec " + std::to_string(rc) + ")");
+                            result.width = out_w;
+                            result.height = out_h;
+                            result.gainmap = false;
+                            result.transfer = o.target == Target::jxl_hlg ? 18 : 16;
+                            result.encoding = o.target == Target::jxl_hlg ? "hlg" : "pq";
+                            streamed = true;
+                        } else {
+                            const int rc = o.target == Target::jxl_gainmap
+                                ? encode_jxl_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source, src_opaque, unsigned(orient))
+                                : o.target == Target::jpeg_gainmap
+                                    ? encode_jpeg_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source, unsigned(orient))
+                                    : encode_avif_gain_map_streaming(sw, sh, out_gamut, path.c_str(), q, read_strip, release_source, src_opaque, unsigned(orient));
+                            require(rc == 0, "Image encode failed (codec " + std::to_string(rc) + ")");
+                            result.width = out_w;
+                            result.height = out_h;
+                            result.gainmap = true;
+                            result.transfer = 0;
+                            result.encoding = "gainmap";
+                            streamed = true;
+                        }
                     }
                 }
             }
