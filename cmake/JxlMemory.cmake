@@ -133,6 +133,14 @@ jxrc_jxl_source(enc_frame
           ac_group_code(i, group_index), my_aux_out, LayerType::ModularAcGroup,
           ModularStreamId::ModularAC(ac_group_id, i)));
       JXL_RETURN_IF_ERROR(ac_group_code(i, group_index)->Shrink());]=]
+    [=[  if (p->progressive_mode == Override::kOn ||
+      p->qprogressive_mode == Override::kOn) {
+    p->responsive = 1;]=]
+    [=[  if (p->progressive_mode == Override::kOn ||
+      p->qprogressive_mode == Override::kOn) {
+    if (p->modular_mode || p->responsive != 0) {
+      p->responsive = 1;
+    }]=]
     [=[  if (cparams.progressive_dc != 0 || frame_info.dc_level != 0) {
     return false;
   }
@@ -148,8 +156,10 @@ jxrc_jxl_source(enc_frame
   const bool has_prog_ac = cparams.qprogressive_mode == Override::kOn ||
                            cparams.progressive_mode == Override::kOn;
   if (has_prog_dc || has_prog_ac) {
-    if (cparams.output_mode != 0 || cparams.modular_mode ||
-        metadata.m.num_extra_channels > 0) {
+    if (cparams.output_mode != 0 || cparams.modular_mode) {
+      return false;
+    }
+    if (has_prog_dc && metadata.m.num_extra_channels > 0) {
       return false;
     }
     if (has_prog_dc) {

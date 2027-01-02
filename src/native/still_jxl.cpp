@@ -182,6 +182,7 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
     // High/mid/low without an ICC use perceptual XYB at distances 0.5/1.0/1.5,
     // preserving primaries, transfer and HDR intensity target. Alpha remains
     // lossless in every preset.
+    const int effort = quality.jxl_effort(lossless_float32);
     if (!frame || JxlEncoderSetFrameLossless(frame, compression ? JXL_FALSE : JXL_TRUE) != JXL_ENC_SUCCESS ||
         JxlEncoderSetFrameDistance(frame, distance) != JXL_ENC_SUCCESS ||
         (compression && (keep_icc || gain_modular) && JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_MODULAR, 1) != JXL_ENC_SUCCESS) ||
@@ -190,7 +191,7 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
         (gain_non_xyb && (JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_MODULAR, 0) != JXL_ENC_SUCCESS ||
                           JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_COLOR_TRANSFORM, gray ? 1 : 2) != JXL_ENC_SUCCESS)) ||
         (alpha && JxlEncoderSetExtraChannelDistance(frame, 0, 0.f) != JXL_ENC_SUCCESS) ||
-        JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_EFFORT, quality.jxl_effort(lossless_float32)) != JXL_ENC_SUCCESS ||
+        JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_EFFORT, effort) != JXL_ENC_SUCCESS ||
         JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_DECODING_SPEED, compression ? 0 : 2) != JXL_ENC_SUCCESS) return -63;
     if (quality.progressive && !codestream) {
         if (!compression || keep_icc || gain_modular) {
@@ -200,6 +201,14 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
                  JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_QPROGRESSIVE_AC, 1) != JXL_ENC_SUCCESS) ||
                 (quality.jxl_progressive_dc &&
                  JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC, 1) != JXL_ENC_SUCCESS)) return -63;
+            if ((alpha || cmyk) && quality.jxl_progressive_ac &&
+                JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_RESPONSIVE, 0) != JXL_ENC_SUCCESS) return -63;
+            const size_t num_groups = ((size_t(w) + 255) / 256) * ((size_t(h) + 255) / 256);
+            if (!alpha && !cmyk && quality.jxl_progressive_dc && effort >= 6 && distance >= 0.7f && num_groups > 8) {
+                std::fprintf(stderr,
+                    "Warning: JXL progressive DC with effort %d and distance %.2f uses dynamic AR heuristics and falls back to full-frame encoding (higher RAM usage)\n",
+                    effort, distance);
+            }
         }
     }
     // libjxl 0.12's weighted predictor can overflow its signed residual when
