@@ -407,7 +407,7 @@ void promote_resize_to_post(Options& o) {
     o.max_height=0;
     o.max_resolution=0;
 }
-void optimize_batch_resize(const std::vector<Options*>& items,int format) {
+void optimize_batch_resize(const std::vector<Options*>& items,int format,bool source_gainmap=false) {
     if(items.size()<2)return;
     std::vector<bool> visited(items.size(),false);
     for(size_t i=0;i<items.size();++i) {
@@ -424,20 +424,34 @@ void optimize_batch_resize(const std::vector<Options*>& items,int format) {
         }
         if(group.size()<2)continue;
         bool has_unresized=false;
+        bool has_streamable_gm=false;
         bool all_pure=true;
+        bool all_small_pure=true;
         unsigned max_e=0;
         for(Options* opt:group) {
             const auto lim=resize_limits_for(*opt);
             if(!lim.active()) {
                 has_unresized=true;
                 all_pure=false;
+                const bool gm_full=opt->gain_map_reconstruction==GainMapReconstruction::full_image||
+                    (opt->gain_map_reconstruction==GainMapReconstruction::automatic&&gain_target(opt->target));
+                if(source_gainmap&&gain_target(opt->target)&&gm_full&&
+                   (format==0||format==1||format==3||format==7)&&
+                   !opt->sdr_tone_map&&!post_resize_limits_for(*opt).active()&&!has_geometry_transform(*opt)) {
+                    has_streamable_gm=true;
+                }
             } else if(lim.is_pure_max_edge()) {
                 max_e=std::max(max_e,lim.max_width);
+                if(lim.max_width>4096)all_small_pure=false;
             } else {
                 all_pure=false;
+                all_small_pure=false;
             }
         }
         if(has_unresized) {
+            // Preserve the fast streaming gain-map path for the full-res output
+            // when all resized siblings are small enough to decode cheaply.
+            if(has_streamable_gm&&all_small_pure)continue;
             for(Options* opt:group) {
                 if(resize_limits_for(*opt).active())promote_resize_to_post(*opt);
             }
@@ -773,9 +787,34 @@ std::vector<BatchResult> ConversionSession::convert_batch(const std::vector<Batc
             const bool will_skip=!opt.overwrite&&std::filesystem::exists(std::filesystem::symlink_status(item.output));
             if(!will_skip&&opt.mode==Mode::process)process_opts.push_back(&opt);
         }
-        optimize_batch_resize(process_opts,impl_->format);
-        for(size_t idx=0;idx<outputs.size();++idx) {
-            set_render_reuse(idx+1<outputs.size());
+        optimize_batch_resize(process_opts,impl_->format,source.gainmap);
+        std::vector<size_t> exec_order;
+        exec_order.reserve(outputs.size());
+        std::vector<bool> grouped(outputs.size(),false);
+        for(size_t i=0;i<outputs.size();++i) {
+            if(grouped[i])continue;
+            grouped[i]=true;
+            const auto key=processing_key(effective_options[i],impl_->format);
+            std::vector<size_t> resized_idxs,full_idxs;
+            if(post_resize_limits_for(effective_options[i]).active())resized_idxs.push_back(i);
+            else full_idxs.push_back(i);
+            for(size_t j=i+1;j<outputs.size();++j) {
+                if(!grouped[j]&&processing_key(effective_options[j],impl_->format)==key) {
+                    grouped[j]=true;
+                    if(post_resize_limits_for(effective_options[j]).active())resized_idxs.push_back(j);
+                    else full_idxs.push_back(j);
+                }
+            }
+            // Run resized outputs first so the unresized full-res output runs last
+            // with single_use = true and can release cache.linear before encoding.
+            exec_order.insert(exec_order.end(),resized_idxs.begin(),resized_idxs.end());
+            exec_order.insert(exec_order.end(),full_idxs.begin(),full_idxs.end());
+        }
+        for(size_t step=0;step<exec_order.size();++step) {
+            const size_t idx=exec_order[step];
+            const bool keep_for_next=(step+1<exec_order.size())&&
+                (processing_key(effective_options[idx],impl_->format)==processing_key(effective_options[exec_order[step+1]],impl_->format));
+            set_render_reuse(keep_for_next);
             const auto result=run(outputs[idx].output,effective_options[idx],nullptr,cancelled);
             results[idx].result=result;
             if(!result.skipped)results[idx].written.push_back(outputs[idx].output);
@@ -1503,27 +1542,34 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             if(o.keep_exif&&(format==4||format==5))exif=portable_source_exif(bytes.data(),bytes.size(),w,h);
             const int orient=format==7?1:format==6?int(raster_orientation):source_orientation(bytes.data(),bytes.size(),format,format==0&&o.keep_exif?&exif:nullptr);
             require(orient>=1&&orient<=8,"Unsupported image orientation/crop");
-            if(orient!=1) {
-                auto baseWidth=w,baseHeight=h;
-                orient_image(linear,w,h,orient);
-                orient_image(sdr_base,baseWidth,baseHeight,orient);
-            }
-            if(o.crop.active()) {
-                auto baseWidth=w,baseHeight=h;
-                crop_image(linear,w,h,o.crop.x,o.crop.y,o.crop.width,o.crop.height);
-                crop_image(sdr_base,baseWidth,baseHeight,o.crop.x,o.crop.y,o.crop.width,o.crop.height);
-            }
-            if(o.rotate_degrees!=0) {
-                const unsigned rot_orient=rotate_degrees_to_orientation(o.rotate_degrees);
-                auto baseWidth=w,baseHeight=h;
-                orient_image(linear,w,h,rot_orient);
-                orient_image(sdr_base,baseWidth,baseHeight,rot_orient);
-            }
-            if(o.flip!=FlipMode::none) {
-                const bool flip_h=o.flip==FlipMode::horizontal||o.flip==FlipMode::both;
-                const bool flip_v=o.flip==FlipMode::vertical||o.flip==FlipMode::both;
-                flip_image(linear,w,h,flip_h,flip_v);
-                flip_image(sdr_base,w,h,flip_h,flip_v);
+            const unsigned rot_orient=rotate_degrees_to_orientation(o.rotate_degrees);
+            const bool flip_h=o.flip==FlipMode::horizontal||o.flip==FlipMode::both;
+            const bool flip_v=o.flip==FlipMode::vertical||o.flip==FlipMode::both;
+            const unsigned flip_orient=flip_mode_to_orientation(flip_h,flip_v);
+            if(!o.crop.active()) {
+                const unsigned effective=compose_orientation(compose_orientation(unsigned(orient),rot_orient),flip_orient);
+                if(effective!=1) {
+                    auto baseWidth=w,baseHeight=h;
+                    orient_image(linear,w,h,effective);
+                    orient_image(sdr_base,baseWidth,baseHeight,effective);
+                }
+            } else {
+                if(orient!=1) {
+                    auto baseWidth=w,baseHeight=h;
+                    orient_image(linear,w,h,orient);
+                    orient_image(sdr_base,baseWidth,baseHeight,orient);
+                }
+                {
+                    auto baseWidth=w,baseHeight=h;
+                    crop_image(linear,w,h,o.crop.x,o.crop.y,o.crop.width,o.crop.height);
+                    crop_image(sdr_base,baseWidth,baseHeight,o.crop.x,o.crop.y,o.crop.width,o.crop.height);
+                }
+                const unsigned post_orient=compose_orientation(rot_orient,flip_orient);
+                if(post_orient!=1) {
+                    auto baseWidth=w,baseHeight=h;
+                    orient_image(linear,w,h,post_orient);
+                    orient_image(sdr_base,baseWidth,baseHeight,post_orient);
+                }
             }
             normalize_exif(exif);
             // RAW exposure belongs before its camera look, tone controls and
@@ -1658,9 +1704,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
         if(post_resized) {
             auto scale_copy=[&](const float* src,std::vector<float>& dst)->const float* {
                 if(!src)return nullptr;
-                dst.assign(src,src+size_t(w)*h*4);
-                unsigned dw=w,dh=h;
-                scale_rgba_f32_to(dst,dw,dh,out_w,out_h);
+                scale_rgba_f32_to(src,w,h,out_w,out_h,dst);
                 return dst.data();
             };
             const bool need_post_linear=cache.scrgb||scrgb_output(o)||o.target==Target::png_hdr||o.target==Target::png_hlg||
@@ -1672,9 +1716,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             else if(raw_base==raw_linear)export_base=linear_ptr;
             else if(raw_base)export_base=scale_copy(raw_base,post_base);
             if(raw_base_f16) {
-                post_base_f16.assign(raw_base_f16,raw_base_f16+size_t(w)*h*4);
-                unsigned dw=w,dh=h;
-                scale_rgba_f16_to(post_base_f16,dw,dh,out_w,out_h);
+                scale_rgba_f16_to(raw_base_f16,w,h,out_w,out_h,post_base_f16);
                 export_base_f16=post_base_f16.data();
                 mutable_base_f16=&post_base_f16;
                 q.release_sdr_base = [&post_base_f16] { std::vector<uint16_t>().swap(post_base_f16); };

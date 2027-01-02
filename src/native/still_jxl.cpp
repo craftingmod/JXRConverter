@@ -61,18 +61,41 @@ struct JxlPixels {
         release([&scratch] { std::vector<T>().swap(scratch); }) {}
 };
 
+template<class Sample>
+static bool all_alpha_opaque(const Sample* rgba, size_t pixels) {
+    std::array<uint8_t, 8> flags{};
+    flags.fill(1);
+    const unsigned jobs = hdr_pixel_jobs(pixels);
+    hdr_parallel_pixels(pixels, jobs, [&](size_t begin, size_t end, unsigned job) {
+        for (size_t i = begin; i < end; ++i) {
+            float a;
+            if constexpr (std::is_same_v<Sample, uint16_t>) a = half_to_float(rgba[i * 4 + 3]);
+            else a = rgba[i * 4 + 3];
+            if (!std::isfinite(a) || a < 1.f) {
+                flags[job] = 0;
+                return;
+            }
+        }
+    });
+    for (unsigned job = 0; job < jobs; ++job) {
+        if (!flags[job]) return false;
+    }
+    return true;
+}
+
 static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhdr_color_gamut_t cg,
                              const char* path, StillEncodeQuality quality, JxlDataType type,
                              JxlTransferFunction transfer, float intensity, const StillSourceColor* source = nullptr,
                              std::vector<uint8_t>* gain_map_box = nullptr,
                              std::vector<uint8_t>* codestream = nullptr,
-                             jxrc::GainMapJxlMode gain_jxl_mode = jxrc::GainMapJxlMode::automatic) {
+                             jxrc::GainMapJxlMode gain_jxl_mode = jxrc::GainMapJxlMode::automatic,
+                             bool skip_alpha = false) {
     const auto* rgba=frame_pixels.data;
     const size_t pixels = static_cast<size_t>(w) * h;
     if (!rgba || (!path && !codestream && !active_memory_output()) || !pixels) return -60;
-    const unsigned input_channels = source ? source->channels : 4;
+    const unsigned input_channels = source ? source->channels : (skip_alpha ? 3u : 4u);
     const bool cmyk = source && source->cmyk;
-    const bool alpha = !cmyk && !quality.remove_alpha && (input_channels == 2 || input_channels == 4);
+    const bool alpha = !skip_alpha && !cmyk && !quality.remove_alpha && (input_channels == 2 || input_channels == 4);
     const bool gray = input_channels <= 2 || (source && source->gray) || (source && source->icc_size >= 20 && !std::memcmp(source->icc + 16, "GRAY", 4));
     auto encoder = JxlEncoderMake(nullptr);
     const unsigned threads = hdr_pixel_jobs(pixels);
@@ -185,18 +208,7 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
     }
     const unsigned output_channels = (gray ? 1u : 3u) + (alpha ? 1u : 0u);
     const JxlPixelFormat format{output_channels, type, JXL_NATIVE_ENDIAN, 0};
-    std::vector<uint8_t> gray_alpha;
     const size_t sample_bytes = type == JXL_TYPE_UINT8 ? 1 : type == JXL_TYPE_FLOAT ? 4 : 2;
-    const void* input = rgba;
-    if (input_channels != output_channels) {
-        gray_alpha.resize(pixels * sample_bytes * output_channels);
-        for (size_t i=0;i<pixels;++i) {
-            std::memcpy(gray_alpha.data()+i*sample_bytes*output_channels, static_cast<const uint8_t*>(rgba)+i*sample_bytes*input_channels, sample_bytes*(gray?1:3));
-            if (alpha) std::memcpy(gray_alpha.data()+(i*output_channels+1)*sample_bytes,
-                static_cast<const uint8_t*>(rgba)+(i*input_channels+input_channels-1)*sample_bytes, sample_bytes);
-        }
-        input = gray_alpha.data();
-    }
     if (quality.exif_size || gain_map_box) {
         if (JxlEncoderUseContainer(encoder.get(), JXL_TRUE) != JXL_ENC_SUCCESS ||
             JxlEncoderUseBoxes(encoder.get()) != JXL_ENC_SUCCESS) return -62;
@@ -210,6 +222,17 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
             std::vector<uint8_t>().swap(*gain_map_box);
         }
         JxlEncoderCloseBoxes(encoder.get());
+    }
+    std::vector<uint8_t> gray_alpha;
+    const void* input = rgba;
+    if (input_channels != output_channels) {
+        gray_alpha.resize(pixels * sample_bytes * output_channels);
+        for (size_t i=0;i<pixels;++i) {
+            std::memcpy(gray_alpha.data()+i*sample_bytes*output_channels, static_cast<const uint8_t*>(rgba)+i*sample_bytes*input_channels, sample_bytes*(gray?1:3));
+            if (alpha) std::memcpy(gray_alpha.data()+(i*output_channels+(gray?1:3))*sample_bytes,
+                static_cast<const uint8_t*>(rgba)+(i*input_channels+input_channels-1)*sample_bytes, sample_bytes);
+        }
+        input = gray_alpha.data();
     }
     if (JxlEncoderAddImageFrame(frame, &format, input, pixels * sample_bytes * output_channels) != JXL_ENC_SUCCESS) return -64;
     if(cmyk) {
@@ -228,25 +251,40 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
 template<class Sample>
 static int encode_jxl_sdr(unsigned w,unsigned h,const Sample* rgba,uhdr_color_gamut_t cg,
                               const char* path,StillEncodeQuality quality) {
-    const size_t samples=size_t(w)*h*4;
+    const size_t pixels=size_t(w)*h;
     const bool sixteen=quality.source_bits>8;
+    const bool opaque=quality.remove_alpha||all_alpha_opaque(rgba,pixels);
+    const unsigned out_ch=opaque?3u:4u;
+    const size_t samples=pixels*out_ch;
     auto pack=[&](auto& output,unsigned maximum) {
-        for(size_t i=0;i<samples;++i) {
-            float value;
-            if constexpr(std::is_same_v<Sample,uint16_t>)value=half_to_float(rgba[i]);
-            else value=rgba[i];
-            if(!std::isfinite(value))value=0.f;
-            value=i%4==3?std::clamp(value,0.f,1.f):still_gamma::encode(value,quality.image_gamma);
-            output[i]=static_cast<typename std::decay_t<decltype(output)>::value_type>(std::lround(value*maximum));
+        for(size_t i=0;i<pixels;++i) {
+            for(unsigned c=0;c<3;++c) {
+                float value;
+                if constexpr(std::is_same_v<Sample,uint16_t>)value=half_to_float(rgba[i*4+c]);
+                else value=rgba[i*4+c];
+                if(!std::isfinite(value))value=0.f;
+                output[i*out_ch+c]=static_cast<typename std::decay_t<decltype(output)>::value_type>(
+                    std::lround(still_gamma::encode(value,quality.image_gamma)*maximum));
+            }
+            if(!opaque) {
+                float a;
+                if constexpr(std::is_same_v<Sample,uint16_t>)a=half_to_float(rgba[i*4+3]);
+                else a=rgba[i*4+3];
+                if(!std::isfinite(a))a=0.f;
+                output[i*out_ch+3]=static_cast<typename std::decay_t<decltype(output)>::value_type>(
+                    std::lround(std::clamp(a,0.f,1.f)*maximum));
+            }
         }
         if (quality.release_input) quality.release_input();
     };
     if(sixteen) {
         std::vector<uint16_t> encoded(samples);pack(encoded,65535);
-        return encode_jxl_pixels(w,h,JxlPixels(encoded),cg,path,quality,JXL_TYPE_UINT16,JXL_TRANSFER_FUNCTION_SRGB,kSdrWhiteNits);
+        return encode_jxl_pixels(w,h,JxlPixels(encoded),cg,path,quality,JXL_TYPE_UINT16,JXL_TRANSFER_FUNCTION_SRGB,kSdrWhiteNits,
+            nullptr,nullptr,nullptr,jxrc::GainMapJxlMode::automatic,opaque);
     }
     std::vector<uint8_t> encoded(samples);pack(encoded,255);
-    return encode_jxl_pixels(w,h,JxlPixels(encoded),cg,path,quality,JXL_TYPE_UINT8,JXL_TRANSFER_FUNCTION_SRGB,kSdrWhiteNits);
+    return encode_jxl_pixels(w,h,JxlPixels(encoded),cg,path,quality,JXL_TYPE_UINT8,JXL_TRANSFER_FUNCTION_SRGB,kSdrWhiteNits,
+        nullptr,nullptr,nullptr,jxrc::GainMapJxlMode::automatic,opaque);
 }
 
 // The caller owns straight-alpha linear half samples. Normalize HDR to its
@@ -307,20 +345,25 @@ int encode_jxl_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t cg
     const size_t pixels=static_cast<size_t>(w)*h;
     if(!rgba||!path||!w||!h||pixels>SIZE_MAX/16||(pq&&hlg))return -60;
     if(hlg) {
-        std::vector<uint16_t> encoded(pixels*4);
+        const bool opaque=quality.remove_alpha||all_alpha_opaque(rgba,pixels);
+        const unsigned out_ch=opaque?3u:4u;
+        std::vector<uint16_t> encoded(pixels*out_ch);
         hdr_parallel_pixels(pixels,hdr_pixel_jobs(pixels),[&](size_t begin,size_t end,unsigned){
             for(size_t i=begin;i<end;++i) {
                 float r=rgba[i*4],g=rgba[i*4+1],b=rgba[i*4+2];
                 linear_to_hlg_rgb(r,g,b,cg);
-                encoded[i*4]=uint16_t(std::lround(r*65535.f));
-                encoded[i*4+1]=uint16_t(std::lround(g*65535.f));
-                encoded[i*4+2]=uint16_t(std::lround(b*65535.f));
-                const float a=std::isfinite(rgba[i*4+3])?std::clamp(rgba[i*4+3],0.f,1.f):0.f;
-                encoded[i*4+3]=uint16_t(std::lround(a*65535.f));
+                encoded[i*out_ch]=uint16_t(std::lround(r*65535.f));
+                encoded[i*out_ch+1]=uint16_t(std::lround(g*65535.f));
+                encoded[i*out_ch+2]=uint16_t(std::lround(b*65535.f));
+                if(!opaque) {
+                    const float a=std::isfinite(rgba[i*4+3])?std::clamp(rgba[i*4+3],0.f,1.f):0.f;
+                    encoded[i*out_ch+3]=uint16_t(std::lround(a*65535.f));
+                }
             }
         });
         if (quality.release_input) quality.release_input();
-        return encode_jxl_pixels(w,h,JxlPixels(encoded),cg,path,quality,JXL_TYPE_UINT16,JXL_TRANSFER_FUNCTION_HLG,1000.f);
+        return encode_jxl_pixels(w,h,JxlPixels(encoded),cg,path,quality,JXL_TYPE_UINT16,JXL_TRANSFER_FUNCTION_HLG,1000.f,
+            nullptr,nullptr,nullptr,jxrc::GainMapJxlMode::automatic,opaque);
     }
     if(!hdr&&!pq)return encode_jxl_sdr(w,h,rgba,cg,path,quality);
     auto* analysis=quality.analysis&&quality.analysis->matches(rgba,pixels,cg)?quality.analysis:nullptr;
@@ -328,11 +371,13 @@ int encode_jxl_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t cg
     std::array<PqAnalysisAccumulator,8> statistics{};
     float peak=pq?kMaxLinear:1.f;
     float pq_intensity=1.f;
+    const unsigned jobs=hdr_pixel_jobs(pixels);
+    const bool opaque=quality.remove_alpha||all_alpha_opaque(rgba,pixels);
+    const unsigned out_ch=opaque?3u:4u;
     if((hdr||pq)&&!collect) {
         float found=1.f;
         if(analysis)found=analysis->peak();
         else {
-            const unsigned jobs=hdr_pixel_jobs(pixels);
             std::array<float,8> peaks{};
             hdr_parallel_pixels(pixels,jobs,[&](size_t begin,size_t end,unsigned job){
                 float local=pq?0.f:1.f;
@@ -348,14 +393,14 @@ int encode_jxl_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t cg
     // Quantize directly into the encoder input. Light statistics still use
     // the unquantized PQ code, including when shared with other exports.
     const bool packed=pq || quality.jxl_half;
-    std::vector<float> encoded(packed?0:pixels*4);
-    std::vector<uint16_t> encoded16(packed?pixels*4:0);
+    std::vector<float> encoded(packed?0:pixels*out_ch);
+    std::vector<uint16_t> encoded16(packed?pixels*out_ch:0);
     const auto store=[&](size_t index,float value) {
         if(pq)encoded16[index]=static_cast<uint16_t>(std::lround(std::clamp(value,0.f,1.f)*65535.f));
         else if(packed)encoded16[index]=float_to_half(value);
         else encoded[index]=value;
     };
-    hdr_parallel_pixels(pixels,hdr_pixel_jobs(pixels),[&](size_t begin,size_t end,unsigned job){
+    hdr_parallel_pixels(pixels,jobs,[&](size_t begin,size_t end,unsigned job){
         for(size_t i=begin;i<end;++i) {
             float raw_peak=0.f,code_peak=0.f;
             for(unsigned c=0;c<3;++c) {
@@ -363,12 +408,14 @@ int encode_jxl_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t cg
                 if(collect)raw_peak=std::max(raw_peak,v);
                 if(pq||!hdr)v=std::clamp(v,0.f,peak);
                 const float code=pq?linear_to_pq_code(v):v/peak;
-                store(4*i+c,code);
+                store(out_ch*i+c,code);
                 if(collect)code_peak=std::max(code_peak,code);
             }
             if(collect)statistics[job].observe(raw_peak,code_peak);
-            float alpha=rgba[4*i+3];if(!std::isfinite(alpha))alpha=0.f;
-            store(4*i+3,std::clamp(alpha,0.f,1.f));
+            if(!opaque) {
+                float alpha=rgba[4*i+3];if(!std::isfinite(alpha))alpha=0.f;
+                store(out_ch*i+3,std::clamp(alpha,0.f,1.f));
+            }
         }
     });
     if(collect) {
@@ -379,10 +426,12 @@ int encode_jxl_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t cg
     if (quality.release_input) quality.release_input();
     if(packed) {
         return encode_jxl_pixels(w,h,JxlPixels(encoded16),cg,path,quality,pq?JXL_TYPE_UINT16:JXL_TYPE_FLOAT16,
-            pq?JXL_TRANSFER_FUNCTION_PQ:JXL_TRANSFER_FUNCTION_LINEAR,intensity);
+            pq?JXL_TRANSFER_FUNCTION_PQ:JXL_TRANSFER_FUNCTION_LINEAR,intensity,
+            nullptr,nullptr,nullptr,jxrc::GainMapJxlMode::automatic,opaque);
     }
     return encode_jxl_pixels(w,h,JxlPixels(encoded),cg,path,quality,JXL_TYPE_FLOAT,
-        pq?JXL_TRANSFER_FUNCTION_PQ:JXL_TRANSFER_FUNCTION_LINEAR,intensity);
+        pq?JXL_TRANSFER_FUNCTION_PQ:JXL_TRANSFER_FUNCTION_LINEAR,intensity,
+        nullptr,nullptr,nullptr,jxrc::GainMapJxlMode::automatic,opaque);
 }
 
 int encode_jxl_u8(unsigned w, unsigned h, const uint8_t* rgba, uhdr_color_gamut_t cg,

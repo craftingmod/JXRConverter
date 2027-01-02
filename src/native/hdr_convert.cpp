@@ -1504,36 +1504,46 @@ int encode_still_export_f32(const float* src,unsigned w,unsigned h,int gamut,int
 // Area filtering in linear light. RGB is premultiplied only while filtering;
 // fractional boundary weights avoid uneven sampling at non-integer scales.
 template<class Sample>
+void scale_rgba_working_to(const Sample* src,unsigned w,unsigned h,unsigned nw,unsigned nh,std::vector<Sample>& out) {
+    if(!src||!w||!h||!nw||!nh){out.clear();return;}
+    if(nw>=w&&nh>=h){out.assign(src,src+size_t(w)*h*4);return;}
+    nw=std::min(nw,w);nh=std::min(nh,h);
+    out.resize(size_t(nw)*nh*4);
+    hdr_parallel_pixels(nh,hdr_pixel_jobs(size_t(w)*h),[&](size_t begin,size_t end,unsigned){
+        for(size_t y=begin;y<end;++y) {
+            const double top=double(y)*h/nh,bottom=double(y+1)*h/nh;
+            const unsigned y0=static_cast<unsigned>(top),y1=std::min(h,static_cast<unsigned>(std::ceil(bottom)));
+            for(unsigned x=0;x<nw;++x) {
+                const double left=double(x)*w/nw,right=double(x+1)*w/nw;
+                const unsigned x0=static_cast<unsigned>(left),x1=std::min(w,static_cast<unsigned>(std::ceil(right)));
+                double sum[4]={0,0,0,0},area=0;
+                for(unsigned sy=y0;sy<y1;++sy) {
+                    const double wy=std::min(bottom,double(sy+1))-std::max(top,double(sy));
+                    for(unsigned sx=x0;sx<x1;++sx) {
+                        const double weight=wy*(std::min(right,double(sx+1))-std::max(left,double(sx)));
+                        const size_t i=(size_t(sy)*w+sx)*4;
+                        const float a=read_working(src[i+3]);
+                        const double alpha=std::isfinite(a)?std::clamp(a,0.f,1.f):0.f;
+                        if(alpha>0)for(unsigned c=0;c<3;++c) {
+                            const float v=read_working(src[i+c]);
+                            if(std::isfinite(v))sum[c]+=double(v)*alpha*weight;
+                        }
+                        sum[3]+=alpha*weight;area+=weight;
+                    }
+                }
+                const size_t o=(size_t(y)*nw+x)*4;
+                for(unsigned c=0;c<3;++c)out[o+c]=store_working<Sample>(sum[3]>0?static_cast<float>(sum[c]/sum[3]):0.f);
+                out[o+3]=store_working<Sample>(area>0?static_cast<float>(sum[3]/area):0.f);
+            }
+        }
+    });
+}
+template<class Sample>
 void scale_rgba_working_to(std::vector<Sample>& rgba,unsigned& w,unsigned& h,unsigned nw,unsigned nh) {
     if(!w||!h||!nw||!nh||(nw>=w&&nh>=h))return;
+    std::vector<Sample> out;
+    scale_rgba_working_to(rgba.data(),w,h,nw,nh,out);
     nw=std::min(nw,w);nh=std::min(nh,h);
-    std::vector<Sample> out(size_t(nw)*nh*4);
-    for(unsigned y=0;y<nh;++y) {
-        const double top=double(y)*h/nh,bottom=double(y+1)*h/nh;
-        const unsigned y0=static_cast<unsigned>(top),y1=std::min(h,static_cast<unsigned>(std::ceil(bottom)));
-        for(unsigned x=0;x<nw;++x) {
-            const double left=double(x)*w/nw,right=double(x+1)*w/nw;
-            const unsigned x0=static_cast<unsigned>(left),x1=std::min(w,static_cast<unsigned>(std::ceil(right)));
-            double sum[4]={0,0,0,0},area=0;
-            for(unsigned sy=y0;sy<y1;++sy) {
-                const double wy=std::min(bottom,double(sy+1))-std::max(top,double(sy));
-                for(unsigned sx=x0;sx<x1;++sx) {
-                    const double weight=wy*(std::min(right,double(sx+1))-std::max(left,double(sx)));
-                    const size_t i=(size_t(sy)*w+sx)*4;
-                    const float a=read_working(rgba[i+3]);
-                    const double alpha=std::isfinite(a)?std::clamp(a,0.f,1.f):0.f;
-                    if(alpha>0)for(unsigned c=0;c<3;++c) {
-                        const float v=read_working(rgba[i+c]);
-                        if(std::isfinite(v))sum[c]+=double(v)*alpha*weight;
-                    }
-                    sum[3]+=alpha*weight;area+=weight;
-                }
-            }
-            const size_t o=(size_t(y)*nw+x)*4;
-            for(unsigned c=0;c<3;++c)out[o+c]=store_working<Sample>(sum[3]>0?static_cast<float>(sum[c]/sum[3]):0.f);
-            out[o+3]=store_working<Sample>(area>0?static_cast<float>(sum[3]/area):0.f);
-        }
-    }
     rgba.swap(out);w=nw;h=nh;
 }
 template<class Sample>
@@ -1549,6 +1559,12 @@ void scale_rgba_f32_to(std::vector<float>& rgba,unsigned& w,unsigned& h,unsigned
 }
 void scale_rgba_f16_to(std::vector<uint16_t>& rgba,unsigned& w,unsigned& h,unsigned nw,unsigned nh) {
     scale_rgba_working_to(rgba,w,h,nw,nh);
+}
+void scale_rgba_f32_to(const float* src,unsigned sw,unsigned sh,unsigned nw,unsigned nh,std::vector<float>& dst) {
+    scale_rgba_working_to(src,sw,sh,nw,nh,dst);
+}
+void scale_rgba_f16_to(const uint16_t* src,unsigned sw,unsigned sh,unsigned nw,unsigned nh,std::vector<uint16_t>& dst) {
+    scale_rgba_working_to(src,sw,sh,nw,nh,dst);
 }
 void scale_rgba_f32_max_edge(std::vector<float>& rgba,unsigned& w,unsigned& h,unsigned max_edge) {
     scale_rgba_working(rgba,w,h,max_edge);

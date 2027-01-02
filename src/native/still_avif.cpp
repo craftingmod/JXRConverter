@@ -494,31 +494,100 @@ int encode_avif_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t g
             peaks[job]=peak;averages[job]=sum;
         });
     } else {
-        if(depth>8)encoded.resize(pixels*4);else encoded8.resize(pixels*4);
-        hdr_parallel_pixels(pixels,jobs,[&](size_t begin,size_t end,unsigned job){
-            float peak=0.f;double sum=0;
-            for(size_t i=begin;i<end;++i) {
-                float luminance=0,raw_peak=0.f,code_peak=0.f;
-                float hlg_rgb[3]={rgba[i*4],rgba[i*4+1],rgba[i*4+2]};
-                if(hlg)linear_to_hlg_rgb(hlg_rgb[0],hlg_rgb[1],hlg_rgb[2],gamut);
-                for(unsigned c=0;c<3;++c) {
-                    float v=rgba[i*4+c];if(!std::isfinite(v))v=0;
-                    if(collect)raw_peak=std::max(raw_peak,v);
-                    v=std::clamp(v,0.f,kMaxLinear);
-                    peak=std::max(peak,v);luminance=std::max(luminance,v);
-                    const float code=hlg?hlg_rgb[c]:pq?linear_to_pq_code(v):still_gamma::encode(v,quality.image_gamma);
-                    if(collect)code_peak=std::max(code_peak,code);
-                    const unsigned packed=static_cast<unsigned>(std::lround(code*maximum));
-                    if(depth==8)encoded8[i*4+c]=static_cast<uint8_t>(packed);else encoded[i*4+c]=static_cast<uint16_t>(packed);
+        bool opaque=quality.remove_alpha;
+        if(!opaque) {
+            std::array<uint8_t,8> flags{};
+            flags.fill(1);
+            hdr_parallel_pixels(pixels,jobs,[&](size_t begin,size_t end,unsigned job){
+                for(size_t i=begin;i<end;++i) {
+                    const float a=rgba[i*4+3];
+                    if(!std::isfinite(a)||a<1.f){flags[job]=0;return;}
                 }
-                if(collect)statistics[job].observe(raw_peak,code_peak);
-                sum+=luminance;
-                const float alpha=std::isfinite(rgba[i*4+3])?std::clamp(rgba[i*4+3],0.f,1.f):0.f;
-                const unsigned packedAlpha=static_cast<unsigned>(std::lround(alpha*maximum));
-                if(depth==8)encoded8[i*4+3]=static_cast<uint8_t>(packedAlpha);else encoded[i*4+3]=static_cast<uint16_t>(packedAlpha);
+            });
+            opaque=true;
+            for(unsigned job=0;job<jobs;++job)if(!flags[job]){opaque=false;break;}
+        }
+        if(avifImageAllocatePlanes(image.get(),AVIF_PLANES_YUV|(opaque?0:AVIF_PLANES_A))!=AVIF_RESULT_OK)return -75;
+        constexpr unsigned kStripRows=64u;
+        const size_t max_strip_samples=size_t(w)*std::min(h,kStripRows)*4;
+        std::vector<uint16_t> strip16(depth>8?max_strip_samples:0);
+        std::vector<uint8_t> strip8(depth==8?max_strip_samples:0);
+        const auto* cached_hlg=(hlg&&analysis)?analysis->cached_light(18,depth):nullptr;
+        const bool measure_hlg=hlg&&!cached_hlg;
+        std::array<double,8> hlg_peaks{},hlg_sums{};
+        for(unsigned y0=0;y0<h;y0+=kStripRows) {
+            const unsigned rows=std::min(kStripRows,h-y0);
+            const size_t row_jobs=hdr_pixel_jobs(size_t(w)*rows);
+            hdr_parallel_pixels(rows,unsigned(row_jobs),[&](size_t begin,size_t end,unsigned job){
+                float peak=0.f;double sum=0;
+                double hp=0.,hs=0.;
+                for(size_t dy=begin;dy<end;++dy) {
+                    const size_t src_row=size_t(y0+dy)*w;
+                    const size_t dst_row=dy*w;
+                    for(unsigned x=0;x<w;++x) {
+                        const size_t si=src_row+x;
+                        const size_t di=dst_row+x;
+                        float luminance=0,raw_peak=0.f,code_peak=0.f;
+                        float hlg_rgb[3]={rgba[si*4],rgba[si*4+1],rgba[si*4+2]};
+                        if(hlg)linear_to_hlg_rgb(hlg_rgb[0],hlg_rgb[1],hlg_rgb[2],gamut);
+                        for(unsigned c=0;c<3;++c) {
+                            float v=rgba[si*4+c];if(!std::isfinite(v))v=0;
+                            if(collect)raw_peak=std::max(raw_peak,v);
+                            v=std::clamp(v,0.f,kMaxLinear);
+                            peak=std::max(peak,v);luminance=std::max(luminance,v);
+                            const float code=hlg?hlg_rgb[c]:pq?linear_to_pq_code(v):still_gamma::encode(v,quality.image_gamma);
+                            if(collect)code_peak=std::max(code_peak,code);
+                            const unsigned packed=static_cast<unsigned>(std::lround(code*maximum));
+                            if(depth==8)strip8[di*4+c]=static_cast<uint8_t>(packed);else strip16[di*4+c]=static_cast<uint16_t>(packed);
+                        }
+                        if(collect)statistics[job].observe(raw_peak,code_peak);
+                        if(measure_hlg) {
+                            const double nits=std::clamp(double(luminance)*kSdrWhiteNits,0.,1000.);
+                            hp=std::max(hp,nits);hs+=nits;
+                        }
+                        sum+=luminance;
+                        if(!opaque) {
+                            const float alpha=std::isfinite(rgba[si*4+3])?std::clamp(rgba[si*4+3],0.f,1.f):0.f;
+                            const unsigned packedAlpha=static_cast<unsigned>(std::lround(alpha*maximum));
+                            if(depth==8)strip8[di*4+3]=static_cast<uint8_t>(packedAlpha);else strip16[di*4+3]=static_cast<uint16_t>(packedAlpha);
+                        }
+                    }
+                }
+                peaks[job]=std::max(peaks[job],peak);
+                averages[job]+=sum;
+                if(measure_hlg){hlg_peaks[job]=std::max(hlg_peaks[job],hp);hlg_sums[job]+=hs;}
+            });
+            avifCropRect rect{0,y0,w,rows};
+            avifImage view{};
+            if(avifImageSetViewRect(&view,image.get(),&rect)!=AVIF_RESULT_OK)return -75;
+            auto strip_rgb=rgb_view(&view,depth==8?strip8.data():reinterpret_cast<uint8_t*>(strip16.data()),depth,depth==8?1:2);
+            strip_rgb.ignoreAlpha=opaque?AVIF_TRUE:AVIF_FALSE;
+            if(avifImageRGBToYUV(&view,&strip_rgb)!=AVIF_RESULT_OK)return -75;
+        }
+        std::vector<uint16_t>().swap(strip16);
+        std::vector<uint8_t>().swap(strip8);
+        if(collect)analysis->record_pq(statistics);
+        if(pq) {
+            avifContentLightLevelInformationBox clli{};
+            clli.maxCLL=static_cast<uint16_t>(std::lround(*std::max_element(peaks.begin(),peaks.end())*kSdrWhiteNits));
+            clli.maxPALL=static_cast<uint16_t>(std::lround(std::accumulate(averages.begin(),averages.end(),0.0)/pixels*kSdrWhiteNits));
+            image->clli=clli;
+        } else if(hlg) {
+            if(cached_hlg) {
+                image->clli.maxCLL=static_cast<uint16_t>(std::ceil(cached_hlg->peak));
+                image->clli.maxPALL=static_cast<uint16_t>(std::ceil(cached_hlg->average));
+            } else {
+                const ContentLightLevels light{
+                    *std::max_element(hlg_peaks.begin(),hlg_peaks.end()),
+                    std::accumulate(hlg_sums.begin(),hlg_sums.end(),0.0)/pixels
+                };
+                image->clli.maxCLL=static_cast<uint16_t>(std::ceil(light.peak));
+                image->clli.maxPALL=static_cast<uint16_t>(std::ceil(light.average));
+                if(analysis)analysis->record_hlg(depth,light);
             }
-            peaks[job]=peak;averages[job]=sum;
-        });
+        }
+        if(quality.release_input)quality.release_input();
+        return write_avif(image.get(),path,quality);
     }
     if(collect)analysis->record_pq(statistics);
     // Gain-map computation only reads the packed base and HDR codes. Retire

@@ -25,6 +25,8 @@ void scale_rgba_f16_max_edge(std::vector<uint16_t>&,unsigned&,unsigned&,unsigned
 void scale_rgba_f32_max_edge(std::vector<float>&,unsigned&,unsigned&,unsigned);
 void scale_rgba_f16_to(std::vector<uint16_t>&,unsigned&,unsigned&,unsigned,unsigned);
 void scale_rgba_f32_to(std::vector<float>&,unsigned&,unsigned&,unsigned,unsigned);
+void scale_rgba_f16_to(const uint16_t* src,unsigned sw,unsigned sh,unsigned nw,unsigned nh,std::vector<uint16_t>& dst);
+void scale_rgba_f32_to(const float* src,unsigned sw,unsigned sh,unsigned nw,unsigned nh,std::vector<float>& dst);
 int encode_still_export_f32(const float*,unsigned,unsigned,int,int,const char*,StillEncodeQuality,const float* sdr_base = nullptr,const uint16_t* sdr_base_f16 = nullptr,std::vector<uint16_t>* mutable_sdr_base_f16 = nullptr);
 // Linear input and output in the encoder gamut, with 1.0 representing 203 nits.
 std::vector<float> tone_map_mpcvr_base(std::vector<float>,uhdr_color_gamut_t,double source_peak_nits);
