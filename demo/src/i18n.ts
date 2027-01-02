@@ -40,6 +40,9 @@ export interface Messages {
   downloadZip: (count: number) => string
   footerMobile: string
   footerErrors: string
+  footerPoweredBy: string
+  footerDisclaimer: string
+  footerLogoDisclaimer: string
   clientNotReady: string
   dirPermissionDenied: string
   hintGainMapCompat: string
@@ -95,6 +98,10 @@ const KO: Messages = {
   downloadZip: (count) => `ZIP 다운로드 (${count}개)`,
   footerMobile: "모바일 환경에서는 메모리 제한으로 인해 고해상도 사진 처리 시 오류가 발생할 수 있습니다.",
   footerErrors: "이미지 형식이나 브라우저 환경에 따라 변환 오류가 생길 수 있습니다.",
+  footerPoweredBy: "Powered by",
+  footerDisclaimer: "비공식 웹 데모이며 JXRConverter upstream 프로젝트의 허락을 받지 않은 개인 fork 입니다.",
+  footerLogoDisclaimer:
+    "아이콘 이미지의 권리는 원저작권자(Blue Archive / NEXON Games)에 있으며, 비상업적 데모 목적으로만 사용됩니다.",
   clientNotReady: "클라이언트가 준비되지 않았습니다.",
   dirPermissionDenied: "선택한 폴더의 쓰기 권한이 허용되지 않았습니다.",
   hintGainMapCompat: "HDR 호환",
@@ -150,6 +157,10 @@ const EN: Messages = {
   downloadZip: (count) => `Download ZIP (${count})`,
   footerMobile: "On mobile devices, memory limits may cause errors with high-resolution images.",
   footerErrors: "Conversion errors may occur depending on the image format or browser environment.",
+  footerPoweredBy: "Powered by",
+  footerDisclaimer: "Unofficial web demo, not affiliated with the upstream JXRConverter project.",
+  footerLogoDisclaimer:
+    "Icon artwork belongs to its copyright holders (Blue Archive / NEXON Games) and is used solely for non-commercial demo purposes.",
   clientNotReady: "Client is not ready.",
   dirPermissionDenied: "Write permission for the selected folder was denied.",
   hintGainMapCompat: "HDR compat",

@@ -31,6 +31,8 @@ function getMimeType(file: string): string {
   if (file.endsWith(".wasm")) return "application/wasm"
   if (file.endsWith(".mjs") || file.endsWith(".js")) return "text/javascript; charset=utf-8"
   if (file.endsWith(".svg")) return "image/svg+xml; charset=utf-8"
+  if (file.endsWith(".avif")) return "image/avif"
+  if (file.endsWith(".webp")) return "image/webp"
   if (file.endsWith(".map")) return "application/json; charset=utf-8"
   return "application/octet-stream"
 }

@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-preact"
 import { useEffect, useRef, useState } from "preact/hooks"
-import appIconUrl from "../../assets/icons/jxrconverter.svg"
+import appIconUrl from "../../assets/icons/hayase_yuuka.avif"
 import { JxrcWebClient, MIME_BY_TARGET, type EngineInfo } from "./converter"
 import { detectLang, MESSAGES, type Lang, type Messages } from "./i18n"
 import {
@@ -902,17 +902,12 @@ export function App() {
 
       <header class="topbar">
         <div class="brand">
-          <a
-            class="brand-link"
-            href="https://github.com/zmz125000/JXRConverter"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
+          <div class="brand-identity">
             <span class="brand-mark" aria-hidden="true">
               <img src={appIconUrl} alt="" width="34" height="34" />
             </span>
-            <h1>JXRConverter</h1>
-          </a>
+            <h1>Yuuka</h1>
+          </div>
           <span class="subtitle">
             {t.subtitle}
             {engineInfo ? ` · v${engineInfo.version}` : ""}
@@ -1308,6 +1303,19 @@ export function App() {
           <span class="footer-sep" aria-hidden="true"> · </span>
           {t.footerErrors}
         </p>
+        <p class="footer-credit">
+          {t.footerPoweredBy}{" "}
+          <a
+            href="https://github.com/zmz125000/JXRConverter"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            JXRConverter
+          </a>
+          <span class="footer-sep" aria-hidden="true"> · </span>
+          {t.footerDisclaimer}
+        </p>
+        <p class="footer-credit">{t.footerLogoDisclaimer}</p>
       </footer>
     </div>
   )
