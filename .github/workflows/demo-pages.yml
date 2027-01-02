@@ -46,6 +46,7 @@ jobs:
           bun run typecheck
           bun run build
           ls -lh dist/jxrc
+          test -f dist/_headers
           test -f dist/jxrc/jxrc.wasm
           test -f dist/jxrc/jxrc_raw.wasm
 
@@ -54,4 +55,5 @@ jobs:
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          wranglerVersion: "4"
           command: deploy --config demo/wrangler.json

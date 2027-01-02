@@ -1,8 +1,34 @@
-# JXRConverter Web Demo (`preact` + `bun build`)
+<h1 align="center">
+<img src="../assets/icons/jxrconverter.svg" width="200" alt="JXRConverter">
+<img src="../assets/icons/hayase_yuuka.avif" width="200" alt="hayase_yuuka">
+<br>JXRConverter &#124; Web Demo<br>
+</h1>
 
-브라우저에서 `wasm32` 빌드의 `JXRConverter` 엔진을 실행하는 최소 웹 데모입니다.
+<p align="center">
+  <a href="https://yuuka.aly.ac/">
+    <img src="https://img.shields.io/badge/Web%20Demo-yuuka.aly.ac-blue?style=flat" alt="Web Demo">
+  </a>
+  <a href="https://github.com/craftingmod/JXRConverter/actions/workflows/demo-pages.yml">
+    <img src="https://github.com/craftingmod/JXRConverter/actions/workflows/demo-pages.yml/badge.svg" alt="Deploy demo">
+  </a>
+  <a href="https://github.com/craftingmod/JXRConverter/releases">
+    <img src="https://img.shields.io/github/v/release/craftingmod/JXRConverter" alt="Latest Release">
+  </a>
+</p>
 
-## 설치 및 실행
+> *Blue Archive* and the character Hayase Yuuka are © NEXON Games Co., Ltd. / NEXON Korea Corp. / Yostar, Inc. This logo is used for non-commercial fan purposes only (not covered by the project's MIT/GPLv3 license) and has no official affiliation.
+
+**Browser-based HDR image converter demo powered by [JXRConverter](../README.md) WebAssembly (`wasm32`).**
+
+Built with `preact` and bundled with `bun build`, running the `wasm32` conversion engine in a Web Worker with `SharedArrayBuffer` and pthreads.
+
+## Live Demo
+
+Try it directly at **[yuuka.aly.ac](https://yuuka.aly.ac/)**.
+
+The app requires cross-origin isolation (`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless`) for `SharedArrayBuffer` / WebAssembly threads.
+
+## Local Development
 
 ```bash
 cd demo
@@ -10,28 +36,39 @@ bun install
 bun run dev
 ```
 
-`server.ts`가 COOP/COEP 헤더(`credentialless`)를 적용한 상태로 `http://localhost:3000`에서 실행되며, 아래 순서로 `wasm32` 에셋(`index.mjs`, `jxrc.mjs`, `jxrc.wasm`, `worker.mjs`)을 자동으로 찾습니다.
+`server.ts` serves the app at `http://localhost:3000` with COOP/COEP headers enabled and looks up the `wasm32` runtime assets (`index.mjs`, `jxrc.mjs`, `jxrc.wasm`, `jxrc_raw.mjs`, `jxrc_raw.wasm`, `worker.mjs`) in this order:
 
-1. `JXRC_WASM_DIR` 환경 변수
+1. `JXRC_WASM_DIR` environment variable
 2. `../build-wasm32/bindings/wasm`
 3. `../bindings/yuuka/wasm/dist/wasm32`
 
-## 프로덕션 빌드
-
-```bash
-bun run build
-```
-
-`dist/` 폴더에 번들링된 정적 파일, `dist/jxrc/` 아래의 `wasm32` 에셋, 그리고 Cloudflare Pages용 `dist/_headers`가 함께 복사됩니다.
-
-## 타입 체크
+## Build & Type Check
 
 ```bash
 bun run typecheck
+bun run build
 ```
 
-## Cloudflare Pages 배포
+`bun run build` outputs:
 
-- Build output directory: `dist`
-- `dist/_headers`에 `Cross-Origin-Opener-Policy: same-origin`과 `Cross-Origin-Embedder-Policy: credentialless`, WASM MIME/캐싱 헤더가 이미 포함돼 있습니다.
-- Emscripten 빌드는 GitHub Actions에서 `wasm32`를 먼저 빌드한 뒤 `JXRC_WASM_DIR`로 경로를 넘겨 `bun run build`를 실행하면 가장 깔끔합니다.
+- Static frontend bundle in `dist/`
+- WebAssembly runtime files in `dist/jxrc/` (including `jxrc_raw.*` for camera RAW decoding)
+- Cloudflare response headers in `dist/_headers` (copied from [public/_headers](public/_headers))
+
+## Deployment
+
+The demo is deployed to **Cloudflare Workers (Static Assets)** (`yuuka-image`) via GitHub Actions:
+
+- Config: [wrangler.json](wrangler.json) (`assets.directory: "./dist"`)
+- Workflow: [demo-pages.yml](../.github/workflows/demo-pages.yml)
+  - Triggers on `push` to `v*` tags (matching [release.yml](../.github/workflows/release.yml)) and manual `workflow_dispatch`
+  - Reuses [yuuka-wasm.yml](../.github/workflows/yuuka-wasm.yml) to build the `wasm32-runtime` artifact
+  - Passes `JXRC_WASM_DIR` to `bun run build`, verifies `jxrc.wasm` and `jxrc_raw.wasm`, and deploys `demo/dist` with `cloudflare/wrangler-action@v3`
+- Required repository secrets: `CLOUDFLARE_API_TOKEN` (`Account → Workers Scripts → Edit`) and `CLOUDFLARE_ACCOUNT_ID`
+
+## Related Links
+
+- [JXRConverter README](../README.md)
+- [WebAssembly build documentation](../docs/wasm.md)
+- [Conversion matrix](../docs/conversion-matrix.md)
+- [Yuuka bindings README](../bindings/yuuka/README.md)
