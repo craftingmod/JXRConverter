@@ -22,14 +22,70 @@ function(jxrc_jxl_source file)
 endfunction()
 
 # The global tree and token passes use only the prepared Modular streams.
-# Also avoid allocating unused RGB planes and release JPEG/VarDCT coefficient
-# buffers and per-group AC tokens as soon as later stages no longer read them.
+# Also avoid allocating unused RGB planes and pre-Gaborish orig_opsin buffers,
+# and release JPEG/VarDCT coefficient, color, linear, masking, and per-group AC
+# token buffers as soon as later stages no longer read them.
 jxrc_jxl_source(enc_frame
     "/*do_color=*/cparams.modular_mode));" [=[/*do_color=*/cparams.modular_mode));
-    if (cparams.modular_mode && !enc_state.streaming_mode) {
+    if (!enc_state.streaming_mode) {
       color = Image3F();
       extra_channels.clear();
     }]=]
+    [=[  // Save pre-Gaborish opsin for AR control field heuristics computation.
+  Image3F orig_opsin;
+  JXL_ASSIGN_OR_RETURN(
+      orig_opsin, Image3F::Create(memory_manager, rect.xsize(), rect.ysize()));
+  JXL_RETURN_IF_ERROR(CopyImageTo(rect, *opsin, Rect(orig_opsin), &orig_opsin));
+  JXL_RETURN_IF_ERROR(orig_opsin.ShrinkTo(enc_state->shared.frame_dim.xsize,
+                                          enc_state->shared.frame_dim.ysize));
+
+  JXL_RETURN_IF_ERROR(LossyFrameHeuristics(frame_header, enc_state, enc_modular,
+                                           linear, opsin, rect, cms, pool,
+                                           aux_out));
+
+  JXL_RETURN_IF_ERROR(InitializePassesEncoder(
+      frame_header, *opsin, rect, cms, pool, enc_state, enc_modular, aux_out));
+
+  JXL_RETURN_IF_ERROR(
+      ComputeARHeuristics(frame_header, enc_state, orig_opsin, rect, pool));]=]
+    [=[  // Save pre-Gaborish opsin only when dynamic AR heuristics will inspect it.
+  const bool need_orig_opsin =
+      enc_state->cparams.butteraugli_distance >= kMinButteraugliForDynamicAR &&
+      enc_state->cparams.speed_tier <= SpeedTier::kWombat &&
+      frame_header.loop_filter.epf_iters > 0;
+  Image3F orig_opsin;
+  if (need_orig_opsin) {
+    JXL_ASSIGN_OR_RETURN(
+        orig_opsin, Image3F::Create(memory_manager, rect.xsize(), rect.ysize()));
+    JXL_RETURN_IF_ERROR(
+        CopyImageTo(rect, *opsin, Rect(orig_opsin), &orig_opsin));
+    JXL_RETURN_IF_ERROR(orig_opsin.ShrinkTo(enc_state->shared.frame_dim.xsize,
+                                            enc_state->shared.frame_dim.ysize));
+  }
+
+  JXL_RETURN_IF_ERROR(LossyFrameHeuristics(frame_header, enc_state, enc_modular,
+                                           linear, opsin, rect, cms, pool,
+                                           aux_out));
+  if (!need_orig_opsin) {
+    enc_state->initial_quant_masking1x1 = ImageF();
+  }
+
+  JXL_RETURN_IF_ERROR(InitializePassesEncoder(
+      frame_header, *opsin, rect, cms, pool, enc_state, enc_modular, aux_out));
+  *opsin = Image3F();
+
+  JXL_RETURN_IF_ERROR(
+      ComputeARHeuristics(frame_header, enc_state, orig_opsin, rect, pool));
+  orig_opsin = Image3F();
+  enc_state->initial_quant_masking1x1 = ImageF();]=]
+    [=[      JXL_RETURN_IF_ERROR(ComputeVarDCTEncodingData(
+          frame_header, linear, &color, group_rect, cms, pool, &enc_modular,
+          &enc_state, aux_out));]=]
+    [=[      JXL_RETURN_IF_ERROR(ComputeVarDCTEncodingData(
+          frame_header, linear, &color, group_rect, cms, pool, &enc_modular,
+          &enc_state, aux_out));
+      linear_storage = Image3F();
+      linear = nullptr;]=]
     [=[  // Allocating a large enough image avoids a copy when padding.
   JXL_ASSIGN_OR_RETURN(
       Image3F color,
