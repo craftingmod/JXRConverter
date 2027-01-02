@@ -61,7 +61,9 @@ function waitForTx(tx: IDBTransaction): Promise<void> {
   })
 }
 
-export async function saveStoredImage(record: StoredImageRecord): Promise<void> {
+export async function saveStoredImage(
+  record: StoredImageRecord,
+): Promise<void> {
   const db = await openDb()
   const tx = db.transaction(FILES_STORE, "readwrite")
   tx.objectStore(FILES_STORE).put(record)
@@ -74,11 +76,14 @@ export async function loadStoredImages(): Promise<StoredImageRecord[]> {
     const tx = db.transaction(FILES_STORE, "readonly")
     const req = tx.objectStore(FILES_STORE).getAll()
     req.onsuccess = () => {
-      const rows = Array.isArray(req.result) ? (req.result as StoredImageRecord[]) : []
+      const rows = Array.isArray(req.result)
+        ? (req.result as StoredImageRecord[])
+        : []
       rows.sort((a, b) => a.createdAt - b.createdAt)
       resolve(rows)
     }
-    req.onerror = () => reject(req.error ?? new Error("저장된 목록을 불러오지 못했습니다."))
+    req.onerror = () =>
+      reject(req.error ?? new Error("저장된 목록을 불러오지 못했습니다."))
   })
 }
 
@@ -96,7 +101,9 @@ export async function clearStoredImages(): Promise<void> {
   await waitForTx(tx)
 }
 
-export async function saveOutputDirHandle(handle: FileSystemDirectoryHandle): Promise<void> {
+export async function saveOutputDirHandle(
+  handle: FileSystemDirectoryHandle,
+): Promise<void> {
   const db = await openDb()
   const tx = db.transaction(HANDLES_STORE, "readwrite")
   tx.objectStore(HANDLES_STORE).put(handle, OUTPUT_DIR_KEY)
@@ -108,8 +115,10 @@ export async function loadOutputDirHandle(): Promise<FileSystemDirectoryHandle |
   return new Promise((resolve, reject) => {
     const tx = db.transaction(HANDLES_STORE, "readonly")
     const req = tx.objectStore(HANDLES_STORE).get(OUTPUT_DIR_KEY)
-    req.onsuccess = () => resolve((req.result as FileSystemDirectoryHandle | undefined) ?? null)
-    req.onerror = () => reject(req.error ?? new Error("저장된 폴더를 불러오지 못했습니다."))
+    req.onsuccess = () =>
+      resolve((req.result as FileSystemDirectoryHandle | undefined) ?? null)
+    req.onerror = () =>
+      reject(req.error ?? new Error("저장된 폴더를 불러오지 못했습니다."))
   })
 }
 

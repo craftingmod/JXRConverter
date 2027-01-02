@@ -85,7 +85,8 @@ export function mapJxl(
   if (opts.xyb !== undefined) out.jxlXyb = opts.xyb
   if (opts.jxlXyb !== undefined) out.jxlXyb = opts.jxlXyb
   if (opts.jpegTranscoding !== undefined) out.jpegTranscoding = opts.jpegTranscoding
-  if (opts.jpegTranscodingFallback !== undefined) out.jpegTranscodingFallback = opts.jpegTranscodingFallback
+  if (opts.jpegTranscodingFallback !== undefined)
+    out.jpegTranscodingFallback = opts.jpegTranscodingFallback
   if (opts.progressive !== undefined) out.progressive = opts.progressive
   return {
     opts: out,

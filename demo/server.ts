@@ -18,7 +18,10 @@ function resolveWasmDir(): string | null {
   ].filter((dir): dir is string => Boolean(dir))
 
   for (const dir of candidates) {
-    if (existsSync(path.join(dir, "jxrc.wasm")) && existsSync(path.join(dir, "worker.mjs"))) {
+    if (
+      existsSync(path.join(dir, "jxrc.wasm")) &&
+      existsSync(path.join(dir, "worker.mjs"))
+    ) {
       return dir
     }
   }
@@ -29,7 +32,8 @@ function getMimeType(file: string): string {
   if (file.endsWith(".html")) return "text/html; charset=utf-8"
   if (file.endsWith(".css")) return "text/css; charset=utf-8"
   if (file.endsWith(".wasm")) return "application/wasm"
-  if (file.endsWith(".mjs") || file.endsWith(".js")) return "text/javascript; charset=utf-8"
+  if (file.endsWith(".mjs") || file.endsWith(".js"))
+    return "text/javascript; charset=utf-8"
   if (file.endsWith(".svg")) return "image/svg+xml; charset=utf-8"
   if (file.endsWith(".avif")) return "image/avif"
   if (file.endsWith(".webp")) return "image/webp"
@@ -96,7 +100,10 @@ const server = Bun.serve({
           })
         }
       }
-      return new Response("Not Found", { status: 404, headers: ISOLATION_HEADERS })
+      return new Response("Not Found", {
+        status: 404,
+        headers: ISOLATION_HEADERS,
+      })
     }
 
     if (url.pathname === "/" || url.pathname === "/index.html") {
@@ -137,7 +144,10 @@ const server = Bun.serve({
       })
     }
 
-    return new Response("Not Found", { status: 404, headers: ISOLATION_HEADERS })
+    return new Response("Not Found", {
+      status: 404,
+      headers: ISOLATION_HEADERS,
+    })
   },
 })
 

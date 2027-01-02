@@ -29,8 +29,12 @@ import { buildZip } from "./zip"
 type PermissionStateLike = "granted" | "denied" | "prompt"
 
 interface DirectoryHandleLike extends FileSystemDirectoryHandle {
-  queryPermission?: (descriptor: { mode: "read" | "readwrite" }) => Promise<PermissionStateLike>
-  requestPermission?: (descriptor: { mode: "read" | "readwrite" }) => Promise<PermissionStateLike>
+  queryPermission?: (descriptor: {
+    mode: "read" | "readwrite"
+  }) => Promise<PermissionStateLike>
+  requestPermission?: (descriptor: {
+    mode: "read" | "readwrite"
+  }) => Promise<PermissionStateLike>
 }
 
 interface WindowWithDirectoryPicker extends Window {
@@ -41,11 +45,18 @@ interface WindowWithDirectoryPicker extends Window {
 }
 
 function isDirectoryPickerSupported(): boolean {
-  return typeof window !== "undefined" && typeof (window as WindowWithDirectoryPicker).showDirectoryPicker === "function"
+  return (
+    typeof window !== "undefined" &&
+    typeof (window as WindowWithDirectoryPicker).showDirectoryPicker ===
+      "function"
+  )
 }
 
 function createItemId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
     return `img-${crypto.randomUUID()}`
   }
   return `img-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
@@ -214,7 +225,10 @@ const FORMAT_GROUPS: FormatGroup[] = [
   },
 ]
 
-const ALL_VARIANTS = new Map<TargetId, { group: FormatGroup; variant: FormatVariant }>()
+const ALL_VARIANTS = new Map<
+  TargetId,
+  { group: FormatGroup; variant: FormatVariant }
+>()
 for (const group of FORMAT_GROUPS) {
   ALL_VARIANTS.set(group.primary.id, { group, variant: group.primary })
   for (const extra of group.extras) {
@@ -266,7 +280,11 @@ function stripExt(name: string): string {
   return idx > 0 ? name.slice(0, idx) : name
 }
 
-function rgbaToBlob(data: Uint8Array, width: number, height: number): Promise<Blob | null> {
+function rgbaToBlob(
+  data: Uint8Array,
+  width: number,
+  height: number,
+): Promise<Blob | null> {
   return new Promise((resolve) => {
     const canvas = document.createElement("canvas")
     canvas.width = width
@@ -295,7 +313,10 @@ function buildOutputFileName(
   targetId: TargetId,
   selectedTargets: TargetId[],
 ): string {
-  const meta = MIME_BY_TARGET[targetId] ?? { mime: "application/octet-stream", ext: "bin" }
+  const meta = MIME_BY_TARGET[targetId] ?? {
+    mime: "application/octet-stream",
+    ext: "bin",
+  }
   const entry = ALL_VARIANTS.get(targetId)
   const base = stripExt(sourceName)
   const sameExtCount = selectedTargets.filter(
@@ -365,20 +386,27 @@ export function App() {
 
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null)
   const [items, setItems] = useState<ImageItem[]>([])
-  const [selectedTargets, setSelectedTargets] = useState<TargetId[]>(["avif-gainmap"])
+  const [selectedTargets, setSelectedTargets] = useState<TargetId[]>([
+    "avif-gainmap",
+  ])
   const [expandedGroups, setExpandedGroups] = useState<string[]>([])
   const [maxEdge, setMaxEdge] = useState<number>(2048)
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [converting, setConverting] = useState(false)
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
+  const [progress, setProgress] = useState<{
+    done: number
+    total: number
+  } | null>(null)
   const [globalError, setGlobalError] = useState<string | null>(null)
-  const [outputDirHandle, setOutputDirHandle] = useState<DirectoryHandleLike | null>(null)
+  const [outputDirHandle, setOutputDirHandle] =
+    useState<DirectoryHandleLike | null>(null)
   const [lang, setLang] = useState<Lang>(() => detectLang())
   const [prefsLoaded, setPrefsLoaded] = useState(false)
 
   const t = MESSAGES[lang]
-  const isolated = typeof self !== "undefined" && Boolean(self.crossOriginIsolated)
+  const isolated =
+    typeof self !== "undefined" && Boolean(self.crossOriginIsolated)
   const canPickDirectory = isDirectoryPickerSupported()
 
   useEffect(() => {
@@ -402,7 +430,11 @@ export function App() {
       )
       setSelectedTargets(valid)
     }
-    if (typeof prefs.maxEdge === "number" && Number.isFinite(prefs.maxEdge) && prefs.maxEdge >= 0) {
+    if (
+      typeof prefs.maxEdge === "number" &&
+      Number.isFinite(prefs.maxEdge) &&
+      prefs.maxEdge >= 0
+    ) {
       setMaxEdge(prefs.maxEdge)
     }
     setPrefsLoaded(true)
@@ -437,7 +469,11 @@ export function App() {
 
     void loadStoredImages()
       .then(async (records) => {
-        if (cancelled || records.length === 0 || clearVersionRef.current !== startClearVersion) {
+        if (
+          cancelled ||
+          records.length === 0 ||
+          clearVersionRef.current !== startClearVersion
+        ) {
           return
         }
         const restored: ImageItem[] = []
@@ -447,7 +483,9 @@ export function App() {
             for (const it of restored) revokeItemUrls(it)
             return
           }
-          const previewUrl = rec.previewBlob ? URL.createObjectURL(rec.previewBlob) : null
+          const previewUrl = rec.previewBlob
+            ? URL.createObjectURL(rec.previewBlob)
+            : null
           restored.push({
             id: rec.id,
             name: rec.name,
@@ -489,7 +527,10 @@ export function App() {
     }
   }, [])
 
-  function updateItem(id: string, patch: Partial<ImageItem> | ((prev: ImageItem) => Partial<ImageItem>)) {
+  function updateItem(
+    id: string,
+    patch: Partial<ImageItem> | ((prev: ImageItem) => Partial<ImageItem>),
+  ) {
     setItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item
@@ -560,8 +601,10 @@ export function App() {
         let previewUrl: string | null = null
         if (!tooLarge) {
           const preview = await client.preview(bytes, 384)
-          const pw = typeof preview.info.width === "number" ? preview.info.width : 0
-          const ph = typeof preview.info.height === "number" ? preview.info.height : 0
+          const pw =
+            typeof preview.info.width === "number" ? preview.info.width : 0
+          const ph =
+            typeof preview.info.height === "number" ? preview.info.height : 0
           if (pw > 0 && ph > 0) {
             previewBlob = await rgbaToBlob(preview.data, pw, ph)
             previewUrl = previewBlob ? URL.createObjectURL(previewBlob) : null
@@ -635,7 +678,9 @@ export function App() {
 
   function toggleGroupExpand(groupId: string) {
     setExpandedGroups((prev) =>
-      prev.includes(groupId) ? prev.filter((g) => g !== groupId) : [...prev, groupId],
+      prev.includes(groupId)
+        ? prev.filter((g) => g !== groupId)
+        : [...prev, groupId],
     )
   }
 
@@ -657,7 +702,9 @@ export function App() {
     }
   }
 
-  async function ensureDirPermission(dir: DirectoryHandleLike): Promise<boolean> {
+  async function ensureDirPermission(
+    dir: DirectoryHandleLike,
+  ): Promise<boolean> {
     if (typeof dir.queryPermission === "function") {
       const status = await dir.queryPermission({ mode: "readwrite" })
       if (status === "granted") return true
@@ -682,7 +729,9 @@ export function App() {
 
   async function handleConvertAll() {
     const targets = selectedTargets
-    const queue = itemsRef.current.filter((it) => it.bytes.byteLength > 0 && it.status !== "loading")
+    const queue = itemsRef.current.filter(
+      (it) => it.bytes.byteLength > 0 && it.status !== "loading",
+    )
     if (queue.length === 0 || targets.length === 0 || converting) return
 
     setGlobalError(null)
@@ -728,7 +777,9 @@ export function App() {
         outputs: [],
       })
 
-      let session = null as Awaited<ReturnType<JxrcWebClient["createSession"]>> | null
+      let session = null as Awaited<
+        ReturnType<JxrcWebClient["createSession"]>
+      > | null
       const nextOutputs: ConvertedOutput[] = []
       const failures: string[] = []
 
@@ -738,9 +789,16 @@ export function App() {
           const targetId = targets[idx]!
           const entry = ALL_VARIANTS.get(targetId)
           if (!entry) continue
-          const meta = MIME_BY_TARGET[targetId] ?? { mime: "application/octet-stream", ext: "bin" }
+          const meta = MIME_BY_TARGET[targetId] ?? {
+            mime: "application/octet-stream",
+            ext: "bin",
+          }
           updateItem(item.id, {
-            statusText: t.convertingFormat(entry.group.name, idx + 1, targets.length),
+            statusText: t.convertingFormat(
+              entry.group.name,
+              idx + 1,
+              targets.length,
+            ),
           })
           try {
             const started = performance.now()
@@ -750,7 +808,11 @@ export function App() {
             })
             const elapsedMs = Math.round(performance.now() - started)
             const data = new Uint8Array(result.data)
-            const baseFileName = buildOutputFileName(item.name, targetId, targets)
+            const baseFileName = buildOutputFileName(
+              item.name,
+              targetId,
+              targets,
+            )
 
             if (targetDir) {
               const uniqueName = dedupeFileName(baseFileName, usedDirNames)
@@ -826,8 +888,9 @@ export function App() {
   function handleDownloadZip() {
     const usedNames = new Set<string>()
     const downloadable = itemsRef.current.flatMap((item) =>
-      item.outputs.filter((out): out is ConvertedOutput & { data: Uint8Array; url: string } =>
-        Boolean(out.data && out.url),
+      item.outputs.filter(
+        (out): out is ConvertedOutput & { data: Uint8Array; url: string } =>
+          Boolean(out.data && out.url),
       ),
     )
     if (downloadable.length === 0) return
@@ -854,10 +917,13 @@ export function App() {
     window.setTimeout(() => URL.revokeObjectURL(zipUrl), 10_000)
   }
 
-  const readyCount = items.filter((it) => it.bytes.byteLength > 0 && it.status !== "loading").length
+  const readyCount = items.filter(
+    (it) => it.bytes.byteLength > 0 && it.status !== "loading",
+  ).length
   const totalPlannedOutputs = readyCount * selectedTargets.length
   const downloadableOutputs = items.reduce(
-    (sum, it) => sum + it.outputs.filter((out) => Boolean(out.data && out.url)).length,
+    (sum, it) =>
+      sum + it.outputs.filter((out) => Boolean(out.data && out.url)).length,
     0,
   )
   const hasLargeImage = items.some((it) => it.tooLarge)
@@ -954,8 +1020,8 @@ export function App() {
 
       {!isolated && (
         <div class="banner warn">
-          {t.isolationWarnBefore}{" "}
-          <code>bun run dev</code> {t.isolationWarnOr} <code>_headers</code>
+          {t.isolationWarnBefore} <code>bun run dev</code> {t.isolationWarnOr}{" "}
+          <code>_headers</code>
           {lang === "ko" ? t.isolationWarnAfter : ` ${t.isolationWarnAfter}`}
         </div>
       )}
@@ -981,12 +1047,18 @@ export function App() {
             <div class="image-grid">
               {items.map((item) => {
                 const dimText =
-                  item.width && item.height ? `${item.width} × ${item.height}` : null
+                  item.width && item.height
+                    ? `${item.width} × ${item.height}`
+                    : null
                 return (
                   <article key={item.id} class={`card status-${item.status}`}>
                     <div class="thumb-wrap">
                       {item.previewUrl ? (
-                        <img class="thumb" src={item.previewUrl} alt={item.name} />
+                        <img
+                          class="thumb"
+                          src={item.previewUrl}
+                          alt={item.name}
+                        />
                       ) : (
                         <div class="thumb-placeholder">
                           {item.status === "loading"
@@ -1024,10 +1096,14 @@ export function App() {
                       </div>
 
                       {item.status === "loading" && (
-                        <div class="card-status muted">{item.statusText ?? t.analyzing}</div>
+                        <div class="card-status muted">
+                          {item.statusText ?? t.analyzing}
+                        </div>
                       )}
                       {item.status === "converting" && (
-                        <div class="card-status accent">{item.statusText ?? t.converting}</div>
+                        <div class="card-status accent">
+                          {item.statusText ?? t.converting}
+                        </div>
                       )}
                       {item.error && (
                         <div class="card-status error" title={item.error}>
@@ -1051,7 +1127,11 @@ export function App() {
                                 <span>{out.label}</span>
                                 <span class="chip-size">
                                   {formatBytes(out.size)}
-                                  <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+                                  <Check
+                                    size={11}
+                                    strokeWidth={2.5}
+                                    aria-hidden="true"
+                                  />
                                 </span>
                               </span>
                             ) : (
@@ -1063,7 +1143,9 @@ export function App() {
                                 title={`${out.fileName} (${formatBytes(out.size)}, ${out.elapsedMs}ms)`}
                               >
                                 <span>{out.label}</span>
-                                <span class="chip-size">{formatBytes(out.size)}</span>
+                                <span class="chip-size">
+                                  {formatBytes(out.size)}
+                                </span>
                               </a>
                             ),
                           )}
@@ -1112,8 +1194,13 @@ export function App() {
 
           <div class="format-groups">
             {FORMAT_GROUPS.map((group) => {
-              const allIds = [group.primary.id, ...group.extras.map((e) => e.id)]
-              const checkedCount = allIds.filter((id) => selectedTargets.includes(id)).length
+              const allIds = [
+                group.primary.id,
+                ...group.extras.map((e) => e.id),
+              ]
+              const checkedCount = allIds.filter((id) =>
+                selectedTargets.includes(id),
+              ).length
               const expanded = expandedGroups.includes(group.id)
               const hasExtras = group.extras.length > 0
               const primaryHint = getVariantHint(group.primary.id, t)
@@ -1132,8 +1219,12 @@ export function App() {
                         onChange={() => toggleTarget(group.primary.id)}
                       />
                       <span class="group-name">{group.name}</span>
-                      <span class="variant-label">{getVariantLabel(group.primary.id, t)}</span>
-                      {primaryHint && <span class="variant-hint">{primaryHint}</span>}
+                      <span class="variant-label">
+                        {getVariantLabel(group.primary.id, t)}
+                      </span>
+                      {primaryHint && (
+                        <span class="variant-hint">{primaryHint}</span>
+                      )}
                     </label>
 
                     <div class="group-right">
@@ -1181,12 +1272,16 @@ export function App() {
               onClick={() => setOptionsOpen((v) => !v)}
             >
               <span>{t.sizeLimit}</span>
-              <span class="options-summary">{maxEdge > 0 ? `${maxEdge}px` : t.original}</span>
+              <span class="options-summary">
+                {maxEdge > 0 ? `${maxEdge}px` : t.original}
+              </span>
             </button>
 
             {(optionsOpen || hasLargeImage) && (
               <div class="options-body">
-                {hasLargeImage && <p class="options-note">{t.largeImageNote}</p>}
+                {hasLargeImage && (
+                  <p class="options-note">{t.largeImageNote}</p>
+                )}
                 <div class="edge-pills">
                   {[
                     { value: 2048, label: "2048px" },
@@ -1220,7 +1315,11 @@ export function App() {
                       title={t.changeDirTooltip(outputDirHandle.name)}
                       onClick={() => void pickOutputDirectory()}
                     >
-                      <FolderOpen size={14} strokeWidth={1.9} aria-hidden="true" />
+                      <FolderOpen
+                        size={14}
+                        strokeWidth={1.9}
+                        aria-hidden="true"
+                      />
                       <span>{outputDirHandle.name}</span>
                     </button>
                     <button
@@ -1242,7 +1341,11 @@ export function App() {
                     disabled={converting}
                     onClick={() => void pickOutputDirectory()}
                   >
-                    <FolderPlus size={14} strokeWidth={1.9} aria-hidden="true" />
+                    <FolderPlus
+                      size={14}
+                      strokeWidth={1.9}
+                      aria-hidden="true"
+                    />
                     <span>{t.pickDir}</span>
                   </button>
                 )}
@@ -1254,7 +1357,11 @@ export function App() {
                 ? t.summaryEmpty
                 : selectedTargets.length === 0
                   ? t.summaryNoFormat
-                  : t.summaryReady(readyCount, selectedTargets.length, totalPlannedOutputs)}
+                  : t.summaryReady(
+                      readyCount,
+                      selectedTargets.length,
+                      totalPlannedOutputs,
+                    )}
             </div>
 
             {converting && progress && (
@@ -1271,7 +1378,9 @@ export function App() {
             <button
               type="button"
               class="btn primary full"
-              disabled={converting || readyCount === 0 || selectedTargets.length === 0}
+              disabled={
+                converting || readyCount === 0 || selectedTargets.length === 0
+              }
               onClick={() => void handleConvertAll()}
             >
               {converting && progress
@@ -1300,7 +1409,10 @@ export function App() {
       <footer class="app-footer">
         <p>
           {t.footerMobile}
-          <span class="footer-sep" aria-hidden="true"> · </span>
+          <span class="footer-sep" aria-hidden="true">
+            {" "}
+            ·{" "}
+          </span>
           {t.footerErrors}
         </p>
         <p class="footer-credit">
@@ -1312,7 +1424,10 @@ export function App() {
           >
             JXRConverter
           </a>
-          <span class="footer-sep" aria-hidden="true"> · </span>
+          <span class="footer-sep" aria-hidden="true">
+            {" "}
+            ·{" "}
+          </span>
           {t.footerDisclaimer}
         </p>
         <p class="footer-credit">{t.footerLogoDisclaimer}</p>

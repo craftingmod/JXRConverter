@@ -77,14 +77,16 @@ const KO: Messages = {
   convertingFormat: (name, idx, total) => `${name} 변환 중 (${idx}/${total})`,
   partialFailure: (details) => `일부 실패: ${details}`,
   conversionFailed: "변환에 실패했습니다.",
-  savedToDirTooltip: (fileName, size, ms) => `폴더에 저장됨: ${fileName} (${size}, ${ms}ms)`,
+  savedToDirTooltip: (fileName, size, ms) =>
+    `폴더에 저장됨: ${fileName} (${size}, ${ms}ms)`,
   formatsTitle: "변환 포맷",
   clearSelection: "선택 해제",
   collapse: "접기",
   hdrExtras: "HDR",
   sizeLimit: "크기 제한 (선택)",
   original: "원본",
-  largeImageNote: "50 MP 초과 이미지가 있어 브라우저 메모리 보호를 위해 리사이즈를 권장합니다.",
+  largeImageNote:
+    "50 MP 초과 이미지가 있어 브라우저 메모리 보호를 위해 리사이즈를 권장합니다.",
   changeDirTooltip: (name) => `출력 폴더 변경 (${name})`,
   releaseDir: "해제",
   pickDir: "폴더에 직접 저장 (선택)",
@@ -96,10 +98,13 @@ const KO: Messages = {
   startConvert: "변환 시작",
   downloadFile: "파일 다운로드",
   downloadZip: (count) => `ZIP 다운로드 (${count}개)`,
-  footerMobile: "모바일 환경에서는 메모리 제한으로 인해 고해상도 사진 처리 시 오류가 발생할 수 있습니다.",
-  footerErrors: "이미지 형식이나 브라우저 환경에 따라 변환 오류가 생길 수 있습니다.",
+  footerMobile:
+    "모바일 환경에서는 메모리 제한으로 인해 고해상도 사진 처리 시 오류가 발생할 수 있습니다.",
+  footerErrors:
+    "이미지 형식이나 브라우저 환경에 따라 변환 오류가 생길 수 있습니다.",
   footerPoweredBy: "Powered by",
-  footerDisclaimer: "비공식 웹 데모이며 JXRConverter upstream 프로젝트의 허락을 받지 않은 개인 fork 입니다.",
+  footerDisclaimer:
+    "비공식 웹 데모이며 JXRConverter upstream 프로젝트의 허락을 받지 않은 개인 fork 입니다.",
   footerLogoDisclaimer:
     "아이콘 이미지의 권리는 원저작권자(Blue Archive / NEXON Games)에 있으며, 비상업적 데모 목적으로만 사용됩니다.",
   clientNotReady: "클라이언트가 준비되지 않았습니다.",
@@ -133,17 +138,20 @@ const EN: Messages = {
   analyzing: "Analyzing…",
   converting: "Converting…",
   convertingProgress: (done, total) => `Converting (${done}/${total})`,
-  convertingFormat: (name, idx, total) => `Converting ${name} (${idx}/${total})`,
+  convertingFormat: (name, idx, total) =>
+    `Converting ${name} (${idx}/${total})`,
   partialFailure: (details) => `Partial failure: ${details}`,
   conversionFailed: "Conversion failed.",
-  savedToDirTooltip: (fileName, size, ms) => `Saved to folder: ${fileName} (${size}, ${ms}ms)`,
+  savedToDirTooltip: (fileName, size, ms) =>
+    `Saved to folder: ${fileName} (${size}, ${ms}ms)`,
   formatsTitle: "Output formats",
   clearSelection: "Clear",
   collapse: "Hide",
   hdrExtras: "HDR",
   sizeLimit: "Max size (optional)",
   original: "Original",
-  largeImageNote: "Images over 50 MP detected. Resizing is recommended to avoid browser memory limits.",
+  largeImageNote:
+    "Images over 50 MP detected. Resizing is recommended to avoid browser memory limits.",
   changeDirTooltip: (name) => `Change output folder (${name})`,
   releaseDir: "Clear",
   pickDir: "Save directly to folder (optional)",
@@ -155,8 +163,10 @@ const EN: Messages = {
   startConvert: "Convert",
   downloadFile: "Download file",
   downloadZip: (count) => `Download ZIP (${count})`,
-  footerMobile: "On mobile devices, memory limits may cause errors with high-resolution images.",
-  footerErrors: "Conversion errors may occur depending on the image format or browser environment.",
+  footerMobile:
+    "On mobile devices, memory limits may cause errors with high-resolution images.",
+  footerErrors:
+    "Conversion errors may occur depending on the image format or browser environment.",
   footerPoweredBy: "Powered by",
   footerDisclaimer:
     "Unofficial web demo — a personal fork without permission from the upstream JXRConverter project.",
@@ -179,7 +189,9 @@ export const MESSAGES: Record<Lang, Messages> = { ko: KO, en: EN }
 
 export function detectLang(): Lang {
   if (typeof navigator !== "undefined") {
-    const langs = navigator.languages?.length ? navigator.languages : [navigator.language]
+    const langs = navigator.languages?.length
+      ? navigator.languages
+      : [navigator.language]
     for (const l of langs) {
       if (l?.toLowerCase().startsWith("ko")) return "ko"
     }

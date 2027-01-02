@@ -90,7 +90,10 @@ export class JxrcWebClient {
     return this.call<ConvertResult>({ op: "preview", input, maxEdge })
   }
 
-  convert(input: Uint8Array, options: Record<string, unknown>): Promise<ConvertResult> {
+  convert(
+    input: Uint8Array,
+    options: Record<string, unknown>,
+  ): Promise<ConvertResult> {
     return this.call<ConvertResult>({ op: "convert", input, options })
   }
 

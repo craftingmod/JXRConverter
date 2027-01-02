@@ -24,7 +24,8 @@
   --err-soft: #f9e9e7;
   --err-border: #e8c3bf;
   --shadow-sm: 0 1px 2px rgba(34, 30, 25, 0.04);
-  --shadow-card: 0 1px 3px rgba(34, 30, 25, 0.04), 0 6px 20px rgba(34, 30, 25, 0.025);
+  --shadow-card:
+    0 1px 3px rgba(34, 30, 25, 0.04), 0 6px 20px rgba(34, 30, 25, 0.025);
   font-family:
     "Pretendard Variable",
     "Pretendard",
@@ -240,7 +241,10 @@ h2 {
   font-weight: 300;
   line-height: 1;
   margin-bottom: 0.3rem;
-  transition: transform 0.16s ease, background 0.16s ease, border-color 0.16s ease;
+  transition:
+    transform 0.16s ease,
+    background 0.16s ease,
+    border-color 0.16s ease;
 }
 
 .empty-dropzone:hover:not(:disabled) .drop-icon {
@@ -277,7 +281,9 @@ h2 {
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-sm);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .card:hover {
@@ -356,7 +362,10 @@ h2 {
   align-items: center;
   justify-content: center;
   opacity: 0.82;
-  transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition:
+    opacity 0.12s ease,
+    background 0.12s ease,
+    color 0.12s ease;
 }
 
 .remove-btn:hover:not(:disabled) {
@@ -435,7 +444,9 @@ h2 {
   font-weight: 650;
   text-decoration: none;
   font-variant-numeric: tabular-nums;
-  transition: background 0.12s ease, border-color 0.12s ease;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease;
 }
 
 .output-chip:hover {
@@ -474,7 +485,10 @@ h2 {
   font-size: 0.8rem;
   font-weight: 500;
   cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    color 0.15s ease,
+    background 0.15s ease;
 }
 
 .add-tile:hover:not(:disabled) {
@@ -558,7 +572,9 @@ h2 {
   border-radius: 10px;
   background: var(--surface);
   overflow: hidden;
-  transition: border-color 0.14s ease, background 0.14s ease;
+  transition:
+    border-color 0.14s ease,
+    background 0.14s ease;
 }
 
 .format-group:hover {
@@ -655,7 +671,10 @@ h2 {
   font-size: 0.67rem;
   font-weight: 650;
   cursor: pointer;
-  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+  transition:
+    border-color 0.12s ease,
+    color 0.12s ease,
+    background 0.12s ease;
 }
 
 .fold-btn:hover {
@@ -738,7 +757,10 @@ h2 {
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+  transition:
+    border-color 0.12s ease,
+    background 0.12s ease,
+    color 0.12s ease;
 }
 
 .pill-btn:hover:not(:disabled):not(.active) {
@@ -784,7 +806,10 @@ h2 {
   justify-content: center;
   gap: 0.35rem;
   cursor: pointer;
-  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+  transition:
+    border-color 0.12s ease,
+    color 0.12s ease,
+    background 0.12s ease;
 }
 
 .dir-picker-btn:hover:not(:disabled) {
@@ -984,7 +1009,9 @@ h2 {
   text-decoration: underline;
   text-decoration-color: var(--border-strong);
   text-underline-offset: 2px;
-  transition: color 0.12s ease, text-decoration-color 0.12s ease;
+  transition:
+    color 0.12s ease,
+    text-decoration-color 0.12s ease;
 }
 
 .app-footer a:hover {
