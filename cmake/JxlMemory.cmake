@@ -69,11 +69,20 @@ jxrc_jxl_source(enc_frame
             group_index, i, enc_state->histogram_idx[group_index], *enc_state,
             ac_group_code(i, group_index), my_aux_out));
         std::vector<Token>().swap(enc_state->passes[i].ac_tokens[group_index]);
-      }]=])
+      }]=]
+    [=[      JXL_RETURN_IF_ERROR(enc_modular->EncodeStream(
+          ac_group_code(i, group_index), my_aux_out, LayerType::ModularAcGroup,
+          ModularStreamId::ModularAC(ac_group_id, i)));]=]
+    [=[      JXL_RETURN_IF_ERROR(enc_modular->EncodeStream(
+          ac_group_code(i, group_index), my_aux_out, LayerType::ModularAcGroup,
+          ModularStreamId::ModularAC(ac_group_id, i)));
+      JXL_RETURN_IF_ERROR(ac_group_code(i, group_index)->Shrink());]=])
 
 # Avoid reserving worst-case AC token capacity for every DCT coefficient slot
 # up front, and release unused vector capacity once a group is tokenized.
 jxrc_jxl_source(enc_entropy_coder
+    [=[#define HWY_TARGET_INCLUDE "lib/jxl/enc_entropy_coder.cc"]=]
+    "#define HWY_TARGET_INCLUDE \"${CMAKE_CURRENT_BINARY_DIR}/jxrc_enc_entropy_coder.cc\""
     "output->reserve(3 * xsize_blocks * ysize_blocks * kDCTBlockSize);"
     "output->reserve(xsize_blocks * ysize_blocks * 16);"
     [=[        offset[c] += size;
