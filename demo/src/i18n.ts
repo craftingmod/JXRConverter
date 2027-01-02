@@ -158,7 +158,8 @@ const EN: Messages = {
   footerMobile: "On mobile devices, memory limits may cause errors with high-resolution images.",
   footerErrors: "Conversion errors may occur depending on the image format or browser environment.",
   footerPoweredBy: "Powered by",
-  footerDisclaimer: "Unofficial web demo, not affiliated with the upstream JXRConverter project.",
+  footerDisclaimer:
+    "Unofficial web demo — a personal fork without permission from the upstream JXRConverter project.",
   footerLogoDisclaimer:
     "Icon artwork belongs to its copyright holders (Blue Archive / NEXON Games) and is used solely for non-commercial demo purposes.",
   clientNotReady: "Client is not ready.",
