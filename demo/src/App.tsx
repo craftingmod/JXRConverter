@@ -617,6 +617,13 @@ export function App() {
 
       <header class="topbar">
         <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="4" />
+              <circle cx="8.5" cy="8.5" r="1.75" />
+              <path d="M21 15l-4.5-4.5L6 21" />
+            </svg>
+          </span>
           <h1>JXRConverter</h1>
           <span class="subtitle">
             브라우저 로컬 HDR 이미지 변환
