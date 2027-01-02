@@ -1326,7 +1326,7 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             !o.exposure && !has_saturation && !has_geometry && !post_limits.active();
         const bool can_stream_source =
             (full_gainmap && (format == 0 || format == 1 || format == 3 || format == 7)) ||
-            (!gainmap && format == 0 && !regular && !tiny_dct_jpeg);
+            (!gainmap && (format == 0 || format == 7) && !regular && !tiny_dct_jpeg);
         const bool cache_reusable = cache.ready && processing_key(cache.previous, format) == processing_key(o, format);
         const bool can_stream_pipeline = !frame && !cache_reusable && single_use_hint &&
             can_stream_source && !o.sdr_tone_map &&
@@ -1365,12 +1365,13 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                         source_ready = true;
                     }
                 } else if(format == 7) {
-                    owned_image = decode_heif_avif(bytes.data(), bytes.size(), 0, nullptr, nullptr, &gain_codes);
+                    owned_image = decode_heif_avif(bytes.data(), bytes.size(), 0, nullptr, nullptr, full_gainmap ? &gain_codes : nullptr);
                     stream_img = owned_image.get();
                     if(stream_img) {
                         if(o.keep_exif && stream_img->exif.size)
                             stream_exif.assign(stream_img->exif.data, stream_img->exif.data + stream_img->exif.size);
-                        opened = true;
+                        if(!full_gainmap && !stream_img->gainMap) source_ready = recon.init_plain(stream_img);
+                        else opened = true;
                     }
                 } else if(format == 0) {
                     if(recon.init_jpeg(bytes.data(), bytes.size(), o.keep_exif ? &stream_exif : nullptr)) {

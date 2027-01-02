@@ -55,6 +55,7 @@ public:
     GainMapStripReconstructor& operator=(const GainMapStripReconstructor&) = delete;
 
     bool init(avifImage* image, const std::vector<float>* gain_codes = nullptr, bool release_gain_planes = false);
+    bool init_plain(const avifImage* image);
     bool init_jpeg(const uint8_t* data, size_t size, std::vector<uint8_t>* out_exif = nullptr);
     bool init_jxl(const uint8_t* data, size_t size, std::vector<uint8_t>* out_exif = nullptr);
     unsigned width() const;

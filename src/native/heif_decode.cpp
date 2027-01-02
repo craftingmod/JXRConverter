@@ -625,3 +625,278 @@ HeifSource decode_heif(const uint8_t* data,size_t size,unsigned edge,bool keep_g
     source.base=std::move(base);
     return source;
 }
+
+namespace {
+bool fill_gain_metadata(const HeifSource& source, int base_primaries, avifGainMap* gm) {
+    if (!gm) return false;
+    auto to_frac = [&](float v, avifSignedFraction& out) { return avifDoubleToSignedFraction(std::log2(v), &out); };
+    auto to_ufrac = [&](float v, avifUnsignedFraction& out) { return avifDoubleToUnsignedFraction(std::log2(v), &out); };
+    const auto& m = source.gain_metadata;
+    for (unsigned c = 0; c < 3; ++c) {
+        const float lo = m.has_values ? m.min_boost[c] : 1.f;
+        const float hi = m.has_values ? m.max_boost[c] : source.max_boost;
+        const float g = m.has_values ? m.gamma[c] : 1.f;
+        const float os = m.has_values ? m.offset_sdr[c] : 0.f;
+        const float oh = m.has_values ? m.offset_hdr[c] : 0.f;
+        if (!to_frac(lo, gm->gainMapMin[c]) || !to_frac(hi, gm->gainMapMax[c]) ||
+            !avifDoubleToUnsignedFraction(g, &gm->gainMapGamma[c]) ||
+            !avifDoubleToSignedFraction(os, &gm->baseOffset[c]) ||
+            !avifDoubleToSignedFraction(oh, &gm->alternateOffset[c])) return false;
+    }
+    const float cap_min = m.has_values ? m.hdr_capacity_min : 1.f;
+    const float cap_max = m.has_values ? m.hdr_capacity_max : source.display_ratio;
+    if (!to_ufrac(cap_min, gm->baseHdrHeadroom) || !to_ufrac(cap_max, gm->alternateHdrHeadroom)) return false;
+    gm->useBaseColorSpace = (!m.has_values || m.use_base_cg) ? AVIF_TRUE : AVIF_FALSE;
+    gm->altColorPrimaries = static_cast<avifColorPrimaries>(base_primaries);
+    gm->altTransferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_PQ;
+    gm->altMatrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT709;
+    gm->altYUVRange = AVIF_RANGE_FULL;
+    gm->altDepth = 16;
+    gm->altPlaneCount = 3;
+    if (m.has_values && m.base_is_hdr)
+        std::swap(gm->baseHdrHeadroom, gm->alternateHdrHeadroom);
+    return true;
+}
+
+std::unique_ptr<avifImage, decltype(&avifImageDestroy)> decode_hdrgm_map_avif(
+    heif_image_handle* handle, unsigned edge, const HeifGainMetadata& metadata, HeifSource& source) {
+    const auto map = decode_pixels(handle, true, edge);
+    const unsigned w = heif_image_get_primary_width(map.get());
+    const unsigned h = heif_image_get_primary_height(map.get());
+    check(fits_working_image(w, h), "Invalid HEIC gain-map dimensions");
+    int stride = 0;
+    const auto* luma = heif_image_get_plane_readonly(map.get(), heif_channel_Y, &stride);
+    const unsigned bits = heif_image_get_bits_per_pixel_range(map.get(), heif_channel_Y);
+    const bool sixteen = heif_image_handle_get_luma_bits_per_pixel(handle) > 8;
+    check(luma && stride > 0 && bits >= 8 && bits <= 16, "Invalid HEIC gain-map luma");
+    const unsigned avif_depth = bits <= 8 ? 8u : bits <= 10 ? 10u : 12u;
+    std::unique_ptr<avifImage, decltype(&avifImageDestroy)> img(
+        avifImageCreate(w, h, avif_depth, AVIF_PIXEL_FORMAT_YUV400), avifImageDestroy);
+    if (!img || avifImageAllocatePlanes(img.get(), AVIF_PLANES_YUV) != AVIF_RESULT_OK)
+        throw std::runtime_error("Cannot allocate HEIC gain map");
+    img->colorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED;
+    img->transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED;
+    img->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT709;
+    img->yuvRange = AVIF_RANGE_FULL;
+    const unsigned src_max = (1u << bits) - 1u;
+    const unsigned dst_max = (1u << avif_depth) - 1u;
+    for (unsigned y = 0; y < h; ++y) {
+        const uint8_t* src_row = luma + size_t(y) * stride;
+        uint8_t* dst_row = img->yuvPlanes[0] + size_t(y) * img->yuvRowBytes[0];
+        if (avif_depth == 8 && !sixteen && bits == 8) {
+            std::memcpy(dst_row, src_row, w);
+        } else if (avif_depth > 8 && sixteen && bits == avif_depth) {
+            std::memcpy(dst_row, src_row, size_t(w) * 2);
+        } else if (avif_depth == 8) {
+            for (unsigned x = 0; x < w; ++x) {
+                uint16_t v = src_row[x];
+                if (sixteen) std::memcpy(&v, src_row + size_t(x) * 2, 2);
+                dst_row[x] = uint8_t((std::min<unsigned>(v, src_max) * dst_max + src_max / 2) / src_max);
+            }
+        } else {
+            uint16_t* dst16 = reinterpret_cast<uint16_t*>(dst_row);
+            for (unsigned x = 0; x < w; ++x) {
+                uint16_t v = src_row[x];
+                if (sixteen) std::memcpy(&v, src_row + size_t(x) * 2, 2);
+                dst16[x] = uint16_t((std::min<unsigned>(v, src_max) * dst_max + src_max / 2) / src_max);
+            }
+        }
+    }
+    source.gain_metadata = metadata;
+    source.max_boost = std::max({metadata.max_boost[0], metadata.max_boost[1], metadata.max_boost[2]});
+    source.display_ratio = std::max(metadata.hdr_capacity_max, source.max_boost);
+    return img;
+}
+} // namespace
+
+std::unique_ptr<avifImage, decltype(&avifImageDestroy)> decode_heif_avif_native(
+    const uint8_t* data, size_t size, unsigned edge,
+    const uint8_t** original_map, size_t* original_map_size,
+    std::vector<float>* gain_codes) {
+    using AvifImg = std::unique_ptr<avifImage, decltype(&avifImageDestroy)>;
+    if (edge != 0) return AvifImg(nullptr, avifImageDestroy);
+
+    Input input(open_input(data, size));
+    const auto oppo = proxdr(data, size);
+    float apple_boost = 1.f;
+    HeifGainMetadata hdrgm_meta;
+    if (!oppo.jpeg && input.gain) {
+        if (input.gain_kind == GainKind::apple) {
+            apple_boost = apple_gainmap_headroom(input.exif);
+            check(apple_boost > 1, "Missing Apple gain-map headroom; refusing to discard the map");
+        } else if (input.gain_kind == GainKind::hdrgm) {
+            const bool found = read_hdrgm_metadata(input.gain.get(), hdrgm_meta) ||
+                               read_hdrgm_metadata(input.base.get(), hdrgm_meta);
+            check(found, "Missing Samsung/Adobe hdrgm gain-map metadata; refusing to discard the map");
+        }
+    }
+
+    AvifImg image(nullptr, avifImageDestroy);
+    int base_primaries = 2;
+    {
+        heif_decoding_options* rawOptions = heif_decoding_options_alloc();
+        check(rawOptions, "Cannot allocate HEIC options");
+        std::unique_ptr<heif_decoding_options, decltype(&heif_decoding_options_free)> options(
+            rawOptions, heif_decoding_options_free);
+        options->convert_hdr_to_8bit = 0;
+        options->output_image_nclx_profile_passthrough = 1;
+        heif_image* decoded = nullptr;
+        checked(heif_decode_image(input.base.get(), &decoded,
+                                  heif_colorspace_undefined, heif_chroma_undefined, options.get()));
+        Image owned_decoded(decoded, heif_image_release);
+
+        const auto cs = heif_image_get_colorspace(decoded);
+        const auto ch = heif_image_get_chroma_format(decoded);
+        if ((cs != heif_colorspace_YCbCr && cs != heif_colorspace_monochrome) ||
+            heif_image_is_premultiplied_alpha(decoded)) {
+            return AvifImg(nullptr, avifImageDestroy);
+        }
+        avifPixelFormat fmt;
+        switch (ch) {
+        case heif_chroma_monochrome: fmt = AVIF_PIXEL_FORMAT_YUV400; break;
+        case heif_chroma_420: fmt = AVIF_PIXEL_FORMAT_YUV420; break;
+        case heif_chroma_422: fmt = AVIF_PIXEL_FORMAT_YUV422; break;
+        case heif_chroma_444: fmt = AVIF_PIXEL_FORMAT_YUV444; break;
+        default: return AvifImg(nullptr, avifImageDestroy);
+        }
+        const int w = heif_image_get_primary_width(decoded);
+        const int h = heif_image_get_primary_height(decoded);
+        if (w <= 0 || h <= 0 || !fits_working_image(w, h)) return AvifImg(nullptr, avifImageDestroy);
+        const int depth = heif_image_get_bits_per_pixel_range(decoded, heif_channel_Y);
+        if (depth != 8 && depth != 10 && depth != 12) return AvifImg(nullptr, avifImageDestroy);
+        const bool has_alpha = heif_image_has_channel(decoded, heif_channel_Alpha);
+        if (fmt != AVIF_PIXEL_FORMAT_YUV400) {
+            if (heif_image_get_bits_per_pixel_range(decoded, heif_channel_Cb) != depth ||
+                heif_image_get_bits_per_pixel_range(decoded, heif_channel_Cr) != depth)
+                return AvifImg(nullptr, avifImageDestroy);
+        }
+        if (has_alpha && heif_image_get_bits_per_pixel_range(decoded, heif_channel_Alpha) != depth)
+            return AvifImg(nullptr, avifImageDestroy);
+
+        // Read color metadata before allocating avifImage.
+        heif_color_profile_nclx* raw_nclx = nullptr;
+        if (heif_image_get_nclx_color_profile(decoded, &raw_nclx).code != heif_error_Ok || !raw_nclx)
+            heif_image_handle_get_nclx_color_profile(input.base.get(), &raw_nclx);
+        Nclx nclx(raw_nclx, heif_nclx_color_profile_free);
+        const bool decoded_icc = heif_image_get_raw_color_profile_size(decoded) != 0;
+        const size_t icc_size = decoded_icc
+            ? heif_image_get_raw_color_profile_size(decoded)
+            : heif_image_handle_get_raw_color_profile_size(input.base.get());
+        check(icc_size <= 16u * 1024 * 1024, "HEIC ICC exceeds limit");
+        std::vector<uint8_t> icc;
+        if (icc_size) {
+            icc.resize(icc_size);
+            checked(decoded_icc
+                ? heif_image_get_raw_color_profile(decoded, icc.data())
+                : heif_image_handle_get_raw_color_profile(input.base.get(), icc.data()));
+        }
+
+        const unsigned shift_x = (fmt == AVIF_PIXEL_FORMAT_YUV420 || fmt == AVIF_PIXEL_FORMAT_YUV422) ? 1u : 0u;
+        const unsigned shift_y = (fmt == AVIF_PIXEL_FORMAT_YUV420) ? 1u : 0u;
+        const unsigned sample_bytes = depth > 8 ? 2u : 1u;
+        const auto check_plane = [&](heif_channel channel, unsigned exp_w, unsigned exp_h) -> const uint8_t* {
+            if (heif_image_get_width(decoded, channel) != int(exp_w) ||
+                heif_image_get_height(decoded, channel) != int(exp_h)) return nullptr;
+            size_t stride = 0;
+            const auto* ptr = heif_image_get_plane_readonly2(decoded, channel, &stride);
+            if (!ptr || stride < size_t(exp_w) * sample_bytes) return nullptr;
+            return ptr;
+        };
+        if (!check_plane(heif_channel_Y, unsigned(w), unsigned(h))) return AvifImg(nullptr, avifImageDestroy);
+        if (fmt != AVIF_PIXEL_FORMAT_YUV400) {
+            const unsigned cw = (unsigned(w) + shift_x) >> shift_x;
+            const unsigned chh = (unsigned(h) + shift_y) >> shift_y;
+            if (!check_plane(heif_channel_Cb, cw, chh) || !check_plane(heif_channel_Cr, cw, chh))
+                return AvifImg(nullptr, avifImageDestroy);
+        }
+        if (has_alpha && !check_plane(heif_channel_Alpha, unsigned(w), unsigned(h)))
+            return AvifImg(nullptr, avifImageDestroy);
+
+        image.reset(avifImageCreate(unsigned(w), unsigned(h), unsigned(depth), fmt));
+        if (!image || avifImageAllocatePlanes(image.get(), has_alpha ? AVIF_PLANES_ALL : AVIF_PLANES_YUV) != AVIF_RESULT_OK)
+            throw std::runtime_error("Cannot pack HEIC source pixels");
+
+        if (nclx) {
+            base_primaries = nclx->color_primaries;
+            image->colorPrimaries = static_cast<avifColorPrimaries>(nclx->color_primaries);
+            image->transferCharacteristics = static_cast<avifTransferCharacteristics>(nclx->transfer_characteristics);
+            image->matrixCoefficients = static_cast<avifMatrixCoefficients>(nclx->matrix_coefficients);
+            image->yuvRange = nclx->full_range_flag ? AVIF_RANGE_FULL : AVIF_RANGE_LIMITED;
+        } else {
+            image->colorPrimaries = AVIF_COLOR_PRIMARIES_UNSPECIFIED;
+            image->transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED;
+            image->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED;
+            image->yuvRange = AVIF_RANGE_FULL;
+        }
+        const auto copy_plane = [&](heif_channel channel, uint8_t* dst, uint32_t dst_stride, unsigned pw, unsigned ph) {
+            size_t src_stride = 0;
+            const uint8_t* src = heif_image_get_plane_readonly2(decoded, channel, &src_stride);
+            const size_t row_bytes = size_t(pw) * sample_bytes;
+            for (unsigned y = 0; y < ph; ++y)
+                std::memcpy(dst + size_t(y) * dst_stride, src + size_t(y) * src_stride, row_bytes);
+        };
+        copy_plane(heif_channel_Y, image->yuvPlanes[0], image->yuvRowBytes[0], unsigned(w), unsigned(h));
+        if (fmt != AVIF_PIXEL_FORMAT_YUV400) {
+            const unsigned cw = (unsigned(w) + shift_x) >> shift_x;
+            const unsigned chh = (unsigned(h) + shift_y) >> shift_y;
+            copy_plane(heif_channel_Cb, image->yuvPlanes[1], image->yuvRowBytes[1], cw, chh);
+            copy_plane(heif_channel_Cr, image->yuvPlanes[2], image->yuvRowBytes[2], cw, chh);
+        }
+        if (has_alpha) {
+            copy_plane(heif_channel_Alpha, image->alphaPlane, image->alphaRowBytes, unsigned(w), unsigned(h));
+        }
+        if (!icc.empty() && avifImageSetProfileICC(image.get(), icc.data(), icc.size()) != AVIF_RESULT_OK)
+            throw std::runtime_error("Cannot retain HEIC ICC");
+        normalize_exif(input.exif);
+        if (!input.exif.empty() && avifImageSetMetadataExif(image.get(), input.exif.data(), input.exif.size()) != AVIF_RESULT_OK)
+            throw std::runtime_error("Cannot retain HEIC EXIF");
+        // owned_decoded released here before decoding the gain map.
+    }
+
+    // Release base handle/context memory before opening gain map if not needed.
+    if (oppo.jpeg || input.gain) {
+        HeifSource source;
+        AvifImg map(nullptr, avifImageDestroy);
+        if (oppo.jpeg) {
+            decode_proxdr_map(oppo, source);
+            if (original_map) *original_map = source.encoded_gain;
+            if (original_map_size) *original_map_size = source.encoded_gain_size;
+            map.reset(avifImageCreate(source.gain.width, source.gain.height, 8, AVIF_PIXEL_FORMAT_YUV400));
+            if (!map || avifImageAllocatePlanes(map.get(), AVIF_PLANES_YUV) != AVIF_RESULT_OK)
+                throw std::runtime_error("Cannot allocate HEIC gain map");
+            map->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT709;
+            map->yuvRange = AVIF_RANGE_FULL;
+            for (unsigned y = 0; y < source.gain.height; ++y) {
+                uint8_t* dst = map->yuvPlanes[0] + size_t(y) * map->yuvRowBytes[0];
+                const uint8_t* src = source.gain.pixels.data() + size_t(y) * source.gain.width * 4;
+                for (unsigned x = 0; x < source.gain.width; ++x) dst[x] = src[size_t(x) * 4];
+            }
+        } else if (input.gain_kind == GainKind::hdrgm) {
+            // Samsung/Adobe hdrgm codes are already linear; store natively in YUV400 (no float vector).
+            map = decode_hdrgm_map_avif(input.gain.get(), 0, hdrgm_meta, source);
+        } else {
+            decode_apple_map(input.gain.get(), 0, apple_boost, gain_codes != nullptr, source);
+            if (gain_codes) *gain_codes = std::move(source.gain_codes);
+            if (!source.gain.pixels.empty()) {
+                map.reset(avifImageCreate(source.gain.width, source.gain.height, 8, AVIF_PIXEL_FORMAT_YUV400));
+                if (!map || avifImageAllocatePlanes(map.get(), AVIF_PLANES_YUV) != AVIF_RESULT_OK)
+                    throw std::runtime_error("Cannot allocate HEIC gain map");
+                map->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT709;
+                map->yuvRange = AVIF_RANGE_FULL;
+                for (unsigned y = 0; y < source.gain.height; ++y) {
+                    uint8_t* dst = map->yuvPlanes[0] + size_t(y) * map->yuvRowBytes[0];
+                    const uint8_t* src = source.gain.pixels.data() + size_t(y) * source.gain.width * 4;
+                    for (unsigned x = 0; x < source.gain.width; ++x) dst[x] = src[size_t(x) * 4];
+                }
+            } else {
+                map.reset(avifImageCreate(source.gain.width, source.gain.height, 8, AVIF_PIXEL_FORMAT_YUV400));
+            }
+        }
+        image->gainMap = avifGainMapCreate();
+        if (!map || !image->gainMap) throw std::runtime_error("Cannot allocate HEIC gain map");
+        image->gainMap->image = map.release();
+        if (!fill_gain_metadata(source, base_primaries, image->gainMap))
+            throw std::runtime_error("Cannot retain HEIC gain-map metadata");
+    }
+    return image;
+}

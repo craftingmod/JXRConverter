@@ -240,6 +240,38 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
         }
         input = gray_alpha.data();
     }
+    const bool use_chunked = !cmyk && !alpha && !codestream && (w > 2048 || h > 2048) &&
+        !lossless_float32 && (!compression || (!keep_icc && !gain_modular));
+    if (use_chunked) {
+        if (JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_BUFFERING, 2) != JXL_ENC_SUCCESS) return -63;
+        struct ChunkSource {
+            const uint8_t* data;
+            size_t row_bytes;
+            size_t pixel_bytes;
+            JxlPixelFormat format;
+        } chunk_src{
+            static_cast<const uint8_t*>(input),
+            size_t(w) * sample_bytes * output_channels,
+            sample_bytes * output_channels,
+            format,
+        };
+        JxlChunkedFrameInputSource source_cb{};
+        source_cb.opaque = &chunk_src;
+        source_cb.get_color_channels_pixel_format = [](void* opaque, JxlPixelFormat* pf) {
+            *pf = static_cast<ChunkSource*>(opaque)->format;
+        };
+        source_cb.get_color_channel_data_at = [](void* opaque, size_t xpos, size_t ypos, size_t, size_t, size_t* row_offset) -> const void* {
+            const auto* s = static_cast<const ChunkSource*>(opaque);
+            *row_offset = s->row_bytes;
+            return s->data + ypos * s->row_bytes + xpos * s->pixel_bytes;
+        };
+        source_cb.release_buffer = [](void*, const void*) {};
+        if (JxlEncoderAddChunkedFrame(frame, JXL_TRUE, source_cb) != JXL_ENC_SUCCESS) return -64;
+        const int rc = write_jxl_output(encoder.get(), path, codestream);
+        std::vector<uint8_t>().swap(gray_alpha);
+        if (frame_pixels.release) frame_pixels.release();
+        return rc;
+    }
     if (JxlEncoderAddImageFrame(frame, &format, input, pixels * sample_bytes * output_channels) != JXL_ENC_SUCCESS) return -64;
     if(cmyk) {
         std::vector<uint8_t> black(pixels*sample_bytes);

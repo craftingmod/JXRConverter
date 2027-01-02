@@ -699,6 +699,58 @@ bool GainMapStripReconstructor::init(avifImage* image, const std::vector<float>*
     return true;
 }
 
+bool GainMapStripReconstructor::init_plain(const avifImage* image) {
+    impl_.reset();
+    if (!dimensions(image) || image->gainMap) return false;
+    auto s = std::make_unique<Impl>();
+    s->w = image->width;
+    s->h = image->height;
+    s->opaque = image->alphaPlane == nullptr;
+    s->maximum = (1u << image->depth) - 1;
+    s->hdr_weight = 0.f;
+    s->sdr_weight = 0.f;
+    s->output_identity = true;
+    s->native = false;
+    s->resample = false;
+    const bool is_pq = image->transferCharacteristics == AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084;
+    const bool is_hlg = image->transferCharacteristics == AVIF_TRANSFER_CHARACTERISTICS_HLG;
+    s->icc_source = image->icc.size != 0 && !is_pq && !is_hlg;
+    const avifRWData empty = AVIF_DATA_EMPTY;
+    if (s->icc_source) {
+        if (image->icc.size > 16u * 1024 * 1024 || !skcms_Parse(image->icc.data, image->icc.size, &s->source_profile))
+            return false;
+        if (!make_linear_sdr_profile(s->source_profile, &s->math_profile, s->gamut))
+            return false;
+        if (image->depth == 8) {
+            s->use_icc_lut = build_icc_trc_lut(s->source_profile, s->math_profile, s->icc_trc_lut, s->input_matrix);
+        }
+        s->input_identity = s->use_icc_lut && is_identity_matrix(s->input_matrix);
+    } else {
+        const auto cp = known(image->colorPrimaries)
+            ? image->colorPrimaries
+            : ((is_pq || is_hlg) ? avifColorPrimaries(AVIF_COLOR_PRIMARIES_BT2020) : avifColorPrimaries(AVIF_COLOR_PRIMARIES_BT709));
+        if (image->transferCharacteristics == 0 || image->transferCharacteristics == 2 ||
+            image->transferCharacteristics == 3 || image->transferCharacteristics > 18) return false;
+        const auto eotf = avifTransferCharacteristicsGetGammaToLinearFunction(image->transferCharacteristics);
+        if (!eotf) return false;
+        s->transfer.resize(s->maximum + 1);
+        for (unsigned i = 0; i <= s->maximum; ++i) s->transfer[i] = eotf(i / float(s->maximum));
+        if (is_hlg) {
+            s->hlg = true;
+            for (unsigned i = 0; i <= s->maximum; ++i) {
+                const float v = i / float(s->maximum);
+                s->transfer[i] = v <= .5f ? 4 * v * v : (std::exp((v - .55991073f) / .17883277f) + .28466892f);
+            }
+            avifColorPrimariesComputeYCoeffs(cp, s->hlg_coeffs);
+        }
+        s->input_identity = true;
+        s->gamut = cp == 9 ? UHDR_CG_BT_2100 : cp == 12 ? UHDR_CG_DISPLAY_P3 : UHDR_CG_BT_709;
+    }
+    s->image = image;
+    impl_ = std::move(s);
+    return true;
+}
+
 bool GainMapStripReconstructor::init_jpeg(const uint8_t* data, size_t size, std::vector<uint8_t>* out_exif) {
     impl_.reset();
     if (!data || !size) return false;

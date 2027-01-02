@@ -787,6 +787,15 @@ std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_jpeg_gain_map(cons
 }
 
 std::unique_ptr<avifImage,decltype(&avifImageDestroy)> decode_heif_avif(const uint8_t* data,size_t size,unsigned edge,const uint8_t** original_map,size_t* original_map_size,std::vector<float>* gain_codes) {
+    if(gain_codes)gain_codes->clear();
+    if(original_map)*original_map=nullptr;
+    if(original_map_size)*original_map_size=0;
+    if(edge==0) {
+        if(auto native=decode_heif_avif_native(data,size,0,original_map,original_map_size,gain_codes)) {
+            if(native->gainMap)gain_map_cicp(native.get());
+            return native;
+        }
+    }
     auto source=decode_heif(data,size,edge,gain_codes!=nullptr);const auto& base=source.base;
     if(gain_codes)*gain_codes=std::move(source.gain_codes);
     if(original_map)*original_map=source.encoded_gain;
