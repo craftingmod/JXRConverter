@@ -703,6 +703,11 @@ h2 {
   padding-top: 0.75rem;
 }
 
+.exif-check {
+  font-size: 0.79rem;
+  color: var(--text-2);
+}
+
 .options-toggle {
   width: 100%;
   border: none;
@@ -1042,6 +1047,15 @@ h2 {
 }
 
 @media (max-width: 640px) {
+  .subtitle {
+    display: none;
+  }
+
+  .image-grid {
+    grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
+    gap: 0.5rem;
+  }
+
   .topbar-actions .btn {
     width: 36px;
     height: 36px;

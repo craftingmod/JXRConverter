@@ -27,6 +27,7 @@ export interface Messages {
   hdrExtras: string
   sizeLimit: string
   original: string
+  keepExif: string
   largeImageNote: string
   changeDirTooltip: (name: string) => string
   releaseDir: string
@@ -85,6 +86,7 @@ const KO: Messages = {
   hdrExtras: "HDR",
   sizeLimit: "크기 제한 (선택)",
   original: "원본",
+  keepExif: "EXIF 보존",
   largeImageNote:
     "50 MP 초과 이미지가 있어 브라우저 메모리 보호를 위해 리사이즈를 권장합니다.",
   changeDirTooltip: (name) => `출력 폴더 변경 (${name})`,
@@ -150,6 +152,7 @@ const EN: Messages = {
   hdrExtras: "HDR",
   sizeLimit: "Max size (optional)",
   original: "Original",
+  keepExif: "Keep EXIF",
   largeImageNote:
     "Images over 50 MP detected. Resizing is recommended to avoid browser memory limits.",
   changeDirTooltip: (name) => `Change output folder (${name})`,

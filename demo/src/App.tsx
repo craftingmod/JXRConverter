@@ -391,6 +391,7 @@ export function App() {
   ])
   const [expandedGroups, setExpandedGroups] = useState<string[]>([])
   const [maxEdge, setMaxEdge] = useState<number>(2048)
+  const [keepExif, setKeepExif] = useState(false)
   const [optionsOpen, setOptionsOpen] = useState(false)
   const [dragging, setDragging] = useState(false)
   const [converting, setConverting] = useState(false)
@@ -437,13 +438,16 @@ export function App() {
     ) {
       setMaxEdge(prefs.maxEdge)
     }
+    if (typeof prefs.keepExif === "boolean") {
+      setKeepExif(prefs.keepExif)
+    }
     setPrefsLoaded(true)
   }, [])
 
   useEffect(() => {
     if (!prefsLoaded) return
-    savePreferences({ selectedTargets, maxEdge, lang })
-  }, [prefsLoaded, selectedTargets, maxEdge, lang])
+    savePreferences({ selectedTargets, maxEdge, keepExif, lang })
+  }, [prefsLoaded, selectedTargets, maxEdge, keepExif, lang])
 
   useEffect(() => {
     if (!canPickDirectory) return
@@ -805,6 +809,7 @@ export function App() {
             const result = await session.convert({
               ...entry.variant.options,
               ...(maxEdge > 0 ? { maxEdge } : {}),
+              keepExif,
             })
             const elapsedMs = Math.round(performance.now() - started)
             const data = new Uint8Array(result.data)
@@ -1262,6 +1267,20 @@ export function App() {
                 </section>
               )
             })}
+          </div>
+
+          <div class="options-fold">
+            <label class="check-label exif-check">
+              <input
+                type="checkbox"
+                checked={keepExif}
+                disabled={converting}
+                onChange={(e) =>
+                  setKeepExif((e.currentTarget as HTMLInputElement).checked)
+                }
+              />
+              <span>{t.keepExif}</span>
+            </label>
           </div>
 
           <div class="options-fold">

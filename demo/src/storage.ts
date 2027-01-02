@@ -22,6 +22,7 @@ export interface StoredImageRecord {
 export interface DemoPreferences {
   selectedTargets?: string[]
   maxEdge?: number
+  keepExif?: boolean
   lang?: "ko" | "en"
 }
 
