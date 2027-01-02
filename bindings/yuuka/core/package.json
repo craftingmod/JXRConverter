@@ -1,6 +1,6 @@
 {
   "name": "@yuuka-image/core",
-  "version": "0.2.17-jxr067",
+  "version": "0.2.18-jxr067",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
