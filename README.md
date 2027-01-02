@@ -11,6 +11,9 @@
   <a href="https://github.com/craftingmod/JXRConverter/releases">
     <img src="https://img.shields.io/github/v/release/craftingmod/JXRConverter" alt="Latest Release">
   </a>
+  <a href="https://yuuka.aly.ac/">
+    <img src="https://img.shields.io/badge/Web%20Demo-yuuka.aly.ac-blue?style=flat" alt="Web Demo">
+  </a>
   <br>
   <a href="./THIRD_PARTY_LICENSE.md">
     <img alt="Source & CLI License" src="https://img.shields.io/badge/MIT%20%26%20GPLv3%20%26%20LGPLv2.1-blue?style=flat&label=CLI">

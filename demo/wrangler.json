@@ -2,6 +2,6 @@
   "name": "yuuka-image",
   "compatibility_date": "2027-01-01",
   "assets": {
-    "directory": "./dist",
-  },
+    "directory": "./dist"
+  }
 }
