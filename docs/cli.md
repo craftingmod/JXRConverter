@@ -262,6 +262,8 @@ The following options work with any quality preset:
 |---|---|
 | `--no-jxl-xyb` | Keep embedded ICC profiles in lossy JXL source exports instead of converting matching sRGB/Display P3 ICC profiles to structured metadata and XYB coding. |
 | `--progressive` | Enable progressive encoding for still JPEG, JXL, and AVIF outputs (off by default). JPEG uses `jpeg_simple_progression` (Ultra HDR `jpeg-gainmap` remains baseline because `libultrahdr` does not expose a progressive setting). JXL uses `QPROGRESSIVE_AC` and `PROGRESSIVE_DC` for VarDCT (including `--jpeg-transcoding`) and `RESPONSIVE` for Modular, excluding nested `jhgm` gain-map codestreams. AVIF uses a two-layer progressive encode (`base_quality = clamp(target - 25, 1, 60)` to `target`); gain-map AVIF remains single-layer due to `libavif` constraints. |
+| `--no-jxl-progressive-dc` | Disable `PROGRESSIVE_DC` for VarDCT JXL (including `--jpeg-transcoding`) when `--progressive` is enabled. Ignored when `--progressive` is off or for Modular JXL. |
+| `--no-jxl-progressive-ac` | Disable `QPROGRESSIVE_AC` for VarDCT JXL (including `--jpeg-transcoding`) when `--progressive` is enabled. Ignored when `--progressive` is off or for Modular JXL. Disabling both DC and AC is a no-op for VarDCT JXL. |
 | `--avif-speed 0..10` | Set encoder speed for still and animated AVIF (default `6`, `0` is slowest; libaom treats `9` and `10` identically). |
 | `--avif-chroma 444\|420\|422` | Set color sampling for still and animated AVIF. Omit to keep defaults (`4:4:4` for animation, original sampling for preserved still AVIF). Lossless AVIF only accepts `444`. Monochrome, alpha, and gain-map planes keep their own sampling. |
 | `--threads N` | Set the codec CPU budget per conversion (`0` for automatic selection). |

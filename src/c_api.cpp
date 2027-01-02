@@ -469,6 +469,10 @@ void apply_quality_key(jxrc::Quality& q, const std::string& k, const JsonValue& 
         q.jxl_xyb = v.as_bool("jxlXyb");
     } else if (k == "progressive") {
         q.progressive = v.as_bool("progressive");
+    } else if (k == "jxlProgressiveDc" || k == "jxl_progressive_dc") {
+        q.jxl_progressive_dc = v.as_bool("jxlProgressiveDc");
+    } else if (k == "jxlProgressiveAc" || k == "jxl_progressive_ac") {
+        q.jxl_progressive_ac = v.as_bool("jxlProgressiveAc");
     } else {
         throw std::invalid_argument("Unknown quality option: " + k);
     }
@@ -509,7 +513,9 @@ jxrc::Options parse_options_json(const char* options_json) {
                    k == "avifSpeed" || k == "avif_speed" ||
                    k == "avifChroma" || k == "avif_chroma" ||
                    k == "jxlXyb" || k == "jxl_xyb" ||
-                   k == "progressive") {
+                   k == "progressive" ||
+                   k == "jxlProgressiveDc" || k == "jxl_progressive_dc" ||
+                   k == "jxlProgressiveAc" || k == "jxl_progressive_ac") {
             apply_quality_key(o.quality, k, v, preset_explicit, custom_triggered);
         } else if (k == "raw") {
             for (const auto& [rk, rv] : v.as_object("raw")) {

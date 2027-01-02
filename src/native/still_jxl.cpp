@@ -195,8 +195,10 @@ static int encode_jxl_pixels(unsigned w, unsigned h, JxlPixels frame_pixels, uhd
         if (!compression || keep_icc || gain_modular) {
             if (JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_RESPONSIVE, 1) != JXL_ENC_SUCCESS) return -63;
         } else {
-            if (JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_QPROGRESSIVE_AC, 1) != JXL_ENC_SUCCESS ||
-                JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC, 1) != JXL_ENC_SUCCESS) return -63;
+            if ((quality.jxl_progressive_ac &&
+                 JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_QPROGRESSIVE_AC, 1) != JXL_ENC_SUCCESS) ||
+                (quality.jxl_progressive_dc &&
+                 JxlEncoderFrameSettingsSetOption(frame, JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC, 1) != JXL_ENC_SUCCESS)) return -63;
         }
     }
     // libjxl 0.12's weighted predictor can overflow its signed residual when
@@ -464,7 +466,7 @@ int encode_jxl_source(unsigned w, unsigned h, const void* rgba, bool sixteen,
 }
 
 int transcode_jpeg(const uint8_t* data, size_t size, const char* path, bool keep_exif, int effort, bool progressive,
-                   const std::vector<uint8_t>* gain_map_box) {
+                   const std::vector<uint8_t>* gain_map_box, bool progressive_dc, bool progressive_ac) {
     auto encoder = JxlEncoderMake(nullptr);
     auto runner = JxlThreadParallelRunnerMake(nullptr, jxrc_limit_threads(std::min(4u,std::max(1u,std::thread::hardware_concurrency()))));
     if (!encoder || !runner || JxlEncoderSetParallelRunner(encoder.get(),JxlThreadParallelRunner,runner.get())!=JXL_ENC_SUCCESS ||
@@ -477,9 +479,13 @@ int transcode_jpeg(const uint8_t* data, size_t size, const char* path, bool keep
     auto* frame=JxlEncoderFrameSettingsCreate(encoder.get(),nullptr);
     if (!frame || JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_JPEG_KEEP_EXIF,keep_exif?1:0)!=JXL_ENC_SUCCESS ||
         (effort && JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_EFFORT,effort)!=JXL_ENC_SUCCESS) ||
-        (progressive && (JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_QPROGRESSIVE_AC,1)!=JXL_ENC_SUCCESS ||
-                         JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC,1)!=JXL_ENC_SUCCESS)) ||
-        JxlEncoderAddJPEGFrame(frame,data,size)!=JXL_ENC_SUCCESS) return -68;
+        (progressive && ((progressive_ac && JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_QPROGRESSIVE_AC,1)!=JXL_ENC_SUCCESS) ||
+                         (progressive_dc && JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC,1)!=JXL_ENC_SUCCESS)))) return -68;
+    if (JxlEncoderAddJPEGFrame(frame,data,size)!=JXL_ENC_SUCCESS) {
+        std::fprintf(stderr, "JPEG transcoding failed in libjxl (error %d): input JPEG may be corrupt, non-standard, or unsupported\n",
+                     static_cast<int>(JxlEncoderGetError(encoder.get())));
+        return -68;
+    }
     // CloseBoxes must follow AddJPEGFrame because libjxl queues Exif/xml/jbrd boxes inside it.
     JxlEncoderCloseInput(encoder.get());
     return write_jxl_output(encoder.get(),path);

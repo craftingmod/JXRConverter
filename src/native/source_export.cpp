@@ -1080,7 +1080,8 @@ int jpeg_bytes_primary(const uint8_t* data, size_t size) {
 } // namespace
 
 int transcode_jpeg_gain_map(const uint8_t* data, size_t size, const char* path, bool keep_exif,
-                            int effort, bool progressive, int* out_info) try {
+                            int effort, bool progressive, int* out_info,
+                            bool progressive_dc, bool progressive_ac) try {
     if (!data || !size || !path || !out_info) return -80;
     Uhdr decoder(uhdr_create_decoder(), uhdr_release_decoder);
     if (!decoder) return -80;
@@ -1176,7 +1177,8 @@ int transcode_jpeg_gain_map(const uint8_t* data, size_t size, const char* path, 
     const bool keep_tail = size > base->data_sz && (size - base->data_sz) <= kJxlMaxJbrdTailData;
     rc = transcode_jpeg(keep_tail ? data : static_cast<const uint8_t*>(base->data),
                         keep_tail ? size : base->data_sz,
-                        path, keep_exif, effort, progressive, &jhgm_box);
+                        path, keep_exif, effort, progressive, &jhgm_box,
+                        progressive_dc, progressive_ac);
     if (rc != 0) return rc;
 
     out_info[0] = base_info.width;

@@ -29,6 +29,8 @@ Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, av
   --jxl-distance 0..3           Custom JXL distance (selects custom preset)
   --no-jxl-xyb                 Keep embedded ICC profiles in lossy JXL source exports
   --progressive                Enable progressive encoding for JPEG, JXL and AVIF
+  --no-jxl-progressive-dc      Disable PROGRESSIVE_DC for VarDCT JXL when --progressive is set
+  --no-jxl-progressive-ac      Disable QPROGRESSIVE_AC for VarDCT JXL when --progressive is set
   --jxl-effort 1..10            Custom JXL encoder effort (selects custom preset)
   --avif-depth 8|10|12          Custom AVIF maximum depth (selects custom preset)
   --avif-speed 0..10            AVIF encoder speed, slowest to fastest (default: 6)
@@ -255,6 +257,8 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--jxl-distance"){o.quality.jxl_distance=number(value());cur->custom=true;}
         else if(arg=="--no-jxl-xyb")o.quality.jxl_xyb=false;
         else if(arg=="--progressive")o.quality.progressive=true;
+        else if(arg=="--no-jxl-progressive-dc")o.quality.jxl_progressive_dc=false;
+        else if(arg=="--no-jxl-progressive-ac")o.quality.jxl_progressive_ac=false;
         else if(arg=="--jxl-effort") {
             const int effort=integer(value());
             if(effort<1||effort>10)throw std::invalid_argument("JXL effort must be between 1 and 10");

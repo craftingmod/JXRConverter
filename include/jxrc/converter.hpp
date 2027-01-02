@@ -52,6 +52,8 @@ struct Quality {
     AvifChroma avif_chroma = AvifChroma::automatic;
     bool jxl_xyb = true; // Allow equivalent sRGB and Display P3 ICC profiles to use lossy XYB.
     bool progressive = false; // Enable progressive encoding for JPEG, JXL, and layered AVIF.
+    bool jxl_progressive_dc = true; // Enable PROGRESSIVE_DC for VarDCT JXL when progressive is true.
+    bool jxl_progressive_ac = true; // Enable QPROGRESSIVE_AC for VarDCT JXL when progressive is true.
 };
 enum class RawHdrMode { source, boost, custom };
 struct RawControls {

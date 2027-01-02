@@ -1137,6 +1137,8 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
     q.transparency_background_white=white_background(o);q.remove_alpha=remove_alpha(o);
     q.jxl_xyb=o.quality.jxl_xyb;
     q.progressive=o.quality.progressive;
+    q.jxl_progressive_dc=o.quality.jxl_progressive_dc;
+    q.jxl_progressive_ac=o.quality.jxl_progressive_ac;
     q.png_bits=o.quality.png_depth;q.png_auto_bits=o.quality.auto_bit_depth;
     // A changed base cannot reuse the original gain map. Reconstruct both
     // renditions for an explicit gain-map target unless the user opted out.
@@ -1223,8 +1225,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
             if(gainmap||is_uhdr_image(const_cast<uint8_t*>(bytes.data()),static_cast<int>(bytes.size()))==1) {
                 rc=transcode_jpeg_gain_map(bytes.data(),bytes.size(),path.c_str(),o.keep_exif,
                                            o.quality.preset==Preset::custom?o.quality.jxl_effort:0,
-                                           o.quality.progressive,info);
-                require(rc==1,"JPEG gain-map coefficient transcoding failed (codec "+std::to_string(rc)+")");
+                                           o.quality.progressive,info,
+                                           o.quality.jxl_progressive_dc,o.quality.jxl_progressive_ac);
+                require(rc==1,"JPEG gain-map coefficient transcoding failed (codec "+std::to_string(rc)+")"+
+                    (rc==-68?"; input JPEG may be corrupt, non-standard, or unsupported for lossless transcoding (disable --jpeg-transcoding to decode and re-encode)":""));
             } else {
                 const auto parser=decode_jpeg(bytes.data(),bytes.size(),true);
                 require(!parser.cmyk,"CMYK JPEG coefficient transcoding is unsupported; disable Lossless JPEG transcoding to preserve CMYK samples in JXL");
@@ -1232,8 +1236,10 @@ Result ConversionSession::run(const std::filesystem::path& output,const Options&
                 if(parser.orientation>=5)std::swap(info[0],info[1]);
                 rc=transcode_jpeg(bytes.data(),bytes.size(),path.c_str(),o.keep_exif,
                                   o.quality.preset==Preset::custom?o.quality.jxl_effort:0,
-                                  o.quality.progressive);
-                require(rc==0,"JPEG coefficient transcoding failed (codec "+std::to_string(rc)+")");
+                                  o.quality.progressive,nullptr,
+                                  o.quality.jxl_progressive_dc,o.quality.jxl_progressive_ac);
+                require(rc==0,"JPEG coefficient transcoding failed (codec "+std::to_string(rc)+")"+
+                    (rc==-68?"; input JPEG may be corrupt, non-standard, or unsupported for lossless transcoding (disable --jpeg-transcoding to decode and re-encode)":""));
                 rc=1;
             }
         } else if(jxl_reconstruct_jpeg) {
