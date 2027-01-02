@@ -973,12 +973,17 @@ export function App() {
 
       <header class="topbar">
         <div class="brand">
-          <div class="brand-identity">
+          <a
+            class="brand-identity"
+            href="https://github.com/craftingmod/JXRConverter"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
             <span class="brand-mark" aria-hidden="true">
               <img src={appIconUrl} alt="" width="34" height="34" />
             </span>
             <h1>Yuuka</h1>
-          </div>
+          </a>
           <span class="subtitle">
             {t.subtitle}
             {engineInfo ? ` · v${engineInfo.version}` : ""}
