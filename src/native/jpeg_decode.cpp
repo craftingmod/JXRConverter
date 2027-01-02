@@ -177,6 +177,47 @@ int encode_cmyk_jpeg(unsigned w,unsigned h,const uint8_t* pixels,const StillSour
     return wrote&&closed?1:-83;
 }
 
+bool normalize_jpeg_coefficients(const uint8_t* data,size_t size,std::vector<uint8_t>& out) {
+    out.clear();
+    if(!data||!size)return false;
+    auto dec=std::make_unique<JpegState>();
+    auto enc=std::make_unique<JpegWriter>();
+    auto& src=dec->decoder;
+    auto& dst=enc->encoder;
+    src.err=jpeg_std_error(&dec->error);dec->error.error_exit=jpeg_failure;src.client_data=dec.get();
+    dst.err=jpeg_std_error(&enc->error);enc->error.error_exit=jpeg_write_failure;dst.client_data=enc.get();
+    if(setjmp(dec->jump)||setjmp(enc->jump)) {
+        out.clear();
+        return false;
+    }
+    jpeg_create_decompress(&src);
+    jpeg_mem_src(&src,data,size);
+    jpeg_save_markers(&src,JPEG_APP0+1,0xffff);
+    jpeg_save_markers(&src,JPEG_APP0+2,0xffff);
+    if(jpeg_read_header(&src,TRUE)!=JPEG_HEADER_OK)return false;
+    if(src.data_precision!=8||src.jpeg_color_space==JCS_CMYK||src.jpeg_color_space==JCS_YCCK||
+       !src.image_width||!src.image_height||!fits_working_image(src.image_width,src.image_height)) {
+        return false;
+    }
+    jvirt_barray_ptr* coeffs=jpeg_read_coefficients(&src);
+    if(!coeffs)return false;
+    jpeg_create_compress(&dst);
+    jpeg_mem_dest(&dst,&enc->mem_data,&enc->mem_size);
+    jpeg_copy_critical_parameters(&src,&dst);
+    dst.optimize_coding=FALSE;
+    jpeg_write_coefficients(&dst,coeffs);
+    for(auto* marker=src.marker_list;marker;marker=marker->next) {
+        const bool is_exif=marker->marker==JPEG_APP0+1&&marker->data_length>=6&&!std::memcmp(marker->data,"Exif\0\0",6);
+        const bool is_icc=marker->marker==JPEG_APP0+2&&marker->data_length>=14&&!std::memcmp(marker->data,"ICC_PROFILE\0",12);
+        if(is_exif||is_icc)jpeg_write_marker(&dst,marker->marker,marker->data,marker->data_length);
+    }
+    jpeg_finish_compress(&dst);
+    jpeg_finish_decompress(&src);
+    if(!enc->mem_data||!enc->mem_size)return false;
+    out.assign(enc->mem_data,enc->mem_data+enc->mem_size);
+    return true;
+}
+
 struct JpegStripDecoder::Impl {
     jpeg_decompress_struct decoder{};
     jpeg_error_mgr error{};

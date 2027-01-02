@@ -651,6 +651,8 @@ jxrc::Options parse_options_json(const char* options_json) {
             o.threads = v.as_uint("threads");
         } else if (k == "jpegTranscoding" || k == "jpeg_transcoding") {
             o.jpeg_transcoding = v.as_bool("jpegTranscoding");
+        } else if (k == "jpegTranscodingFallback" || k == "jpeg_transcoding_fallback") {
+            o.jpeg_transcoding_fallback = v.as_bool("jpegTranscodingFallback");
         } else if (k == "transparencyBackground" || k == "transparency_background") {
             o.transparency_background = parse_transparency_bg(v.as_string("transparencyBackground"));
         } else if (k == "keepExif" || k == "keep_exif") {

@@ -112,6 +112,7 @@ struct Options {
     FlipMode flip = FlipMode::none; // Process mode: flip applied after crop and rotate.
     unsigned threads = 0; // Per-conversion codec budget; 0 uses automatic defaults.
     bool jpeg_transcoding = false; // Eligible SDR JPEG coefficients to JXL, without exposure/resizing.
+    bool jpeg_transcoding_fallback = false; // On strict libjxl failure, normalize DCT coefficients with libjpeg-turbo and retry.
     TransparencyBackground transparency_background = TransparencyBackground::black; // Background for JPEG; remove_alpha choices flatten every format in linear light.
     bool keep_exif = false;
     bool overwrite = false;

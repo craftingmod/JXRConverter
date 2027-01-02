@@ -42,6 +42,7 @@ Targets: jpeg, jpeg-gainmap, jxl, jxl-linear, jxl-scrgb, jxl-pq, jxl-gainmap, av
                                 quality=1..100, depth=8|10|12, channels=auto|rgb|mono,
                                 jxl-mode=auto|modular|xyb|non-xyb)
   --jpeg-transcoding           Lossless JPEG <-> JXL transcoding (gain maps stored at -d 0 in jhgm; requires jbrd for JXL -> JPEG)
+  --jpeg-transcoding-fallback  Retry failed JPEG -> JXL transcoding via lossless DCT coefficient normalization (keeps Exif/ICC/pixels; drops non-standard tail bytes)
   --threads 0..65535            Per-conversion CPU budget; 0 = automatic
   --keep-exif                   Keep source EXIF where supported
   --transparency-background white|black|white-remove-alpha|black-remove-alpha
@@ -275,6 +276,7 @@ int run(const std::vector<std::string>& argv) {
         else if(arg=="--downsize-gainmap"){o.quality.downsize_gainmap=true;cur->custom=true;}
         else if(arg=="--gain-map"){parse_gain_map(value(),o.gain_map);}
         else if(arg=="--jpeg-transcoding")o.jpeg_transcoding=true;
+        else if(arg=="--jpeg-transcoding-fallback")o.jpeg_transcoding_fallback=true;
         else if(arg=="--threads"){int n=integer(value());if(n<0)throw std::invalid_argument("threads must be nonnegative");o.threads=unsigned(n);}
         else if(arg=="--transparency-background")o.transparency_background=choice<jxrc::TransparencyBackground>(value(),{{"black",jxrc::TransparencyBackground::black},{"white",jxrc::TransparencyBackground::white},{"white-remove-alpha",jxrc::TransparencyBackground::white_remove_alpha},{"black-remove-alpha",jxrc::TransparencyBackground::black_remove_alpha}});
         else if(arg=="--keep-exif")o.keep_exif=true;

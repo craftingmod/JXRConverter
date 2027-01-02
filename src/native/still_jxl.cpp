@@ -1,4 +1,5 @@
 #include "still_gamma.h"
+#include "codec_api.h"
 #include "output_file.h"
 #include "image_size.h"
 #include "image_orientation.h"
@@ -466,7 +467,7 @@ int encode_jxl_source(unsigned w, unsigned h, const void* rgba, bool sixteen,
 }
 
 int transcode_jpeg(const uint8_t* data, size_t size, const char* path, bool keep_exif, int effort, bool progressive,
-                   const std::vector<uint8_t>* gain_map_box, bool progressive_dc, bool progressive_ac) {
+                   const std::vector<uint8_t>* gain_map_box, bool progressive_dc, bool progressive_ac, bool fallback) {
     auto encoder = JxlEncoderMake(nullptr);
     auto runner = JxlThreadParallelRunnerMake(nullptr, jxrc_limit_threads(std::min(4u,std::max(1u,std::thread::hardware_concurrency()))));
     if (!encoder || !runner || JxlEncoderSetParallelRunner(encoder.get(),JxlThreadParallelRunner,runner.get())!=JXL_ENC_SUCCESS ||
@@ -482,9 +483,19 @@ int transcode_jpeg(const uint8_t* data, size_t size, const char* path, bool keep
         (progressive && ((progressive_ac && JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_QPROGRESSIVE_AC,1)!=JXL_ENC_SUCCESS) ||
                          (progressive_dc && JxlEncoderFrameSettingsSetOption(frame,JXL_ENC_FRAME_SETTING_PROGRESSIVE_DC,1)!=JXL_ENC_SUCCESS)))) return -68;
     if (JxlEncoderAddJPEGFrame(frame,data,size)!=JXL_ENC_SUCCESS) {
-        std::fprintf(stderr, "JPEG transcoding failed in libjxl (error %d): input JPEG may be corrupt, non-standard, or unsupported\n",
-                     static_cast<int>(JxlEncoderGetError(encoder.get())));
-        return -68;
+        const auto err = static_cast<int>(JxlEncoderGetError(encoder.get()));
+        if (!fallback) {
+            std::fprintf(stderr, "JPEG transcoding failed in libjxl (error %d): input JPEG may be corrupt, non-standard, or unsupported\n", err);
+            return -68;
+        }
+        std::fprintf(stderr, "JPEG transcoding failed in libjxl (error %d); retrying via lossless DCT coefficient normalization\n", err);
+        std::vector<uint8_t> normalized;
+        if (!normalize_jpeg_coefficients(data, size, normalized)) {
+            std::fprintf(stderr, "JPEG DCT coefficient normalization failed\n");
+            return -68;
+        }
+        return transcode_jpeg(normalized.data(), normalized.size(), path, keep_exif, effort, progressive,
+                              gain_map_box, progressive_dc, progressive_ac, false);
     }
     // CloseBoxes must follow AddJPEGFrame because libjxl queues Exif/xml/jbrd boxes inside it.
     JxlEncoderCloseInput(encoder.get());
