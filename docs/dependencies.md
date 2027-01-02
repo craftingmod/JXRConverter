@@ -8,7 +8,7 @@ copy cannot override the selected release.
 |---|---|---|
 | Ultra HDR | 2.0.2 | [Release](https://github.com/google/libultrahdr/releases/tag/v2.0.2) |
 | libjpeg-turbo | 3.2.1 | [Release](https://github.com/libjpeg-turbo/libjpeg-turbo/releases/tag/3.2.1) |
-| libjxl | 0.12.0 | [Release](https://github.com/libjxl/libjxl/releases/tag/v0.12.0) |
+| libjxl | 0.13.0 | [Release](https://github.com/libjxl/libjxl/releases/tag/v0.13.0) |
 | libaom | 3.15.3 | [Tag](https://aomedia.googlesource.com/aom/+/refs/tags/v3.15.3) |
 | libavif | 1.4.2 | [Release](https://github.com/AOMediaCodec/libavif/releases/tag/v1.4.2) |
 | libheif | 1.23.7 | [Release](https://github.com/strukturag/libheif/releases/tag/v1.23.7) |

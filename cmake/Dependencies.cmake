@@ -235,7 +235,7 @@ endif()
 # stb has no release tags; pin its upstream revision (stb_image 2.30).
 jxrc_source(stb https://github.com/nothings/stb.git 003501f6d7a8668ce8b6d875e34dd97ad0d5d5b5)
 
-jxrc_source(libjxl https://github.com/libjxl/libjxl.git v0.12.0)
+jxrc_source(libjxl https://github.com/libjxl/libjxl.git v0.13.0)
 foreach(flag TOOLS DEVTOOLS BENCHMARK EXAMPLES MANPAGES JNI OPENEXR SJPEG TCMALLOC FUZZERS DOXYGEN)
     set(JPEGXL_ENABLE_${flag} OFF CACHE BOOL "" FORCE)
 endforeach()

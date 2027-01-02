@@ -22,11 +22,71 @@ function(jxrc_jxl_source file)
 endfunction()
 
 # The global tree and token passes use only the prepared Modular streams.
-jxrc_jxl_source(enc_frame "/*do_color=*/cparams.modular_mode));" [=[/*do_color=*/cparams.modular_mode));
+# Also avoid allocating unused RGB planes and release JPEG/VarDCT coefficient
+# buffers and per-group AC tokens as soon as later stages no longer read them.
+jxrc_jxl_source(enc_frame
+    "/*do_color=*/cparams.modular_mode));" [=[/*do_color=*/cparams.modular_mode));
     if (cparams.modular_mode && !enc_state.streaming_mode) {
       color = Image3F();
       extra_channels.clear();
-    }]=])
+    }]=]
+    [=[  // Allocating a large enough image avoids a copy when padding.
+  JXL_ASSIGN_OR_RETURN(
+      Image3F color,
+      Image3F::Create(memory_manager, RoundUpToBlockDim(patch_rect.xsize()),
+                      RoundUpToBlockDim(patch_rect.ysize())));
+  JXL_RETURN_IF_ERROR(color.ShrinkTo(patch_rect.xsize(), patch_rect.ysize()));]=]
+    [=[  // Allocating a large enough image avoids a copy when padding.
+  Image3F color;
+  if (!jpeg_data) {
+    JXL_ASSIGN_OR_RETURN(
+        color,
+        Image3F::Create(memory_manager, RoundUpToBlockDim(patch_rect.xsize()),
+                        RoundUpToBlockDim(patch_rect.ysize())));
+    JXL_RETURN_IF_ERROR(color.ShrinkTo(patch_rect.xsize(), patch_rect.ysize()));
+  }]=]
+    "group_rect = Rect(color);"
+    "group_rect = jpeg_data ? Rect(0, 0, patch_rect.xsize(), patch_rect.ysize()) : Rect(color);"
+    [=[      JXL_RETURN_IF_ERROR(ComputeJPEGTranscodingData(
+          *jpeg_data, frame_header, pool, &enc_modular, &enc_state));]=]
+    [=[      JXL_RETURN_IF_ERROR(ComputeJPEGTranscodingData(
+          *jpeg_data, frame_header, pool, &enc_modular, &enc_state));
+      for (auto& comp : const_cast<jpeg::JPEGData*>(jpeg_data)->components) {
+        std::vector<jpeg::coeff_t>().swap(comp.coeffs);
+      }]=]
+    [=[    JXL_RETURN_IF_ERROR(
+        TokenizeAllCoefficients(frame_header, pool, &enc_state));]=]
+    [=[    JXL_RETURN_IF_ERROR(
+        TokenizeAllCoefficients(frame_header, pool, &enc_state));
+    enc_state.coeffs.clear();]=]
+    [=[      if (frame_header.encoding == FrameEncoding::kVarDCT) {
+        JXL_RETURN_IF_ERROR(EncodeGroupTokenizedCoefficients(
+            group_index, i, enc_state->histogram_idx[group_index], *enc_state,
+            ac_group_code(i, group_index), my_aux_out));
+      }]=]
+    [=[      if (frame_header.encoding == FrameEncoding::kVarDCT) {
+        JXL_RETURN_IF_ERROR(EncodeGroupTokenizedCoefficients(
+            group_index, i, enc_state->histogram_idx[group_index], *enc_state,
+            ac_group_code(i, group_index), my_aux_out));
+        std::vector<Token>().swap(enc_state->passes[i].ac_tokens[group_index]);
+      }]=])
+
+# Avoid reserving worst-case AC token capacity for every DCT coefficient slot
+# up front, and release unused vector capacity once a group is tokenized.
+jxrc_jxl_source(enc_entropy_coder
+    "output->reserve(3 * xsize_blocks * ysize_blocks * kDCTBlockSize);"
+    "output->reserve(xsize_blocks * ysize_blocks * 16);"
+    [=[        offset[c] += size;
+      }
+    }
+  }
+  return true;]=]
+    [=[        offset[c] += size;
+      }
+    }
+  }
+  output->shrink_to_fit();
+  return true;]=])
 
 # EncodeStream tests channel.empty() even after tokenization. Keep the
 # descriptors, but release each worker's planes once its tokens are complete.
