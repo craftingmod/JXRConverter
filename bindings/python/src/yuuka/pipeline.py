@@ -485,9 +485,14 @@ class YuukaPipeline:
         """Preserve or strip EXIF metadata."""
         return self._derive({"keepExif": bool(enabled)})
 
-    def jpeg_transcoding(self, enabled: bool = True) -> YuukaPipeline:
+    def jpeg_transcoding(
+        self, enabled: bool = True, *, fallback: bool | None = None
+    ) -> YuukaPipeline:
         """Enable or disable lossless JPEG transcoding where applicable."""
-        return self._derive({"jpegTranscoding": bool(enabled)})
+        updates: dict[str, Any] = {"jpegTranscoding": bool(enabled)}
+        if fallback is not None:
+            updates["jpegTranscodingFallback"] = bool(fallback)
+        return self._derive(updates)
 
     def raw(
         self,
@@ -631,6 +636,7 @@ class YuukaPipeline:
         xyb: bool | None = None,
         downsize_gainmap: bool | None = None,
         jpeg_transcoding: bool | None = None,
+        jpeg_transcoding_fallback: bool | None = None,
         progressive: bool | None = None,
     ) -> YuukaPipeline:
         """Encode output as JPEG XL."""
@@ -656,6 +662,8 @@ class YuukaPipeline:
             updates["jxlXyb"] = xyb
         if jpeg_transcoding is not None:
             updates["jpegTranscoding"] = jpeg_transcoding
+        if jpeg_transcoding_fallback is not None:
+            updates["jpegTranscodingFallback"] = jpeg_transcoding_fallback
         if progressive is not None:
             updates["progressive"] = progressive
         return self._derive(
