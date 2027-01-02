@@ -3,7 +3,14 @@ import path from "node:path"
 
 const ROOT = import.meta.dir
 const DIST_DIR = path.join(ROOT, "dist")
-const WASM_FILES = ["index.mjs", "jxrc.mjs", "jxrc.wasm", "worker.mjs"] as const
+const WASM_FILES = [
+  "index.mjs",
+  "jxrc.mjs",
+  "jxrc.wasm",
+  "jxrc_raw.mjs",
+  "jxrc_raw.wasm",
+  "worker.mjs",
+] as const
 
 function resolveWasmDir(): string | null {
   const candidates = [

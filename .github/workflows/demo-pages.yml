@@ -45,6 +45,9 @@ jobs:
           bun install --frozen-lockfile
           bun run typecheck
           bun run build
+          ls -lh dist/jxrc
+          test -f dist/jxrc/jxrc.wasm
+          test -f dist/jxrc/jxrc_raw.wasm
 
       - name: Deploy to Cloudflare Workers
         uses: cloudflare/wrangler-action@v3

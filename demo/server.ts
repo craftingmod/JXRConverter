@@ -2,7 +2,14 @@ import { existsSync } from "node:fs"
 import path from "node:path"
 
 const ROOT = import.meta.dir
-const WASM_FILES = new Set(["index.mjs", "jxrc.mjs", "jxrc.wasm", "worker.mjs"])
+const WASM_FILES = new Set([
+  "index.mjs",
+  "jxrc.mjs",
+  "jxrc.wasm",
+  "jxrc_raw.mjs",
+  "jxrc_raw.wasm",
+  "worker.mjs",
+])
 
 const ISOLATION_HEADERS: Record<string, string> = {
   "Cross-Origin-Opener-Policy": "same-origin",
