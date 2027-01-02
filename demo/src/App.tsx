@@ -1,6 +1,55 @@
+import {
+  Check,
+  Download,
+  FolderOpen,
+  FolderPlus,
+  Globe,
+  ImagePlus,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-preact"
 import { useEffect, useRef, useState } from "preact/hooks"
+import appIconUrl from "../../assets/icons/jxrconverter.svg"
 import { JxrcWebClient, MIME_BY_TARGET, type EngineInfo } from "./converter"
+import { detectLang, MESSAGES, type Lang, type Messages } from "./i18n"
+import {
+  clearOutputDirHandle,
+  clearStoredImages,
+  deleteStoredImage,
+  loadOutputDirHandle,
+  loadPreferences,
+  loadStoredImages,
+  saveOutputDirHandle,
+  savePreferences,
+  saveStoredImage,
+} from "./storage"
 import { buildZip } from "./zip"
+
+type PermissionStateLike = "granted" | "denied" | "prompt"
+
+interface DirectoryHandleLike extends FileSystemDirectoryHandle {
+  queryPermission?: (descriptor: { mode: "read" | "readwrite" }) => Promise<PermissionStateLike>
+  requestPermission?: (descriptor: { mode: "read" | "readwrite" }) => Promise<PermissionStateLike>
+}
+
+interface WindowWithDirectoryPicker extends Window {
+  showDirectoryPicker?: (options?: {
+    id?: string
+    mode?: "read" | "readwrite"
+  }) => Promise<DirectoryHandleLike>
+}
+
+function isDirectoryPickerSupported(): boolean {
+  return typeof window !== "undefined" && typeof (window as WindowWithDirectoryPicker).showDirectoryPicker === "function"
+}
+
+function createItemId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `img-${crypto.randomUUID()}`
+  }
+  return `img-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+}
 
 type TargetId =
   | "avif-gainmap"
@@ -182,8 +231,9 @@ interface ConvertedOutput {
   label: string
   fileName: string
   mime: string
-  data: Uint8Array
-  url: string
+  data: Uint8Array | null
+  url: string | null
+  savedToDir: boolean
   size: number
   elapsedMs: number
 }
@@ -216,7 +266,7 @@ function stripExt(name: string): string {
   return idx > 0 ? name.slice(0, idx) : name
 }
 
-function rgbaToBlobUrl(data: Uint8Array, width: number, height: number): Promise<string | null> {
+function rgbaToBlob(data: Uint8Array, width: number, height: number): Promise<Blob | null> {
   return new Promise((resolve) => {
     const canvas = document.createElement("canvas")
     canvas.width = width
@@ -229,17 +279,15 @@ function rgbaToBlobUrl(data: Uint8Array, width: number, height: number): Promise
     const copy = new Uint8ClampedArray(data.byteLength)
     copy.set(data)
     ctx.putImageData(new ImageData(copy, width, height), 0, 0)
-    canvas.toBlob(
-      (blob) => resolve(blob ? URL.createObjectURL(blob) : null),
-      "image/webp",
-      0.85,
-    )
+    canvas.toBlob((blob) => resolve(blob), "image/webp", 0.85)
   })
 }
 
 function revokeItemUrls(item: ImageItem) {
   if (item.previewUrl) URL.revokeObjectURL(item.previewUrl)
-  for (const out of item.outputs) URL.revokeObjectURL(out.url)
+  for (const out of item.outputs) {
+    if (out.url) URL.revokeObjectURL(out.url)
+  }
 }
 
 function buildOutputFileName(
@@ -274,11 +322,45 @@ function dedupeFileName(name: string, used: Set<string>): string {
   return unique
 }
 
+function getVariantLabel(id: TargetId, t: Messages): string {
+  switch (id) {
+    case "avif-gainmap":
+    case "jxl-gainmap":
+    case "jpeg-gainmap":
+      return t.variantGainMap
+    case "avif":
+    case "png":
+      return t.variantSdrSource
+    case "avif-pq":
+    case "jxl-pq":
+    case "png-pq":
+      return t.variantPq
+    case "avif-hlg":
+    case "jxl-hlg":
+    case "png-hlg":
+      return t.variantHlg
+    case "jxl":
+    case "jpeg":
+    case "webp":
+      return t.variantSdr
+    case "jxl-linear":
+      return t.variantLinearHdr
+    case "jxl-scrgb":
+      return t.variantScRgbHdr
+  }
+}
+
+function getVariantHint(id: TargetId, t: Messages): string | undefined {
+  if (id === "avif-gainmap") return t.hintGainMapCompat
+  if (id === "jpeg") return t.hintToneMap
+  return undefined
+}
+
 export function App() {
   const clientRef = useRef<JxrcWebClient | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const itemsRef = useRef<ImageItem[]>([])
-  const idSeqRef = useRef(1)
+  const clearVersionRef = useRef(0)
   const dragDepthRef = useRef(0)
 
   const [engineInfo, setEngineInfo] = useState<EngineInfo | null>(null)
@@ -291,16 +373,116 @@ export function App() {
   const [converting, setConverting] = useState(false)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
   const [globalError, setGlobalError] = useState<string | null>(null)
+  const [outputDirHandle, setOutputDirHandle] = useState<DirectoryHandleLike | null>(null)
+  const [lang, setLang] = useState<Lang>(() => detectLang())
+  const [prefsLoaded, setPrefsLoaded] = useState(false)
 
+  const t = MESSAGES[lang]
   const isolated = typeof self !== "undefined" && Boolean(self.crossOriginIsolated)
+  const canPickDirectory = isDirectoryPickerSupported()
 
   useEffect(() => {
     itemsRef.current = items
   }, [items])
 
   useEffect(() => {
-    clientRef.current = new JxrcWebClient("/jxrc")
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = lang
+    }
+  }, [lang])
+
+  useEffect(() => {
+    const prefs = loadPreferences()
+    if (prefs.lang === "ko" || prefs.lang === "en") {
+      setLang(prefs.lang)
+    }
+    if (Array.isArray(prefs.selectedTargets)) {
+      const valid = prefs.selectedTargets.filter((id): id is TargetId =>
+        ALL_VARIANTS.has(id as TargetId),
+      )
+      setSelectedTargets(valid)
+    }
+    if (typeof prefs.maxEdge === "number" && Number.isFinite(prefs.maxEdge) && prefs.maxEdge >= 0) {
+      setMaxEdge(prefs.maxEdge)
+    }
+    setPrefsLoaded(true)
+  }, [])
+
+  useEffect(() => {
+    if (!prefsLoaded) return
+    savePreferences({ selectedTargets, maxEdge, lang })
+  }, [prefsLoaded, selectedTargets, maxEdge, lang])
+
+  useEffect(() => {
+    if (!canPickDirectory) return
+    let cancelled = false
+    void loadOutputDirHandle()
+      .then((handle) => {
+        if (!cancelled && handle) {
+          setOutputDirHandle(handle as DirectoryHandleLike)
+        }
+      })
+      .catch(() => {
+        // Ignore IndexedDB handle restore errors
+      })
     return () => {
+      cancelled = true
+    }
+  }, [canPickDirectory])
+
+  useEffect(() => {
+    clientRef.current = new JxrcWebClient("/jxrc")
+    let cancelled = false
+    const startClearVersion = clearVersionRef.current
+
+    void loadStoredImages()
+      .then(async (records) => {
+        if (cancelled || records.length === 0 || clearVersionRef.current !== startClearVersion) {
+          return
+        }
+        const restored: ImageItem[] = []
+        for (const rec of records) {
+          const bytes = new Uint8Array(await rec.bytes.arrayBuffer())
+          if (cancelled || clearVersionRef.current !== startClearVersion) {
+            for (const it of restored) revokeItemUrls(it)
+            return
+          }
+          const previewUrl = rec.previewBlob ? URL.createObjectURL(rec.previewBlob) : null
+          restored.push({
+            id: rec.id,
+            name: rec.name,
+            bytes,
+            size: rec.size,
+            width: rec.width,
+            height: rec.height,
+            isHdr: rec.isHdr,
+            hasGainMap: rec.hasGainMap,
+            tooLarge: rec.tooLarge,
+            previewUrl,
+            status: "ready",
+            statusText: null,
+            error: null,
+            outputs: [],
+          })
+        }
+        setItems((prev) => {
+          const existing = new Set(prev.map((it) => it.id))
+          const unique = restored.filter((it) => {
+            if (existing.has(it.id)) {
+              revokeItemUrls(it)
+              return false
+            }
+            return true
+          })
+          return [...unique, ...prev]
+        })
+      })
+      .catch(() => {
+        // Ignore IndexedDB unavailability (e.g. private browsing restrictions)
+      })
+
+    return () => {
+      cancelled = true
       for (const item of itemsRef.current) revokeItemUrls(item)
       clientRef.current?.dispose()
       clientRef.current = null
@@ -319,7 +501,7 @@ export function App() {
 
   async function ensureEngine(): Promise<JxrcWebClient> {
     const client = clientRef.current
-    if (!client) throw new Error("클라이언트가 준비되지 않았습니다.")
+    if (!client) throw new Error(t.clientNotReady)
     if (!engineInfo) {
       const info = await client.ready()
       setEngineInfo(info)
@@ -333,7 +515,7 @@ export function App() {
     setGlobalError(null)
 
     const placeholders: ImageItem[] = files.map((file) => ({
-      id: `img-${idSeqRef.current++}`,
+      id: createItemId(),
       name: file.name,
       bytes: new Uint8Array(0),
       size: file.size,
@@ -344,7 +526,7 @@ export function App() {
       tooLarge: false,
       previewUrl: null,
       status: "loading",
-      statusText: "분석 중…",
+      statusText: t.analyzing,
       error: null,
       outputs: [],
     }))
@@ -374,27 +556,48 @@ export function App() {
         const mp = w && h ? (w * h) / 1_000_000 : null
         const tooLarge = mp !== null && mp > MAX_BROWSER_MEGAPIXELS
 
+        let previewBlob: Blob | null = null
         let previewUrl: string | null = null
         if (!tooLarge) {
           const preview = await client.preview(bytes, 384)
           const pw = typeof preview.info.width === "number" ? preview.info.width : 0
           const ph = typeof preview.info.height === "number" ? preview.info.height : 0
           if (pw > 0 && ph > 0) {
-            previewUrl = await rgbaToBlobUrl(preview.data, pw, ph)
+            previewBlob = await rgbaToBlob(preview.data, pw, ph)
+            previewUrl = previewBlob ? URL.createObjectURL(previewBlob) : null
           }
         }
+
+        const isHdr = Boolean(info.hdr)
+        const hasGainMap = Boolean(info.gainmap)
 
         updateItem(placeholder.id, {
           bytes,
           width: w,
           height: h,
-          isHdr: Boolean(info.hdr),
-          hasGainMap: Boolean(info.gainmap),
+          isHdr,
+          hasGainMap,
           tooLarge,
           previewUrl,
           status: "ready",
           statusText: null,
           error: null,
+        })
+
+        void saveStoredImage({
+          id: placeholder.id,
+          name: file.name,
+          size: file.size,
+          width: w,
+          height: h,
+          isHdr,
+          hasGainMap,
+          tooLarge,
+          bytes: new Blob([bytes]),
+          previewBlob,
+          createdAt: Date.now() + i,
+        }).catch(() => {
+          // Ignore quota / persistence failures so in-memory usage still works
         })
       } catch (err) {
         updateItem(placeholder.id, {
@@ -412,13 +615,16 @@ export function App() {
       if (target) revokeItemUrls(target)
       return prev.filter((it) => it.id !== id)
     })
+    void deleteStoredImage(id).catch(() => {})
   }
 
   function clearAll() {
+    clearVersionRef.current++
     for (const item of itemsRef.current) revokeItemUrls(item)
     setItems([])
     setProgress(null)
     setGlobalError(null)
+    void clearStoredImages().catch(() => {})
   }
 
   function toggleTarget(id: TargetId) {
@@ -437,15 +643,68 @@ export function App() {
     fileInputRef.current?.click()
   }
 
+  async function pickOutputDirectory() {
+    const picker = (window as WindowWithDirectoryPicker).showDirectoryPicker
+    if (!picker) return
+    setGlobalError(null)
+    try {
+      const handle = await picker({ id: "jxrc-output", mode: "readwrite" })
+      setOutputDirHandle(handle)
+      void saveOutputDirHandle(handle).catch(() => {})
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return
+      setGlobalError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  async function ensureDirPermission(dir: DirectoryHandleLike): Promise<boolean> {
+    if (typeof dir.queryPermission === "function") {
+      const status = await dir.queryPermission({ mode: "readwrite" })
+      if (status === "granted") return true
+    }
+    if (typeof dir.requestPermission === "function") {
+      const status = await dir.requestPermission({ mode: "readwrite" })
+      return status === "granted"
+    }
+    return true
+  }
+
+  async function writeFileToDirectory(
+    dir: DirectoryHandleLike,
+    fileName: string,
+    data: Uint8Array,
+  ): Promise<void> {
+    const fileHandle = await dir.getFileHandle(fileName, { create: true })
+    const writable = await fileHandle.createWritable()
+    await writable.write(new Blob([new Uint8Array(data)]))
+    await writable.close()
+  }
+
   async function handleConvertAll() {
     const targets = selectedTargets
     const queue = itemsRef.current.filter((it) => it.bytes.byteLength > 0 && it.status !== "loading")
     if (queue.length === 0 || targets.length === 0 || converting) return
 
     setGlobalError(null)
+
+    const targetDir = outputDirHandle
+    if (targetDir) {
+      try {
+        const granted = await ensureDirPermission(targetDir)
+        if (!granted) {
+          setGlobalError(t.dirPermissionDenied)
+          return
+        }
+      } catch (err) {
+        setGlobalError(err instanceof Error ? err.message : String(err))
+        return
+      }
+    }
+
     setConverting(true)
     const totalJobs = queue.length * targets.length
     let doneJobs = 0
+    const usedDirNames = new Set<string>()
     setProgress({ done: 0, total: totalJobs })
 
     let client: JxrcWebClient
@@ -459,10 +718,12 @@ export function App() {
     }
 
     for (const item of queue) {
-      for (const old of item.outputs) URL.revokeObjectURL(old.url)
+      for (const old of item.outputs) {
+        if (old.url) URL.revokeObjectURL(old.url)
+      }
       updateItem(item.id, {
         status: "converting",
-        statusText: `변환 중 (0/${targets.length})`,
+        statusText: t.convertingProgress(0, targets.length),
         error: null,
         outputs: [],
       })
@@ -479,7 +740,7 @@ export function App() {
           if (!entry) continue
           const meta = MIME_BY_TARGET[targetId] ?? { mime: "application/octet-stream", ext: "bin" }
           updateItem(item.id, {
-            statusText: `${entry.group.name} 변환 중 (${idx + 1}/${targets.length})`,
+            statusText: t.convertingFormat(entry.group.name, idx + 1, targets.length),
           })
           try {
             const started = performance.now()
@@ -489,17 +750,36 @@ export function App() {
             })
             const elapsedMs = Math.round(performance.now() - started)
             const data = new Uint8Array(result.data)
-            const blob = new Blob([data], { type: meta.mime })
-            nextOutputs.push({
-              targetId,
-              label: `${entry.group.name}${targets.length > 1 ? ` · ${entry.variant.label}` : ""}`,
-              fileName: buildOutputFileName(item.name, targetId, targets),
-              mime: meta.mime,
-              data,
-              url: URL.createObjectURL(blob),
-              size: data.byteLength,
-              elapsedMs,
-            })
+            const baseFileName = buildOutputFileName(item.name, targetId, targets)
+
+            if (targetDir) {
+              const uniqueName = dedupeFileName(baseFileName, usedDirNames)
+              await writeFileToDirectory(targetDir, uniqueName, data)
+              nextOutputs.push({
+                targetId,
+                label: `${entry.group.name}${targets.length > 1 ? ` · ${entry.variant.label}` : ""}`,
+                fileName: uniqueName,
+                mime: meta.mime,
+                data: null,
+                url: null,
+                savedToDir: true,
+                size: data.byteLength,
+                elapsedMs,
+              })
+            } else {
+              const blob = new Blob([data], { type: meta.mime })
+              nextOutputs.push({
+                targetId,
+                label: `${entry.group.name}${targets.length > 1 ? ` · ${entry.variant.label}` : ""}`,
+                fileName: baseFileName,
+                mime: meta.mime,
+                data,
+                url: URL.createObjectURL(blob),
+                savedToDir: false,
+                size: data.byteLength,
+                elapsedMs,
+              })
+            }
           } catch (err) {
             failures.push(
               `${entry.group.name}: ${err instanceof Error ? err.message : String(err)}`,
@@ -528,14 +808,14 @@ export function App() {
           status: "done",
           statusText: null,
           outputs: nextOutputs,
-          error: `일부 실패: ${failures.join(" / ")}`,
+          error: t.partialFailure(failures.join(" / ")),
         })
       } else {
         updateItem(item.id, {
           status: "error",
           statusText: null,
           outputs: [],
-          error: failures.join(" / ") || "변환에 실패했습니다.",
+          error: failures.join(" / ") || t.conversionFailed,
         })
       }
     }
@@ -545,17 +825,15 @@ export function App() {
 
   function handleDownloadZip() {
     const usedNames = new Set<string>()
-    const entries = itemsRef.current.flatMap((item) =>
-      item.outputs.map((out) => ({
-        name: dedupeFileName(out.fileName, usedNames),
-        data: out.data,
-      })),
+    const downloadable = itemsRef.current.flatMap((item) =>
+      item.outputs.filter((out): out is ConvertedOutput & { data: Uint8Array; url: string } =>
+        Boolean(out.data && out.url),
+      ),
     )
-    if (entries.length === 0) return
+    if (downloadable.length === 0) return
 
-    if (entries.length === 1) {
-      const only = itemsRef.current.flatMap((i) => i.outputs)[0]
-      if (!only) return
+    if (downloadable.length === 1) {
+      const only = downloadable[0]!
       const a = document.createElement("a")
       a.href = only.url
       a.download = only.fileName
@@ -563,6 +841,10 @@ export function App() {
       return
     }
 
+    const entries = downloadable.map((out) => ({
+      name: dedupeFileName(out.fileName, usedNames),
+      data: out.data,
+    }))
     const zipBlob = buildZip(entries)
     const zipUrl = URL.createObjectURL(zipBlob)
     const a = document.createElement("a")
@@ -574,7 +856,10 @@ export function App() {
 
   const readyCount = items.filter((it) => it.bytes.byteLength > 0 && it.status !== "loading").length
   const totalPlannedOutputs = readyCount * selectedTargets.length
-  const completedOutputs = items.reduce((sum, it) => sum + it.outputs.length, 0)
+  const downloadableOutputs = items.reduce(
+    (sum, it) => sum + it.outputs.filter((out) => Boolean(out.data && out.url)).length,
+    0,
+  )
   const hasLargeImage = items.some((it) => it.tooLarge)
 
   return (
@@ -617,36 +902,66 @@ export function App() {
 
       <header class="topbar">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="18" height="18" rx="4" />
-              <circle cx="8.5" cy="8.5" r="1.75" />
-              <path d="M21 15l-4.5-4.5L6 21" />
-            </svg>
-          </span>
-          <h1>JXRConverter</h1>
+          <a
+            class="brand-link"
+            href="https://github.com/zmz125000/JXRConverter"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            <span class="brand-mark" aria-hidden="true">
+              <img src={appIconUrl} alt="" width="34" height="34" />
+            </span>
+            <h1>JXRConverter</h1>
+          </a>
           <span class="subtitle">
-            브라우저 로컬 HDR 이미지 변환
+            {t.subtitle}
             {engineInfo ? ` · v${engineInfo.version}` : ""}
           </span>
         </div>
 
         <div class="topbar-actions">
+          <button
+            type="button"
+            class="btn ghost lang-btn"
+            aria-label={lang === "ko" ? "Switch to English" : "한국어로 전환"}
+            title={lang === "ko" ? "Switch to English" : "한국어로 전환"}
+            onClick={() => setLang((prev) => (prev === "ko" ? "en" : "ko"))}
+          >
+            <Globe size={15} strokeWidth={1.9} aria-hidden="true" />
+            <span class="lang-code">{lang === "ko" ? "EN" : "KO"}</span>
+          </button>
           {items.length > 0 && (
-            <button class="btn ghost" disabled={converting} onClick={clearAll}>
-              목록 비우기
+            <button
+              type="button"
+              class="btn ghost danger-ghost"
+              aria-label={t.clearList}
+              title={t.clearList}
+              disabled={converting}
+              onClick={clearAll}
+            >
+              <Trash2 size={16} strokeWidth={1.9} aria-hidden="true" />
+              <span class="btn-label">{t.clearList}</span>
             </button>
           )}
-          <button class="btn secondary" disabled={converting} onClick={openFilePicker}>
-            + 이미지 추가
+          <button
+            type="button"
+            class="btn secondary"
+            aria-label={t.addImages}
+            title={t.addImages}
+            disabled={converting}
+            onClick={openFilePicker}
+          >
+            <ImagePlus size={16} strokeWidth={1.9} aria-hidden="true" />
+            <span class="btn-label">{t.addImages}</span>
           </button>
         </div>
       </header>
 
       {!isolated && (
         <div class="banner warn">
-          Cross-Origin Isolation 헤더(COOP/COEP)가 비활성화되어 변환 엔진이 동작하지 않을 수 있습니다.{" "}
-          <code>bun run dev</code> 또는 <code>_headers</code>가 적용된 환경에서 열어 주세요.
+          {t.isolationWarnBefore}{" "}
+          <code>bun run dev</code> {t.isolationWarnOr} <code>_headers</code>
+          {lang === "ko" ? t.isolationWarnAfter : ` ${t.isolationWarnAfter}`}
         </div>
       )}
 
@@ -662,10 +977,10 @@ export function App() {
               onClick={openFilePicker}
             >
               <span class="drop-icon" aria-hidden="true">
-                +
+                <ImagePlus size={22} strokeWidth={1.75} />
               </span>
-              <strong>이미지를 여기에 끌어다 놓거나 클릭해서 추가</strong>
-              <span class="drop-hint">JXR · AVIF · JXL · HEIF · PNG · JPEG · WebP · EXR · HDR · RAW</span>
+              <strong>{t.dropTitle}</strong>
+              <span class="drop-hint">{t.dropHint}</span>
             </button>
           ) : (
             <div class="image-grid">
@@ -680,10 +995,10 @@ export function App() {
                       ) : (
                         <div class="thumb-placeholder">
                           {item.status === "loading"
-                            ? "불러오는 중…"
+                            ? t.loadingThumb
                             : item.tooLarge
-                              ? "고해상도 (미리보기 생략)"
-                              : "미리보기 없음"}
+                              ? t.tooLargeThumb
+                              : t.noPreview}
                         </div>
                       )}
 
@@ -696,11 +1011,11 @@ export function App() {
                       <button
                         type="button"
                         class="remove-btn"
-                        aria-label={`${item.name} 제거`}
+                        aria-label={t.removeLabel(item.name)}
                         disabled={converting && item.status === "converting"}
                         onClick={() => removeItem(item.id)}
                       >
-                        ×
+                        <X size={14} strokeWidth={2.2} aria-hidden="true" />
                       </button>
                     </div>
 
@@ -714,10 +1029,10 @@ export function App() {
                       </div>
 
                       {item.status === "loading" && (
-                        <div class="card-status muted">{item.statusText ?? "분석 중…"}</div>
+                        <div class="card-status muted">{item.statusText ?? t.analyzing}</div>
                       )}
                       {item.status === "converting" && (
-                        <div class="card-status accent">{item.statusText ?? "변환 중…"}</div>
+                        <div class="card-status accent">{item.statusText ?? t.converting}</div>
                       )}
                       {item.error && (
                         <div class="card-status error" title={item.error}>
@@ -727,18 +1042,36 @@ export function App() {
 
                       {item.outputs.length > 0 && (
                         <div class="output-chips">
-                          {item.outputs.map((out) => (
-                            <a
-                              key={out.targetId}
-                              class="output-chip"
-                              href={out.url}
-                              download={out.fileName}
-                              title={`${out.fileName} (${formatBytes(out.size)}, ${out.elapsedMs}ms)`}
-                            >
-                              <span>{out.label}</span>
-                              <span class="chip-size">{formatBytes(out.size)}</span>
-                            </a>
-                          ))}
+                          {item.outputs.map((out) =>
+                            out.savedToDir || !out.url ? (
+                              <span
+                                key={out.targetId}
+                                class="output-chip saved"
+                                title={t.savedToDirTooltip(
+                                  out.fileName,
+                                  formatBytes(out.size),
+                                  out.elapsedMs,
+                                )}
+                              >
+                                <span>{out.label}</span>
+                                <span class="chip-size">
+                                  {formatBytes(out.size)}
+                                  <Check size={11} strokeWidth={2.5} aria-hidden="true" />
+                                </span>
+                              </span>
+                            ) : (
+                              <a
+                                key={out.targetId}
+                                class="output-chip"
+                                href={out.url}
+                                download={out.fileName}
+                                title={`${out.fileName} (${formatBytes(out.size)}, ${out.elapsedMs}ms)`}
+                              >
+                                <span>{out.label}</span>
+                                <span class="chip-size">{formatBytes(out.size)}</span>
+                              </a>
+                            ),
+                          )}
                         </div>
                       )}
                     </div>
@@ -752,22 +1085,24 @@ export function App() {
                 disabled={converting}
                 onClick={openFilePicker}
               >
-                <span class="add-tile-plus">+</span>
-                <span>이미지 추가</span>
+                <span class="add-tile-plus" aria-hidden="true">
+                  <Plus size={20} strokeWidth={1.8} />
+                </span>
+                <span>{t.addImages}</span>
               </button>
             </div>
           )}
 
           {dragging && (
             <div class="drag-overlay">
-              <span>여기에 놓아 이미지를 추가하세요</span>
+              <span>{t.dragOverlay}</span>
             </div>
           )}
         </main>
 
         <aside class="panel">
           <div class="panel-header">
-            <h2>변환 포맷</h2>
+            <h2>{t.formatsTitle}</h2>
             {selectedTargets.length > 0 && (
               <button
                 type="button"
@@ -775,7 +1110,7 @@ export function App() {
                 disabled={converting}
                 onClick={() => setSelectedTargets([])}
               >
-                선택 해제
+                {t.clearSelection}
               </button>
             )}
           </div>
@@ -786,6 +1121,7 @@ export function App() {
               const checkedCount = allIds.filter((id) => selectedTargets.includes(id)).length
               const expanded = expandedGroups.includes(group.id)
               const hasExtras = group.extras.length > 0
+              const primaryHint = getVariantHint(group.primary.id, t)
 
               return (
                 <section
@@ -801,10 +1137,8 @@ export function App() {
                         onChange={() => toggleTarget(group.primary.id)}
                       />
                       <span class="group-name">{group.name}</span>
-                      <span class="variant-label">{group.primary.label}</span>
-                      {group.primary.hint && (
-                        <span class="variant-hint">{group.primary.hint}</span>
-                      )}
+                      <span class="variant-label">{getVariantLabel(group.primary.id, t)}</span>
+                      {primaryHint && <span class="variant-hint">{primaryHint}</span>}
                     </label>
 
                     <div class="group-right">
@@ -818,7 +1152,7 @@ export function App() {
                           aria-expanded={expanded}
                           onClick={() => toggleGroupExpand(group.id)}
                         >
-                          {expanded ? "접기" : "HDR"}
+                          {expanded ? t.collapse : t.hdrExtras}
                         </button>
                       )}
                     </div>
@@ -834,7 +1168,7 @@ export function App() {
                             disabled={converting}
                             onChange={() => toggleTarget(extra.id)}
                           />
-                          <span>{extra.label}</span>
+                          <span>{getVariantLabel(extra.id, t)}</span>
                         </label>
                       ))}
                     </div>
@@ -851,22 +1185,18 @@ export function App() {
               aria-expanded={optionsOpen || hasLargeImage}
               onClick={() => setOptionsOpen((v) => !v)}
             >
-              <span>크기 제한 (선택)</span>
-              <span class="options-summary">{maxEdge > 0 ? `${maxEdge}px` : "원본"}</span>
+              <span>{t.sizeLimit}</span>
+              <span class="options-summary">{maxEdge > 0 ? `${maxEdge}px` : t.original}</span>
             </button>
 
             {(optionsOpen || hasLargeImage) && (
               <div class="options-body">
-                {hasLargeImage && (
-                  <p class="options-note">
-                    50 MP 초과 이미지가 있어 브라우저 메모리 보호를 위해 리사이즈를 권장합니다.
-                  </p>
-                )}
+                {hasLargeImage && <p class="options-note">{t.largeImageNote}</p>}
                 <div class="edge-pills">
                   {[
                     { value: 2048, label: "2048px" },
                     { value: 4096, label: "4096px" },
-                    { value: 0, label: "원본" },
+                    { value: 0, label: t.original },
                   ].map((opt) => (
                     <button
                       key={opt.value}
@@ -884,12 +1214,52 @@ export function App() {
           </div>
 
           <div class="panel-footer">
+            {canPickDirectory && (
+              <div class="dir-picker-row">
+                {outputDirHandle ? (
+                  <div class="dir-active">
+                    <button
+                      type="button"
+                      class="dir-name-btn"
+                      disabled={converting}
+                      title={t.changeDirTooltip(outputDirHandle.name)}
+                      onClick={() => void pickOutputDirectory()}
+                    >
+                      <FolderOpen size={14} strokeWidth={1.9} aria-hidden="true" />
+                      <span>{outputDirHandle.name}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="link-btn"
+                      disabled={converting}
+                      onClick={() => {
+                        setOutputDirHandle(null)
+                        void clearOutputDirHandle().catch(() => {})
+                      }}
+                    >
+                      {t.releaseDir}
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    class="dir-picker-btn"
+                    disabled={converting}
+                    onClick={() => void pickOutputDirectory()}
+                  >
+                    <FolderPlus size={14} strokeWidth={1.9} aria-hidden="true" />
+                    <span>{t.pickDir}</span>
+                  </button>
+                )}
+              </div>
+            )}
+
             <div class="summary-line">
               {readyCount === 0
-                ? "이미지를 추가해 주세요"
+                ? t.summaryEmpty
                 : selectedTargets.length === 0
-                  ? "포맷을 1개 이상 선택해 주세요"
-                  : `이미지 ${readyCount}장 × 포맷 ${selectedTargets.length}개 = ${totalPlannedOutputs}개 파일`}
+                  ? t.summaryNoFormat
+                  : t.summaryReady(readyCount, selectedTargets.length, totalPlannedOutputs)}
             </div>
 
             {converting && progress && (
@@ -910,24 +1280,35 @@ export function App() {
               onClick={() => void handleConvertAll()}
             >
               {converting && progress
-                ? `변환 중… (${progress.done}/${progress.total})`
-                : "변환 시작"}
+                ? t.convertingButton(progress.done, progress.total)
+                : t.startConvert}
             </button>
 
-            {completedOutputs > 0 && !converting && (
+            {downloadableOutputs > 0 && !converting && (
               <button
                 type="button"
                 class="btn secondary full"
                 onClick={handleDownloadZip}
               >
-                {completedOutputs === 1
-                  ? "파일 다운로드"
-                  : `ZIP 다운로드 (${completedOutputs}개)`}
+                <Download size={15} strokeWidth={1.9} aria-hidden="true" />
+                <span>
+                  {downloadableOutputs === 1
+                    ? t.downloadFile
+                    : t.downloadZip(downloadableOutputs)}
+                </span>
               </button>
             )}
           </div>
         </aside>
       </div>
+
+      <footer class="app-footer">
+        <p>
+          {t.footerMobile}
+          <span class="footer-sep" aria-hidden="true"> · </span>
+          {t.footerErrors}
+        </p>
+      </footer>
     </div>
   )
 }

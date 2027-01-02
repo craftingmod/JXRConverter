@@ -8,6 +8,7 @@
     "typecheck": "bun check"
   },
   "dependencies": {
+    "lucide-preact": "^1.98.0",
     "preact": "^11.3.0"
   },
   "devDependencies": {

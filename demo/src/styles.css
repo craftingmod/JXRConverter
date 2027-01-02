@@ -93,18 +93,32 @@ input {
   flex-wrap: wrap;
 }
 
+.brand-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: inherit;
+  text-decoration: none;
+  transition: opacity 0.14s ease;
+}
+
+.brand-link:hover {
+  opacity: 0.82;
+}
+
 .brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: var(--surface-pure);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow-sm);
-  color: var(--text-2);
+  width: 34px;
+  height: 34px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
+}
+
+.brand-mark img {
+  width: 100%;
+  height: 100%;
+  display: block;
 }
 
 h1 {
@@ -134,6 +148,7 @@ h2 {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  flex-shrink: 0;
 }
 
 /* Banners */
@@ -432,7 +447,19 @@ h2 {
   border-color: #a8cfb8;
 }
 
+.output-chip.saved {
+  cursor: default;
+}
+
+.output-chip.saved:hover {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+}
+
 .chip-size {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.2rem;
   font-weight: 500;
   opacity: 0.78;
 }
@@ -461,8 +488,9 @@ h2 {
 }
 
 .add-tile-plus {
-  font-size: 1.45rem;
-  font-weight: 300;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   line-height: 1;
 }
 
@@ -742,6 +770,82 @@ h2 {
   gap: 0.55rem;
 }
 
+.dir-picker-row {
+  display: flex;
+}
+
+.dir-picker-btn {
+  width: 100%;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px dashed var(--border-strong);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 0.76rem;
+  font-weight: 550;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+
+.dir-picker-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--surface-pure);
+}
+
+.dir-picker-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dir-active {
+  width: 100%;
+  min-height: 32px;
+  padding: 0 0.65rem;
+  border-radius: 9px;
+  border: 1px solid var(--ok-border);
+  background: var(--ok-soft);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.dir-name-btn {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: none;
+  padding: 0;
+  text-align: left;
+  color: var(--ok);
+  font-size: 0.76rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
+}
+
+.dir-name-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dir-name-btn svg {
+  flex-shrink: 0;
+}
+
+.dir-name-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 .summary-line {
   font-size: 0.77rem;
   color: var(--muted);
@@ -768,6 +872,7 @@ h2 {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 0.4rem;
   height: 38px;
   padding: 0 1rem;
   border-radius: 999px;
@@ -775,12 +880,18 @@ h2 {
   font-size: 0.84rem;
   font-weight: 600;
   letter-spacing: -0.01em;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition:
     background 0.14s ease,
     border-color 0.14s ease,
     color 0.14s ease,
     box-shadow 0.14s ease;
+}
+
+.btn svg {
+  flex-shrink: 0;
 }
 
 .btn.full {
@@ -832,9 +943,44 @@ h2 {
   background: var(--surface-alt);
 }
 
+.btn.ghost.danger-ghost:hover:not(:disabled) {
+  color: var(--err);
+  background: var(--err-soft);
+}
+
+.btn.lang-btn {
+  height: 36px;
+  padding: 0 0.7rem;
+  gap: 0.3rem;
+  font-size: 0.76rem;
+}
+
+.lang-code {
+  letter-spacing: 0.02em;
+}
+
 .btn.ghost:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+/* Disclaimer footer */
+.app-footer {
+  margin-top: auto;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border);
+  text-align: center;
+  color: var(--muted);
+  font-size: 0.74rem;
+  line-height: 1.5;
+}
+
+.app-footer p {
+  margin: 0;
+}
+
+.footer-sep {
+  opacity: 0.6;
 }
 
 @media (max-width: 860px) {
@@ -852,5 +998,22 @@ h2 {
 
   .panel {
     position: static;
+  }
+}
+
+@media (max-width: 640px) {
+  .topbar-actions .btn {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+  }
+
+  .topbar-actions .btn.lang-btn {
+    width: auto;
+    padding: 0 0.6rem;
+  }
+
+  .topbar-actions .btn .btn-label {
+    display: none;
   }
 }
