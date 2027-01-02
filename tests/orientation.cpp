@@ -1,6 +1,8 @@
 #include "image_orientation.h"
+#include "area_filter.h"
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -95,6 +97,51 @@ void test_compose_orientation() {
     }
 }
 
+void test_streaming_area_resizer() {
+    const struct { unsigned sw, sh, dw, dh, strip; } cases[] = {
+        {65, 43, 17, 11, 3},
+        {100, 80, 33, 27, 7},
+        {128, 96, 128, 48, 16},
+        {300, 210, 64, 45, 19},
+    };
+    for (const auto& tc : cases) {
+        std::vector<float> src(size_t(tc.sw) * tc.sh * 4);
+        uint64_t state = uint64_t(tc.sw) * 7919ull ^ uint64_t(tc.sh) * 104729ull;
+        for (size_t i = 0; i < size_t(tc.sw) * tc.sh; ++i) {
+            for (unsigned c = 0; c < 4; ++c) {
+                state = state * 6364136223846793005ull + 1442695040888963407ull;
+                const float v = float(double(state >> 40) / double(1ull << 24));
+                src[i * 4 + c] = (c == 3) ? (0.1f + 0.9f * v) : (v * 4.f);
+            }
+        }
+        LinearAreaFilter ref(tc.sw, tc.sh, tc.dw, tc.dh, 1.f);
+        for (unsigned y = 0; y < tc.sh; ++y) {
+            ref.add(0, y, tc.sw, src.data() + size_t(y) * tc.sw * 4);
+        }
+        std::vector<float> expected;
+        ref.finish(expected);
+
+        StreamingAreaResizer resizer(tc.sw, tc.sh, tc.dw, tc.dh);
+        auto read_src = [&](unsigned y0, unsigned rows, std::vector<float>& out) {
+            out.assign(src.data() + size_t(y0) * tc.sw * 4,
+                       src.data() + size_t(y0 + rows) * tc.sw * 4);
+            return true;
+        };
+        std::vector<float> got(size_t(tc.dw) * tc.dh * 4);
+        std::vector<float> chunk;
+        for (unsigned y0 = 0; y0 < tc.dh; y0 += tc.strip) {
+            const unsigned rows = std::min(tc.strip, tc.dh - y0);
+            assert(resizer.read_strip(y0, rows, chunk, read_src));
+            std::copy(chunk.begin(), chunk.end(), got.begin() + size_t(y0) * tc.dw * 4);
+        }
+        float max_diff = 0.f;
+        for (size_t i = 0; i < got.size(); ++i) {
+            max_diff = std::max(max_diff, std::abs(got[i] - expected[i]));
+        }
+        assert(max_diff < 1e-5f);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -110,6 +157,7 @@ int main() {
         test_case<float>(w, h, 4);
     }
     test_compose_orientation();
+    test_streaming_area_resizer();
     std::cout << "orientation tests passed\n";
     return 0;
 }

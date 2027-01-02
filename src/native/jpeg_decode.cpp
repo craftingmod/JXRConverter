@@ -1,8 +1,11 @@
 #include "output_file.h"
 #include "image_size.h"
 #include "raster_resize.h"
+#include "hdr_parallel.h"
 #include "skcms.h"
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cstdio>
 #include <jpeglib.h>
 #include <csetjmp>
@@ -172,4 +175,146 @@ int encode_cmyk_jpeg(unsigned w,unsigned h,const uint8_t* pixels,const StillSour
     const bool wrote=std::ferror(state->file)==0;
     const bool closed=std::fclose(state->file)==0;state->file=nullptr;
     return wrote&&closed?1:-83;
+}
+
+struct JpegStripDecoder::Impl {
+    jpeg_decompress_struct decoder{};
+    jpeg_error_mgr error{};
+    std::jmp_buf jump;
+    char message[JMSG_LENGTH_MAX]{};
+    bool created = false;
+    bool started = false;
+    RegularImage meta;
+    RasterTransform transform;
+    uhdr_color_gamut_t gamut = UHDR_CG_BT_709;
+    bool has_icc = false;
+    std::array<float, 256> srgb_lut{};
+    mutable std::vector<uint8_t> raw_strip;
+    mutable std::vector<uint8_t> skip_row;
+    static void error_exit(j_common_ptr info) {
+        auto* state = static_cast<Impl*>(info->client_data);
+        info->err->format_message(info, state->message);
+        std::longjmp(state->jump, 1);
+    }
+    ~Impl() {
+        if (created) jpeg_destroy_decompress(&decoder);
+    }
+};
+
+JpegStripDecoder::JpegStripDecoder() = default;
+JpegStripDecoder::~JpegStripDecoder() = default;
+JpegStripDecoder::JpegStripDecoder(JpegStripDecoder&&) noexcept = default;
+JpegStripDecoder& JpegStripDecoder::operator=(JpegStripDecoder&&) noexcept = default;
+
+bool JpegStripDecoder::init(const uint8_t* data, size_t size, std::vector<uint8_t>* out_exif) {
+    impl_.reset();
+    if (!data || !size) return false;
+    auto state = std::make_unique<Impl>();
+    state->decoder.err = jpeg_std_error(&state->error);
+    state->error.error_exit = Impl::error_exit;
+    state->decoder.client_data = state.get();
+    if (setjmp(state->jump)) return false;
+    jpeg_create_decompress(&state->decoder);
+    state->created = true;
+    jpeg_mem_src(&state->decoder, data, size);
+    jpeg_save_markers(&state->decoder, JPEG_APP0 + 1, 0xffff);
+    if (jpeg_read_header(&state->decoder, TRUE) != JPEG_HEADER_OK) return false;
+    state->meta.format = "JPEG";
+    state->meta.width = state->decoder.image_width;
+    state->meta.height = state->decoder.image_height;
+    state->meta.gray = state->decoder.num_components == 1;
+    state->meta.cmyk = state->decoder.jpeg_color_space == JCS_CMYK || state->decoder.jpeg_color_space == JCS_YCCK;
+    if (state->meta.cmyk || state->decoder.data_precision != 8 ||
+        !state->meta.width || !state->meta.height ||
+        !fits_working_image(state->meta.width, state->meta.height)) {
+        return false;
+    }
+    state->meta.icc = source_jpeg_icc(data, size);
+    for (auto* marker = state->decoder.marker_list; marker; marker = marker->next) {
+        if (marker->data_length >= 6 && !std::memcmp(marker->data, "Exif\0\0", 6)) {
+            state->meta.exif.assign(marker->data + 6, marker->data + marker->data_length);
+            break;
+        }
+    }
+    state->meta.orientation = regular_orientation(state->meta.exif);
+    if (state->meta.orientation < 1 || state->meta.orientation > 8) return false;
+    if (out_exif) *out_exif = state->meta.exif;
+    if (!state->meta.icc.empty()) {
+        try {
+            state->transform.prepare(state->meta, state->gamut);
+            state->has_icc = true;
+        } catch (...) {
+            return false;
+        }
+    } else {
+        state->gamut = UHDR_CG_BT_709;
+        state->has_icc = false;
+        const skcms_TransferFunction* srgb = skcms_sRGB_TransferFunction();
+        for (unsigned i = 0; i < 256; ++i) {
+            state->srgb_lut[i] = skcms_TransferFunction_eval(srgb, i / 255.f);
+        }
+    }
+    state->decoder.out_color_space = JCS_EXT_RGBA;
+    jpeg_start_decompress(&state->decoder);
+    state->started = true;
+    state->meta.width = state->decoder.output_width;
+    state->meta.height = state->decoder.output_height;
+    impl_ = std::move(state);
+    return true;
+}
+
+unsigned JpegStripDecoder::width() const { return impl_ ? impl_->meta.width : 0; }
+unsigned JpegStripDecoder::height() const { return impl_ ? impl_->meta.height : 0; }
+unsigned JpegStripDecoder::orientation() const { return impl_ ? impl_->meta.orientation : 1; }
+uhdr_color_gamut_t JpegStripDecoder::gamut() const { return impl_ ? impl_->gamut : UHDR_CG_BT_709; }
+
+bool JpegStripDecoder::read_strip(unsigned y0, unsigned rows, std::vector<float>& strip) const {
+    if (!impl_ || !impl_->started || !rows) return false;
+    auto& s = *impl_;
+    if (y0 >= s.meta.height || rows > s.meta.height - y0) return false;
+    if (y0 < s.decoder.output_scanline) return false;
+    if (setjmp(s.jump)) return false;
+    const size_t row_bytes = size_t(s.meta.width) * 4;
+    if (s.decoder.output_scanline < y0) {
+        s.skip_row.resize(row_bytes);
+        while (s.decoder.output_scanline < y0) {
+            JSAMPROW row = s.skip_row.data();
+            if (jpeg_read_scanlines(&s.decoder, &row, 1) != 1) return false;
+        }
+    }
+    s.raw_strip.resize(row_bytes * rows);
+    for (unsigned dy = 0; dy < rows; ++dy) {
+        JSAMPROW row = s.raw_strip.data() + size_t(dy) * row_bytes;
+        if (jpeg_read_scanlines(&s.decoder, &row, 1) != 1) return false;
+    }
+    strip.resize(row_bytes * rows);
+    const unsigned w = s.meta.width;
+    const unsigned jobs = hdr_pixel_jobs(size_t(w) * rows);
+    if (!s.has_icc) {
+        hdr_parallel_pixels(rows, jobs, [&](size_t begin, size_t end, unsigned) {
+            for (size_t dy = begin; dy < end; ++dy) {
+                const uint8_t* src = s.raw_strip.data() + dy * row_bytes;
+                float* dst = strip.data() + dy * row_bytes;
+                for (unsigned x = 0; x < w; ++x) {
+                    const size_t i = size_t(x) * 4;
+                    dst[i + 0] = s.srgb_lut[src[i + 0]];
+                    dst[i + 1] = s.srgb_lut[src[i + 1]];
+                    dst[i + 2] = s.srgb_lut[src[i + 2]];
+                    dst[i + 3] = 1.f;
+                }
+            }
+        });
+    } else {
+        std::atomic_bool ok{true};
+        hdr_parallel_pixels(rows, jobs, [&](size_t begin, size_t end, unsigned) {
+            const size_t offset = begin * row_bytes;
+            const size_t count = (end - begin) * w;
+            if (!skcms_Transform(s.raw_strip.data() + offset, skcms_PixelFormat_RGBA_8888, skcms_AlphaFormat_Unpremul, &s.transform.source,
+                                 strip.data() + offset, skcms_PixelFormat_RGBA_ffff, skcms_AlphaFormat_Unpremul, &s.transform.destination, count)) {
+                ok = false;
+            }
+        });
+        if (!ok) return false;
+    }
+    return true;
 }

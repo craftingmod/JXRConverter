@@ -1064,3 +1064,129 @@ int encode_avif_gain_map_streaming(
 
     return write_avif(image.get(), path, quality);
 }
+
+int encode_avif_streaming(
+    unsigned w, unsigned h, uhdr_color_gamut_t gamut, int mode, const char* path,
+    StillEncodeQuality quality,
+    const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& strip)>& read_strip,
+    const std::function<void()>& release_source,
+    bool source_opaque, unsigned orientation) {
+    if (!path || !read_strip || !w || !h || !fits_working_image(w, h) ||
+        (mode != 0 && mode != 1 && mode != 3)) return -70;
+    const size_t pixels = size_t(w) * h;
+    const bool pq = mode == 1;
+    const bool hlg = mode == 3;
+    const unsigned depth = quality.avif_depth();
+    const unsigned maximum = (1u << depth) - 1;
+    auto image = make_image(w, h, depth, gamut, pq, quality);
+    if (!image) return -71;
+    if (hlg) image->transferCharacteristics = AVIF_TRANSFER_CHARACTERISTICS_HLG;
+    if (!pq && !hlg) {
+        image->transferCharacteristics = static_cast<avifTransferCharacteristics>(still_gamma::cicp(quality.image_gamma));
+    }
+    const bool omit_alpha = source_opaque || quality.remove_alpha;
+    if (avifImageAllocatePlanes(image.get(), AVIF_PLANES_YUV | (omit_alpha ? 0 : AVIF_PLANES_A)) != AVIF_RESULT_OK) {
+        return -75;
+    }
+
+    constexpr unsigned kStripRows = 64u;
+    const size_t max_strip_samples = size_t(w) * std::min(h, kStripRows) * 4;
+    std::vector<uint16_t> strip16(depth > 8 ? max_strip_samples : 0);
+    std::vector<uint8_t> strip8(depth == 8 ? max_strip_samples : 0);
+    std::vector<float> src_strip;
+    std::array<float, 8> peaks{};
+    std::array<double, 8> averages{};
+    std::array<double, 8> hlg_peaks{}, hlg_sums{};
+    std::array<uint8_t, 8> opaque_flags{};
+    opaque_flags.fill(1);
+
+    for (unsigned y0 = 0; y0 < h; y0 += kStripRows) {
+        const unsigned rows = std::min(kStripRows, h - y0);
+        if (!read_strip(y0, rows, src_strip)) return -76;
+        const size_t row_jobs = hdr_pixel_jobs(size_t(w) * rows);
+        hdr_parallel_pixels(rows, unsigned(row_jobs), [&](size_t begin, size_t end, unsigned job) {
+            float peak = 0.f;
+            double sum = 0.0, hp = 0.0, hs = 0.0;
+            uint8_t local_opaque = opaque_flags[job];
+            for (size_t dy = begin; dy < end; ++dy) {
+                const size_t row_off = dy * w;
+                for (unsigned x = 0; x < w; ++x) {
+                    const size_t di = (row_off + x) * 4;
+                    float luminance = 0.f;
+                    float hlg_rgb[3] = {src_strip[di], src_strip[di + 1], src_strip[di + 2]};
+                    if (hlg) linear_to_hlg_rgb(hlg_rgb[0], hlg_rgb[1], hlg_rgb[2], gamut);
+                    for (unsigned c = 0; c < 3; ++c) {
+                        float v = src_strip[di + c];
+                        if (!std::isfinite(v)) v = 0.f;
+                        v = std::clamp(v, 0.f, kMaxLinear);
+                        peak = std::max(peak, v);
+                        luminance = std::max(luminance, v);
+                        const float code = hlg ? hlg_rgb[c] : pq ? linear_to_pq_code(v) : still_gamma::encode(v, quality.image_gamma);
+                        const unsigned packed = static_cast<unsigned>(std::lround(code * maximum));
+                        if (depth == 8) strip8[di + c] = static_cast<uint8_t>(packed);
+                        else strip16[di + c] = static_cast<uint16_t>(packed);
+                    }
+                    if (hlg) {
+                        const double nits = std::clamp(double(luminance) * kSdrWhiteNits, 0.0, 1000.0);
+                        hp = std::max(hp, nits);
+                        hs += nits;
+                    }
+                    sum += luminance;
+                    if (!omit_alpha) {
+                        const float raw_a = src_strip[di + 3];
+                        if (!std::isfinite(raw_a) || raw_a < 1.f) local_opaque = 0;
+                        const float alpha = std::isfinite(raw_a) ? std::clamp(raw_a, 0.f, 1.f) : 0.f;
+                        const unsigned packed_a = static_cast<unsigned>(std::lround(alpha * maximum));
+                        if (depth == 8) strip8[di + 3] = static_cast<uint8_t>(packed_a);
+                        else strip16[di + 3] = static_cast<uint16_t>(packed_a);
+                    }
+                }
+            }
+            peaks[job] = std::max(peaks[job], peak);
+            averages[job] += sum;
+            if (hlg) {
+                hlg_peaks[job] = std::max(hlg_peaks[job], hp);
+                hlg_sums[job] += hs;
+            }
+            opaque_flags[job] = local_opaque;
+        });
+        avifCropRect rect{0, y0, w, rows};
+        avifImage view{};
+        if (avifImageSetViewRect(&view, image.get(), &rect) != AVIF_RESULT_OK) return -75;
+        auto strip_rgb = rgb_view(&view, depth == 8 ? strip8.data() : reinterpret_cast<uint8_t*>(strip16.data()), depth, depth == 8 ? 1 : 2);
+        strip_rgb.ignoreAlpha = omit_alpha ? AVIF_TRUE : AVIF_FALSE;
+        if (avifImageRGBToYUV(&view, &strip_rgb) != AVIF_RESULT_OK) return -75;
+    }
+
+    std::vector<float>().swap(src_strip);
+    std::vector<uint16_t>().swap(strip16);
+    std::vector<uint8_t>().swap(strip8);
+    if (release_source) release_source();
+
+    if (!omit_alpha) {
+        bool all_opaque = true;
+        for (uint8_t flag : opaque_flags) {
+            if (!flag) { all_opaque = false; break; }
+        }
+        if (all_opaque) avifImageFreePlanes(image.get(), AVIF_PLANES_A);
+    }
+
+    if (orientation >= 2 && orientation <= 8) {
+        image = orient_avif_image(image, orientation);
+        if (!image) return -71;
+    }
+
+    if (!pq && !hlg) {
+        if (!set_sdr_profile(image.get(), gamut, UHDR_CT_SRGB, quality.image_gamma)) return -77;
+    } else if (pq) {
+        avifContentLightLevelInformationBox clli{};
+        clli.maxCLL = static_cast<uint16_t>(std::lround(*std::max_element(peaks.begin(), peaks.end()) * kSdrWhiteNits));
+        clli.maxPALL = static_cast<uint16_t>(std::lround(std::accumulate(averages.begin(), averages.end(), 0.0) / pixels * kSdrWhiteNits));
+        image->clli = clli;
+    } else if (hlg) {
+        image->clli.maxCLL = static_cast<uint16_t>(std::ceil(*std::max_element(hlg_peaks.begin(), hlg_peaks.end())));
+        image->clli.maxPALL = static_cast<uint16_t>(std::ceil(std::accumulate(hlg_sums.begin(), hlg_sums.end(), 0.0) / pixels));
+    }
+
+    return write_avif(image.get(), path, quality);
+}

@@ -41,3 +41,24 @@ RegularImage decode_png_frame(const uint8_t*, size_t);
 
 RegularImage decode_raster_for_resize(const uint8_t*, size_t, bool jpeg, unsigned edge,
                                       std::vector<float>&, unsigned&, unsigned&, uhdr_color_gamut_t&);
+
+class JpegStripDecoder {
+public:
+    JpegStripDecoder();
+    ~JpegStripDecoder();
+    JpegStripDecoder(JpegStripDecoder&&) noexcept;
+    JpegStripDecoder& operator=(JpegStripDecoder&&) noexcept;
+    JpegStripDecoder(const JpegStripDecoder&) = delete;
+    JpegStripDecoder& operator=(const JpegStripDecoder&) = delete;
+
+    bool init(const uint8_t* data, size_t size, std::vector<uint8_t>* out_exif = nullptr);
+    unsigned width() const;
+    unsigned height() const;
+    unsigned orientation() const;
+    uhdr_color_gamut_t gamut() const;
+    bool read_strip(unsigned y0, unsigned rows, std::vector<float>& strip) const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};

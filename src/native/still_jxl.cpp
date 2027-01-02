@@ -1279,3 +1279,84 @@ int encode_jxl_hdr_streaming(
         JXL_TYPE_UINT16, pq ? JXL_TRANSFER_FUNCTION_PQ : JXL_TRANSFER_FUNCTION_HLG,
         intensity, nullptr, nullptr, nullptr, jxrc::GainMapJxlMode::automatic, final_opaque);
 }
+
+int encode_jxl_sdr_streaming(
+    unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
+    StillEncodeQuality quality,
+    const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& strip)>& read_strip,
+    const std::function<void()>& release_source,
+    bool source_opaque, unsigned orientation) {
+    if (!path || !read_strip || !fits_working_image(w, h)) return -60;
+    const size_t pixels = size_t(w) * h;
+    const bool sixteen = quality.source_bits > 8;
+    const bool omit_alpha = source_opaque || quality.remove_alpha;
+    const unsigned out_ch = omit_alpha ? 3u : 4u;
+    constexpr unsigned strip_rows = 256u;
+
+    auto run = [&](auto& encoded, unsigned maximum, JxlDataType jxl_type) -> int {
+        using Sample = typename std::decay_t<decltype(encoded)>::value_type;
+        std::vector<float> strip;
+        std::array<uint8_t, 8> opaque_flags{};
+        opaque_flags.fill(1);
+        for (unsigned y0 = 0; y0 < h; y0 += strip_rows) {
+            const unsigned rows = std::min(strip_rows, h - y0);
+            if (!read_strip(y0, rows, strip)) return -68;
+            hdr_parallel_pixels(rows, hdr_pixel_jobs(size_t(w) * rows), [&](size_t begin, size_t end, unsigned job) {
+                uint8_t local_opaque = opaque_flags[job];
+                for (unsigned dy = unsigned(begin); dy < end; ++dy) {
+                    const size_t strip_row = size_t(dy) * w;
+                    const size_t global_row = size_t(y0 + dy) * w;
+                    for (unsigned x = 0; x < w; ++x) {
+                        const size_t si = (strip_row + x) * 4;
+                        const size_t gi = (global_row + x) * out_ch;
+                        for (unsigned c = 0; c < 3; ++c) {
+                            float v = strip[si + c];
+                            if (!std::isfinite(v)) v = 0.f;
+                            encoded[gi + c] = static_cast<Sample>(std::lround(still_gamma::encode(v, quality.image_gamma) * maximum));
+                        }
+                        if (!omit_alpha) {
+                            const float raw_a = strip[si + 3];
+                            if (!std::isfinite(raw_a) || raw_a < 1.f) local_opaque = 0;
+                            const float a = std::isfinite(raw_a) ? std::clamp(raw_a, 0.f, 1.f) : 0.f;
+                            encoded[gi + 3] = static_cast<Sample>(std::lround(a * maximum));
+                        }
+                    }
+                }
+                opaque_flags[job] = local_opaque;
+            });
+        }
+        std::vector<float>().swap(strip);
+        if (release_source) release_source();
+
+        bool final_opaque = omit_alpha;
+        if (!omit_alpha) {
+            bool all_opaque = true;
+            for (uint8_t flag : opaque_flags) {
+                if (!flag) { all_opaque = false; break; }
+            }
+            if (all_opaque) {
+                for (size_t i = 0; i < pixels; ++i) {
+                    encoded[i * 3 + 0] = encoded[i * 4 + 0];
+                    encoded[i * 3 + 1] = encoded[i * 4 + 1];
+                    encoded[i * 3 + 2] = encoded[i * 4 + 2];
+                }
+                encoded.resize(pixels * 3);
+                final_opaque = true;
+            }
+        }
+        unsigned ew = w, eh = h;
+        if (orientation >= 2 && orientation <= 8) {
+            orient_image(encoded, ew, eh, orientation, final_opaque ? 3u : 4u);
+        }
+        return encode_jxl_pixels(ew, eh, JxlPixels(encoded), gamut, path, quality, jxl_type,
+            JXL_TRANSFER_FUNCTION_SRGB, kSdrWhiteNits, nullptr, nullptr, nullptr,
+            jxrc::GainMapJxlMode::automatic, final_opaque);
+    };
+
+    if (sixteen) {
+        std::vector<uint16_t> encoded(pixels * out_ch);
+        return run(encoded, 65535u, JXL_TYPE_UINT16);
+    }
+    std::vector<uint8_t> encoded(pixels * out_ch);
+    return run(encoded, 255u, JXL_TYPE_UINT8);
+}

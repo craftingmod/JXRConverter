@@ -1,6 +1,8 @@
 #include "still_gamma.h"
 #include "output_file.h"
 #include "image_size.h"
+#include "image_orientation.h"
+#include "hdr_parallel.h"
 #include "codec_api.h"
 #include "render_analysis.h"
 #include "exif_metadata.h"
@@ -202,4 +204,226 @@ int encode_png_f32(unsigned w,unsigned h,const float* rgba,uhdr_color_gamut_t ga
             }
         }
     },color.transfer!=2&&color.transfer!=4,analysis);
+}
+
+int encode_png_streaming(
+    unsigned w, unsigned h, uhdr_color_gamut_t gamut, int transfer, int depth, const char* path,
+    StillEncodeQuality quality,
+    const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& strip)>& read_strip,
+    const std::function<void()>& release_source,
+    bool, unsigned orientation) {
+    auto* mem_out = active_memory_output();
+    if (!read_strip || !w || !h || !fits_working_image(w, h) ||
+        (depth != 8 && depth != 16) || (transfer != 13 && transfer != 16 && transfer != 18) ||
+        (!path && !mem_out)) return -100;
+    const bool hdr = transfer == 16 || transfer == 18;
+    StillSourceColor color;
+    color.primaries = gamut == UHDR_CG_BT_2100 ? 9 : gamut == UHDR_CG_DISPLAY_P3 ? 12 : 1;
+    color.transfer = transfer == 13 ? still_gamma::cicp(quality.image_gamma) : transfer;
+    if (hdr && color.primaries != 1 && color.primaries != 9 && color.primaries != 12) return -105;
+    auto profile = transfer == 13 ? still_gamma::profile(gamut, quality.image_gamma) : nullptr;
+    if (transfer == 13) {
+        if (!profile || profile->getLength() <= ultrahdr::kICCIdentifierSize) return -106;
+        color.icc = static_cast<const uint8_t*>(profile->getData()) + ultrahdr::kICCIdentifierSize;
+        color.icc_size = profile->getLength() - ultrahdr::kICCIdentifierSize;
+    }
+    const bool matching_cicp = color.transfer != 2 && color.transfer != 4;
+    const unsigned channels = quality.remove_alpha ? 3u : 4u;
+    const float maximum = depth == 8 ? 255.f : 65535.f;
+    constexpr unsigned kStripRows = 256u;
+
+    auto init_and_write_header = [&](PngWriter& writer, unsigned ow, unsigned oh, const PngLightLevels& light) -> int {
+        if (!mem_out) {
+            writer.file = open_output_file(path);
+            if (!writer.file) return -101;
+        }
+        writer.png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+        if (!writer.png) return -102;
+        writer.info = png_create_info_struct(writer.png);
+        if (!writer.info) return -102;
+        return 0;
+    };
+
+    // Zero-full-image-buffer fast path for unrotated SDR PNG.
+    if (!hdr && orientation == 1) {
+        PngWriter writer;
+        const int irc = init_and_write_header(writer, w, h, PngLightLevels{});
+        if (irc != 0) return irc;
+        auto* png = writer.png;
+        auto* info = writer.info;
+        if (setjmp(png_jmpbuf(png))) return -103;
+        if (mem_out) {
+            png_set_write_fn(png, mem_out,
+                [](png_structp p, png_bytep data, png_size_t len) {
+                    auto* vec = static_cast<std::vector<uint8_t>*>(png_get_io_ptr(p));
+                    vec->insert(vec->end(), data, data + len);
+                },
+                [](png_structp) {});
+        } else {
+            png_init_io(png, writer.file);
+        }
+        const int type = channels == 4 ? PNG_COLOR_TYPE_RGBA : PNG_COLOR_TYPE_RGB;
+        png_set_IHDR(png, info, w, h, depth, type, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+        if (color.icc_size) {
+            const char* name = matching_cicp ? (color.primaries == 9 ? "BT.2020" : color.primaries == 12 ? "Display P3" : "sRGB") : "Source";
+            png_set_iCCP(png, info, name, PNG_COMPRESSION_TYPE_BASE, color.icc, static_cast<png_uint_32>(color.icc_size));
+        }
+        if (!color.icc_size || matching_cicp) {
+            const bool supported = (color.primaries == 1 || color.primaries == 9 || color.primaries == 12) &&
+                (color.transfer == 13 || color.transfer == 8 || color.transfer == 1 || color.transfer == 6 || color.transfer == 14 || color.transfer == 15);
+            if (!supported) return -105;
+            png_set_cICP(png, info, static_cast<png_byte>(color.primaries), static_cast<png_byte>(color.transfer), 0, 1);
+            if (color.primaries == 1 && color.transfer == 13 && !color.icc_size) png_set_sRGB(png, info, PNG_sRGB_INTENT_RELATIVE);
+        }
+        if (quality.exif_size) png_set_eXIf_1(png, info, static_cast<png_uint_32>(quality.exif_size), const_cast<png_bytep>(quality.exif));
+        png_write_info(png, info);
+
+        std::vector<float> strip;
+        std::vector<uint8_t> row(size_t(w) * channels * (depth / 8));
+        for (unsigned y0 = 0; y0 < h; y0 += kStripRows) {
+            const unsigned rows = std::min(kStripRows, h - y0);
+            if (!read_strip(y0, rows, strip)) return -104;
+            for (unsigned dy = 0; dy < rows; ++dy) {
+                for (unsigned x = 0; x < w; ++x) {
+                    const float* p = strip.data() + (size_t(dy) * w + x) * 4;
+                    for (unsigned c = 0; c < channels; ++c) {
+                        float v = p[c];
+                        if (!std::isfinite(v)) v = 0.f;
+                        v = (c == 3) ? std::clamp(v, 0.f, 1.f) : still_gamma::encode(v, quality.image_gamma);
+                        put_sample(row.data(), size_t(x) * channels + c, unsigned(std::lround(v * maximum)), depth);
+                    }
+                }
+                png_write_row(png, row.data());
+            }
+        }
+        std::vector<float>().swap(strip);
+        if (release_source) release_source();
+        png_write_end(png, info);
+        if (mem_out) return 0;
+        const bool written = std::ferror(writer.file) == 0;
+        const bool closed = std::fclose(writer.file) == 0;
+        writer.file = nullptr;
+        return written && closed ? 0 : -104;
+    }
+
+    // Buffered path for HDR (cLLI requires whole-image stats before IDAT) or rotated PNG.
+    const size_t pixels = size_t(w) * h;
+    std::vector<uint8_t> encoded8(depth == 8 ? pixels * channels : 0);
+    std::vector<uint16_t> encoded16(depth == 16 ? pixels * channels : 0);
+    std::vector<float> strip;
+    std::array<double, 8> peaks{}, sums{};
+    const double max_nits = transfer == 16 ? double(kMaxNits) : 1000.0;
+
+    for (unsigned y0 = 0; y0 < h; y0 += kStripRows) {
+        const unsigned rows = std::min(kStripRows, h - y0);
+        if (!read_strip(y0, rows, strip)) return -104;
+        hdr_parallel_pixels(rows, hdr_pixel_jobs(size_t(w) * rows), [&](size_t begin, size_t end, unsigned job) {
+            double local_peak = peaks[job];
+            double local_sum = sums[job];
+            for (unsigned dy = unsigned(begin); dy < end; ++dy) {
+                const size_t strip_row = size_t(dy) * w;
+                const size_t global_row = size_t(y0 + dy) * w;
+                for (unsigned x = 0; x < w; ++x) {
+                    const float* p = strip.data() + (strip_row + x) * 4;
+                    float rgb[3] = {p[0], p[1], p[2]};
+                    if (transfer == 18) linear_to_hlg_rgb(rgb[0], rgb[1], rgb[2], gamut);
+                    if (hdr) {
+                        const float r0 = std::isfinite(p[0]) ? std::clamp(p[0], 0.f, kMaxLinear) : 0.f;
+                        const float g0 = std::isfinite(p[1]) ? std::clamp(p[1], 0.f, kMaxLinear) : 0.f;
+                        const float b0 = std::isfinite(p[2]) ? std::clamp(p[2], 0.f, kMaxLinear) : 0.f;
+                        const double nits = std::clamp(double(std::max({r0, g0, b0})) * kSdrWhiteNits, 0.0, max_nits);
+                        local_peak = std::max(local_peak, nits);
+                        local_sum += nits;
+                    }
+                    const size_t gi = (global_row + x) * channels;
+                    for (unsigned c = 0; c < channels; ++c) {
+                        float v = c == 3 ? p[3] : rgb[c];
+                        if (!std::isfinite(v)) v = 0.f;
+                        if (c == 3 || transfer == 18) v = std::clamp(v, 0.f, 1.f);
+                        else v = transfer == 16 ? linear_to_pq_code(v) : still_gamma::encode(v, quality.image_gamma);
+                        const unsigned sample = unsigned(std::lround(v * maximum));
+                        if (depth == 8) encoded8[gi + c] = static_cast<uint8_t>(sample);
+                        else encoded16[gi + c] = static_cast<uint16_t>(sample);
+                    }
+                }
+            }
+            peaks[job] = local_peak;
+            sums[job] = local_sum;
+        });
+    }
+
+    std::vector<float>().swap(strip);
+    if (release_source) release_source();
+
+    unsigned ew = w, eh = h;
+    if (orientation >= 2 && orientation <= 8) {
+        if (depth == 8) orient_image(encoded8, ew, eh, orientation, channels);
+        else orient_image(encoded16, ew, eh, orientation, channels);
+    }
+
+    PngLightLevels light{};
+    if (hdr) {
+        light.peak = *std::max_element(peaks.begin(), peaks.end());
+        double total = 0.0;
+        for (double s : sums) total += s;
+        light.average = total / double(pixels);
+    }
+
+    PngWriter writer;
+    const int irc = init_and_write_header(writer, ew, eh, light);
+    if (irc != 0) return irc;
+    auto* png = writer.png;
+    auto* info = writer.info;
+    if (setjmp(png_jmpbuf(png))) return -103;
+    if (mem_out) {
+        png_set_write_fn(png, mem_out,
+            [](png_structp p, png_bytep data, png_size_t len) {
+                auto* vec = static_cast<std::vector<uint8_t>*>(png_get_io_ptr(p));
+                vec->insert(vec->end(), data, data + len);
+            },
+            [](png_structp) {});
+    } else {
+        png_init_io(png, writer.file);
+    }
+    const int type = channels == 4 ? PNG_COLOR_TYPE_RGBA : PNG_COLOR_TYPE_RGB;
+    png_set_IHDR(png, info, ew, eh, depth, type, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+    if (!hdr && color.icc_size) {
+        const char* name = matching_cicp ? (color.primaries == 9 ? "BT.2020" : color.primaries == 12 ? "Display P3" : "sRGB") : "Source";
+        png_set_iCCP(png, info, name, PNG_COMPRESSION_TYPE_BASE, color.icc, static_cast<png_uint_32>(color.icc_size));
+    }
+    if (hdr || !color.icc_size || matching_cicp) {
+        const bool supported = (color.primaries == 1 || color.primaries == 9 || color.primaries == 12) &&
+            (hdr || color.transfer == 13 || color.transfer == 8 || color.transfer == 1 || color.transfer == 6 || color.transfer == 14 || color.transfer == 15);
+        if (!supported) return -105;
+        png_set_cICP(png, info, static_cast<png_byte>(color.primaries), static_cast<png_byte>(color.transfer), 0, 1);
+        if (color.primaries == 1 && color.transfer == 13 && !color.icc_size) png_set_sRGB(png, info, PNG_sRGB_INTENT_RELATIVE);
+    }
+    if (hdr) {
+        png_set_cLLI_fixed(png, info, static_cast<png_uint_32>(std::llround(light.peak * 10000.0)),
+                           static_cast<png_uint_32>(std::llround(light.average * 10000.0)));
+    }
+    if (quality.exif_size) png_set_eXIf_1(png, info, static_cast<png_uint_32>(quality.exif_size), const_cast<png_bytep>(quality.exif));
+    png_write_info(png, info);
+
+    std::vector<uint8_t> row(size_t(ew) * channels * (depth / 8));
+    const size_t row_samples = size_t(ew) * channels;
+    for (unsigned y = 0; y < eh; ++y) {
+        const size_t off = size_t(y) * row_samples;
+        if (depth == 8) {
+            png_write_row(png, encoded8.data() + off);
+        } else {
+            const uint16_t* src = encoded16.data() + off;
+            for (size_t i = 0; i < row_samples; ++i) {
+                row[i * 2] = uint8_t(src[i] >> 8);
+                row[i * 2 + 1] = uint8_t(src[i]);
+            }
+            png_write_row(png, row.data());
+        }
+    }
+    png_write_end(png, info);
+    if (mem_out) return 0;
+    const bool written = std::ferror(writer.file) == 0;
+    const bool closed = std::fclose(writer.file) == 0;
+    writer.file = nullptr;
+    return written && closed ? 0 : -104;
 }

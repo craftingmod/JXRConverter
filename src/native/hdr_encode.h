@@ -457,6 +457,24 @@ int encode_jxl_hdr_streaming(
     const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& hdr_strip)>& read_strip,
     const std::function<void()>& release_source = {},
     bool source_opaque = false, unsigned orientation = 1);
+int encode_jxl_sdr_streaming(
+    unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
+    StillEncodeQuality quality,
+    const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& strip)>& read_strip,
+    const std::function<void()>& release_source = {},
+    bool source_opaque = false, unsigned orientation = 1);
+int encode_avif_streaming(
+    unsigned w, unsigned h, uhdr_color_gamut_t gamut, int mode, const char* path,
+    StillEncodeQuality quality,
+    const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& strip)>& read_strip,
+    const std::function<void()>& release_source = {},
+    bool source_opaque = false, unsigned orientation = 1);
+int encode_png_streaming(
+    unsigned w, unsigned h, uhdr_color_gamut_t gamut, int transfer, int depth, const char* path,
+    StillEncodeQuality quality,
+    const std::function<bool(unsigned y0, unsigned rows, std::vector<float>& strip)>& read_strip,
+    const std::function<void()>& release_source = {},
+    bool source_opaque = false, unsigned orientation = 1);
 int encode_jpeg_gain_map_streaming(
     unsigned w, unsigned h, uhdr_color_gamut_t gamut, const char* path,
     StillEncodeQuality quality,
