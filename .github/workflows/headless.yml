@@ -2,7 +2,17 @@ name: Headless CLI
 on:
   push:
     branches: ['**']
-    paths-ignore: ['bindings/**', 'src/gui/**', 'docs/**', '**.md', '.github/workflows/yuuka.yml']
+    paths:
+      - '**'
+      - '!bindings/**'
+      - 'bindings/yuuka/package.json'
+      - 'bindings/yuuka/core/package.json'
+      - 'bindings/yuuka/wasm/package.json'
+      - 'bindings/python/pyproject.toml'
+      - '!src/gui/**'
+      - '!docs/**'
+      - '!**.md'
+      - '!.github/workflows/yuuka.yml'
   pull_request:
   workflow_dispatch:
     inputs:
