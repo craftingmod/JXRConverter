@@ -1,6 +1,5 @@
 import { existsSync } from "node:fs"
 import path from "node:path"
-import indexHtml from "./src/index.html"
 
 const ROOT = import.meta.dir
 const WASM_FILES = new Set(["index.mjs", "jxrc.mjs", "jxrc.wasm", "worker.mjs"])
@@ -8,6 +7,7 @@ const WASM_FILES = new Set(["index.mjs", "jxrc.mjs", "jxrc.wasm", "worker.mjs"])
 const ISOLATION_HEADERS: Record<string, string> = {
   "Cross-Origin-Opener-Policy": "same-origin",
   "Cross-Origin-Embedder-Policy": "credentialless",
+  "Cross-Origin-Resource-Policy": "same-origin",
 }
 
 function resolveWasmDir(): string | null {
@@ -26,8 +26,11 @@ function resolveWasmDir(): string | null {
 }
 
 function getMimeType(file: string): string {
+  if (file.endsWith(".html")) return "text/html; charset=utf-8"
+  if (file.endsWith(".css")) return "text/css; charset=utf-8"
   if (file.endsWith(".wasm")) return "application/wasm"
   if (file.endsWith(".mjs") || file.endsWith(".js")) return "text/javascript; charset=utf-8"
+  if (file.endsWith(".map")) return "application/json; charset=utf-8"
   return "application/octet-stream"
 }
 
@@ -38,13 +41,43 @@ if (!wasmDir) {
   )
 }
 
+interface BuiltAsset {
+  body: Uint8Array
+  type: string
+}
+
+let assets = new Map<string, BuiltAsset>()
+
+async function buildAppAssets(): Promise<void> {
+  const result = await Bun.build({
+    entrypoints: [path.join(ROOT, "src/index.html")],
+    target: "browser",
+    minify: false,
+    sourcemap: "inline",
+  })
+
+  if (!result.success) {
+    const messages = result.logs.map((log) => log.message).join("\n")
+    throw new Error(messages || "Failed to bundle demo frontend")
+  }
+
+  const next = new Map<string, BuiltAsset>()
+  for (const output of result.outputs) {
+    const relPath = output.path.replace(/^[./\\]+/, "").replaceAll("\\", "/")
+    const bytes = new Uint8Array(await output.arrayBuffer())
+    const type = output.type || getMimeType(relPath)
+    next.set(`/${relPath}`, { body: bytes, type })
+  }
+  assets = next
+}
+
+await buildAppAssets()
+
 const server = Bun.serve({
   port: Number(process.env.PORT ?? 3000),
-  routes: {
-    "/": indexHtml,
-  },
   async fetch(req) {
     const url = new URL(req.url)
+
     if (url.pathname.startsWith("/jxrc/") && wasmDir) {
       const file = url.pathname.slice("/jxrc/".length)
       if (WASM_FILES.has(file)) {
@@ -54,7 +87,6 @@ const server = Bun.serve({
           return new Response(blob, {
             headers: {
               "Content-Type": getMimeType(file),
-              "Cross-Origin-Resource-Policy": "same-origin",
               "Cache-Control": "no-store",
               ...ISOLATION_HEADERS,
             },
@@ -64,11 +96,45 @@ const server = Bun.serve({
       return new Response("Not Found", { status: 404, headers: ISOLATION_HEADERS })
     }
 
+    if (url.pathname === "/" || url.pathname === "/index.html") {
+      try {
+        await buildAppAssets()
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        return new Response(`<pre>${msg}</pre>`, {
+          status: 500,
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            ...ISOLATION_HEADERS,
+          },
+        })
+      }
+
+      const html = assets.get("/index.html")
+      if (html) {
+        return new Response(new Uint8Array(html.body), {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            ...ISOLATION_HEADERS,
+          },
+        })
+      }
+    }
+
+    const asset = assets.get(url.pathname)
+    if (asset) {
+      return new Response(new Uint8Array(asset.body), {
+        headers: {
+          "Content-Type": asset.type || getMimeType(url.pathname),
+          "Cache-Control": "no-store",
+          ...ISOLATION_HEADERS,
+        },
+      })
+    }
+
     return new Response("Not Found", { status: 404, headers: ISOLATION_HEADERS })
-  },
-  development: {
-    hmr: true,
-    console: true,
   },
 })
 

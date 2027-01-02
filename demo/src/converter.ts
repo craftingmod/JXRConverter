@@ -8,6 +8,11 @@ export interface EngineInfo {
   abiVersion: number
 }
 
+export interface ConversionSession {
+  convert(options: Record<string, unknown>): Promise<ConvertResult>
+  close(): Promise<void>
+}
+
 interface PendingRequest {
   resolve: (value: unknown) => void
   reject: (reason: unknown) => void
@@ -89,6 +94,20 @@ export class JxrcWebClient {
     return this.call<ConvertResult>({ op: "convert", input, options })
   }
 
+  async createSession(input: Uint8Array): Promise<ConversionSession> {
+    const sessionId = await this.call<number>({ op: "createSession", input })
+    let closed = false
+    return {
+      convert: (options: Record<string, unknown>) =>
+        this.call<ConvertResult>({ op: "convert", sessionId, options }),
+      close: async () => {
+        if (closed) return
+        closed = true
+        await this.call<null>({ op: "closeSession", sessionId })
+      },
+    }
+  }
+
   dispose(): void {
     if (!this.worker) return
     const err = new Error("WebClient가 종료되었습니다.")
@@ -104,10 +123,18 @@ export class JxrcWebClient {
 export const MIME_BY_TARGET: Record<string, { mime: string; ext: string }> = {
   "avif-gainmap": { mime: "image/avif", ext: "avif" },
   "avif-pq": { mime: "image/avif", ext: "avif" },
+  "avif-hlg": { mime: "image/avif", ext: "avif" },
   avif: { mime: "image/avif", ext: "avif" },
+  "jxl-gainmap": { mime: "image/jxl", ext: "jxl" },
+  "jxl-linear": { mime: "image/jxl", ext: "jxl" },
+  "jxl-scrgb": { mime: "image/jxl", ext: "jxl" },
   "jxl-pq": { mime: "image/jxl", ext: "jxl" },
+  "jxl-hlg": { mime: "image/jxl", ext: "jxl" },
   jxl: { mime: "image/jxl", ext: "jxl" },
+  "jpeg-gainmap": { mime: "image/jpeg", ext: "jpg" },
   jpeg: { mime: "image/jpeg", ext: "jpg" },
+  "png-pq": { mime: "image/png", ext: "png" },
+  "png-hlg": { mime: "image/png", ext: "png" },
   png: { mime: "image/png", ext: "png" },
   webp: { mime: "image/webp", ext: "webp" },
 }
