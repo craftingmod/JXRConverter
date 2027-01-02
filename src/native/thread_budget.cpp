@@ -25,7 +25,14 @@ public:
 
     PixelThreadPool() {
         const unsigned hw = std::thread::hardware_concurrency();
+#ifdef __EMSCRIPTEN__
+        // Emscripten uses a fixed pthread pool shared with codec libraries
+        // (libjxl, libheif/libde265, libaom). Keep persistent workers small
+        // so codecs do not hit EAGAIN under PTHREAD_POOL_SIZE_STRICT=2.
+        const unsigned count = std::min(std::max(1u, hw ? hw : 2u), 2u);
+#else
         const unsigned count = std::min(std::max(1u, hw ? hw : 4u), 8u);
+#endif
         workers_.reserve(count);
         for (unsigned i = 0; i < count; ++i) {
             try {
